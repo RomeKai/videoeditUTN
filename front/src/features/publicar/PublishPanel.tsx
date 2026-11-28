@@ -114,6 +114,7 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
   const [spread, setSpread] = useState<SpreadMode>('daily');
   const [orderState, setOrderState] = useState<string[] | null>(null);
   const [texts, setTexts] = useState<Record<PairKey, TextValue>>({});
+  const [trim, setTrim] = useState<Partial<Record<Platform, boolean>>>({});
   const [tiktok, setTiktok] = useState<TikTokForm>(EMPTY_TIKTOK);
   const [tabState, setTabState] = useState<Platform | null>(null);
   const [previewIndex, setPreviewIndex] = useState(0);
@@ -158,9 +159,18 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
   /* ── AI text: creating the publication as a draft is what generates it ─── */
   // Only for what is on screen: the clips of the network tab that is open. The rest get their text when they are published.
   const wantsSeo = mayPublish && !planInfo.isLoading && planInfo.allows('seo');
+  const tabLimit = tab ? accountOf(accounts, tab)?.limits.max_duration_seconds : undefined;
   const wanted = useMemo<PanelPair[]>(
-    () => (tab ? clips.filter((clip) => clip.seo && clip.ready).map((clip) => ({ clipId: clip.id, platform: tab })) : []),
-    [clips, tab],
+    () => {
+      if (!tab) return [];
+      return clips.flatMap((clip) => {
+        const tooLong = tabLimit !== undefined && clip.duration > tabLimit;
+        return clip.seo && clip.ready && (!tooLong || trim[tab])
+          ? [{ clipId: clip.id, platform: tab, autoTrim: tooLong }]
+          : [];
+      });
+    },
+    [clips, tab, tabLimit, trim],
   );
   const drafts = usePanelDrafts({ clipIds, wanted, enabled: wantsSeo && !submitting });
   const { draftOf } = drafts;
@@ -193,7 +203,10 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
   };
   const setText = (clipId: string, platform: Platform, value: TextValue) => setTexts((current) => ({ ...current, [pairKey(clipId, platform)]: value }));
 
-  const checks = selected.map((platform) => checkNetwork({ platform, account: accountOf(accounts, platform), clips, textOf: (clipId) => textOf(clipId, platform), tiktok }));
+  const checks = selected.map((platform) => checkNetwork({
+    platform, account: accountOf(accounts, platform), clips, textOf: (clipId) => textOf(clipId, platform), tiktok,
+    autoTrim: trim[platform],
+  }));
   const checkOf = (platform: Platform): NetworkCheck | undefined => checks.find((check) => check.platform === platform);
   const failing = checks.find((check) => !check.ok);
   // Only what is already scheduled around the chosen dates: a workspace can have more than a page of publications.
@@ -234,7 +247,7 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
       element?.focus({ preventScroll: true });
     }, 0);
   };
-  const ids = { date: `${uid}-date`, privacy: `${uid}-privacy`, caption: `${uid}-caption`, nets: `${uid}-nets` };
+  const ids = { date: `${uid}-date`, privacy: `${uid}-privacy`, caption: `${uid}-caption`, nets: `${uid}-nets`, trim: `${uid}-trim` };
   let blocker: { text: string; severe: boolean; onFix?: () => void } | null = null;
   if (!ready) blocker = null;
   else if (notRendered.length > 0) {
@@ -245,7 +258,9 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
   else if (inPast) blocker = { text: 'Elegí una fecha y una hora que todavía no pasaron', severe: true, onFix: () => focusField(ids.date) };
   else if (failing?.failing) {
     const requirement = failing.failing;
-    const target = requirement.key === 'privacy' || requirement.key === 'disclosure' ? ids.privacy : ids.caption;
+    const target = requirement.key === 'duration' ? ids.trim
+      : requirement.key === 'privacy' || requirement.key === 'disclosure' ? ids.privacy
+      : ids.caption;
     blocker = { text: requirement.action, severe: requirement.severe, onFix: () => focusField(target, failing.platform) };
   }
   const canSubmit = ready && !blocker && mayPublish;
@@ -288,6 +303,10 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
       draftOf: drafts.read,
       tiktok: tiktokOptions(tiktok, accountOf(accounts, 'TIKTOK')),
       allowEmptyText: (clipId, platform) => allowedKeys.has(pairKey(clipId, platform)),
+      autoTrim: (clipId, platform) => {
+        const limit = accountOf(accounts, platform)?.limits.max_duration_seconds;
+        return Boolean(trim[platform]) && limit !== undefined && (clips.find((clip) => clip.id === clipId)?.duration ?? 0) > limit;
+      },
     });
     const out: Record<PairKey, ScheduledPost> = {};
     const failed: PairFailure[] = [];
@@ -539,6 +558,8 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
     const check = checkOf(platform);
     const noun = NETWORK_NOUN[platform];
     const readyTexts = clips.filter((clip) => !isGenerating(clip.id, platform)).length;
+    const limit = account?.limits.max_duration_seconds;
+    const overlong = limit !== undefined && clips.some((clip) => clip.duration > limit);
     return (
       <div className={styles.tk} role="tabpanel" id={`${uid}-panel-${platform}`} aria-labelledby={`${uid}-tab-${platform}`}>
         <p className={styles.acct}>
@@ -548,6 +569,17 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
             <b>{account?.username ?? noun}</b> · {workspace?.name ? `${workspace.name}, ` : ''}cuenta de {noun}
           </span>
         </p>
+
+        {overlong && limit !== undefined ? (
+          <Checkbox
+            id={ids.trim}
+            label="Recortar automáticamente"
+            description={`Hasta ${formatDuration(limit)} en esta red, en una pausa del audio. El clip original se conserva.`}
+            checked={Boolean(trim[platform])}
+            disabled={submitting}
+            onChange={(event) => setTrim((current) => ({ ...current, [platform]: event.target.checked }))}
+          />
+        ) : null}
 
         {platform === 'TIKTOK' ? (
           <Field

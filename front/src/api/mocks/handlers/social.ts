@@ -7,6 +7,7 @@ import { adoptClip } from '../hybrid';
 import { planOf, serializePost } from '../serialize';
 import { failPublish, networkDisconnectedNotification, postFailedNotification } from '../publish-errors';
 import { addActivity, notify } from '../sim';
+import { formatDuration } from '@/lib/format';
 
 const NETWORK_NAME: Record<Platform, string> = { TIKTOK: 'TikTok', INSTAGRAM_REELS: 'Instagram Reels', YOUTUBE_SHORTS: 'YouTube Shorts' };
 /** What a disconnected network fails (fail_network_posts): what was going out on it. */
@@ -23,8 +24,9 @@ const HASHTAG_MAX_CHARS = 100;
 /** How long the AI text of a cancelled post waits for the next draft of its clip and network (AI_TEXT_CACHE_TTL). */
 const DISCARDED_AI_TEXT_MS = 24 * 3600 * 1000;
 
-function discardedKey(clip: { id: string; start_time: number; end_time: number }, platform: Platform): string {
-  return `${clip.id}:${platform}:${clip.start_time}:${clip.end_time}`;
+function discardedKey(clip: { id: string; start_time: number; end_time: number }, platform: Platform, trim?: number | null): string {
+  const key = `${clip.id}:${platform}:${clip.start_time}:${clip.end_time}`;
+  return trim == null ? key : `${key}:${trim}`;
 }
 
 /** services/scheduled_posts.is_stuck. */
@@ -141,6 +143,18 @@ function checkText(db: MockDb, workspaceId: string, platform: Platform, caption:
   if (account && hashtags.length > account.limits.hashtags_max) throw invalid('hashtags', `${NETWORK_NAME[platform]} acepta hasta ${account.limits.hashtags_max} hashtags.`, index);
 }
 
+function trimLimit(
+  db: MockDb, workspaceId: string, platform: Platform, duration: number, allowed: boolean,
+  approved?: number | null, index?: number,
+): number | null {
+  const networkLimit = db.socialAccounts.find((item) => item.workspace === workspaceId && item.platform === platform)
+    ?.limits.max_duration_seconds ?? { TIKTOK: 600, INSTAGRAM_REELS: 900, YOUTUBE_SHORTS: 180 }[platform];
+  const maximum = allowed ? Math.min(networkLimit, approved ?? networkLimit) : networkLimit;
+  if (duration <= maximum) return allowed ? approved ?? null : null;
+  if (allowed) return maximum;
+  throw invalid('video_clip', `El clip dura ${formatDuration(duration)} y ${NETWORK_NAME[platform]} acepta hasta ${formatDuration(maximum)}.`, index);
+}
+
 /**
  * Validates a batch and creates the posts, all or nothing, in the backend's order (create_posts): each post's
  * 400s (with `index` in a batch), then the plan (403) and the account (409). A post that goes out is left
@@ -168,6 +182,7 @@ function createPosts(db: MockDb, workspace: MockWorkspace, inputs: CreatePostInp
     const clip = project?.clips.find((item) => item.id === input.video_clip);
     if (!project || !clip) throw invalid('video_clip', 'El clip no existe.', at(index));
     if (clip.status !== 'completed' && clip.status !== 'published') throw invalid('video_clip', 'El clip todavía no está renderizado.', at(index));
+    const trim = trimLimit(db, workspace.id, input.platform, clip.end_time - clip.start_time, input.auto_trim === true, null, at(index));
     const caption = input.caption ?? '';
     const hashtags = cleaned[index] ?? [];
     checkText(db, workspace.id, input.platform, caption, hashtags, at(index));
@@ -186,15 +201,15 @@ function createPosts(db: MockDb, workspace: MockWorkspace, inputs: CreatePostInp
     const wantsSeo = Boolean(project.metadata.use_seo) && (!plan || plan.has_seo_optimization) && !(caption && hashtags.length > 0);
     // Like the backend, the AI text of the same clip and network is reused instead of asked for again: another
     // post's, or a cancelled one's of the last 24 h.
-    const kept = db.discardedAiText?.[discardedKey(clip, input.platform)];
+    const kept = db.discardedAiText?.[discardedKey(clip, input.platform, trim)];
     const reused = wantsSeo
       ? (db.posts
-          .filter((post) => post.workspace === workspace.id && post.video_clip === clip.id && post.platform === input.platform && post.generated_caption && post.generated_hashtags)
+          .filter((post) => post.workspace === workspace.id && post.video_clip === clip.id && post.platform === input.platform && (post.trim_limit_seconds ?? null) === trim && post.generated_caption && post.generated_hashtags)
           .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0] ??
         (kept && now - kept.at < DISCARDED_AI_TEXT_MS ? { generated_caption: kept.caption, generated_hashtags: kept.hashtags } : undefined))
       : undefined;
     const seo = wantsSeo && !reused;
-    return { input, project, clip, seo, reused, caption, hashtags, draft, publishAt };
+    return { input, project, clip, seo, reused, caption, hashtags, draft, publishAt, trim };
   });
 
   const plan = planOf(db, workspace.id);
@@ -202,7 +217,7 @@ function createPosts(db: MockDb, workspace: MockWorkspace, inputs: CreatePostInp
   checkCrossposting(db, workspace, going);
   for (const { input, draft } of drafts) if (!draft) checkAccount(db, workspace.id, input.platform);
 
-  return drafts.map(({ input, project, clip, seo, reused, caption, hashtags, draft, publishAt }) => {
+  return drafts.map(({ input, project, clip, seo, reused, caption, hashtags, draft, publishAt, trim }) => {
     const immediate = !draft && new Date(publishAt).getTime() <= now + NOW_TOLERANCE_MS;
     const stamp = new Date(now).toISOString();
     const post: MockPost = {
@@ -214,6 +229,7 @@ function createPosts(db: MockDb, workspace: MockWorkspace, inputs: CreatePostInp
       status: draft ? 'DRAFT' : 'SCHEDULED',
       error_log: null,
       retry_count: 0,
+      trim_limit_seconds: trim,
       generated_caption: reused?.generated_caption ?? null,
       generated_hashtags: reused?.generated_hashtags ?? null,
       created_at: stamp,
@@ -330,13 +346,17 @@ export const socialHandlers = [
     const hashtags = body.hashtags !== undefined ? cleanHashtags(body.hashtags) : post.hashtags.length > 0 ? post.hashtags : (post.generated_hashtags ?? []);
     checkText(db, workspace.id, post.platform, caption, hashtags);
     const stamp = new Date(now).toISOString();
+    const project = db.projects.find((item) => item.id === post.clip.project_id);
+    const clip = project?.clips.find((item) => item.id === post.video_clip);
+    const nextTrim = body.publish_at !== undefined || body.auto_trim !== undefined
+      ? trimLimit(db, workspace.id, post.platform, clip ? clip.end_time - clip.start_time : post.clip.duration_seconds,
+        body.auto_trim ?? (post.trim_limit_seconds != null), post.trim_limit_seconds)
+      : post.trim_limit_seconds;
     if (body.publish_at !== undefined) {
       // `null` (or a date within a minute) publishes now; a later date schedules. Either way the dispatcher queues it.
       const at = body.publish_at === null ? now : new Date(body.publish_at).getTime();
       if (at < now - NOW_TOLERANCE_MS) throw invalid('publish_at', 'La fecha ya pasó.');
       const immediate = at <= now + NOW_TOLERANCE_MS;
-      const project = db.projects.find((item) => item.id === post.clip.project_id);
-      const clip = project?.clips.find((item) => item.id === post.video_clip);
       if (clip && clip.status !== 'completed' && clip.status !== 'published') throw invalid('video_clip', 'El clip todavía no está renderizado.');
       if (post.platform === 'TIKTOK' && !(body.tiktok ?? post.tiktok)) throw invalid('tiktok', TIKTOK_PRIVACY_MISSING);
       const plan = planOf(db, workspace.id);
@@ -361,6 +381,7 @@ export const socialHandlers = [
       checkHasText(post, caption, hashtags, body.allow_empty_text);
     }
     if (body.caption !== undefined) post.caption = body.caption;
+    post.trim_limit_seconds = nextTrim;
     if (body.hashtags !== undefined) post.hashtags = hashtags;
     if ((body.caption !== undefined || body.hashtags !== undefined) && post._sim) {
       // The user's text wins over a "Regenerar" asked for before it (`text_edited_at`): the request stays on
@@ -381,7 +402,7 @@ export const socialHandlers = [
     // Its AI text waits 24 h for the next draft of the clip and network (the E1 panel creates them again).
     const clip = db.projects.find((item) => item.id === post.clip.project_id)?.clips.find((item) => item.id === post.video_clip);
     if (clip && post.generated_caption && post.generated_hashtags) {
-      db.discardedAiText = { ...db.discardedAiText, [discardedKey(clip, post.platform)]: { caption: post.generated_caption, hashtags: post.generated_hashtags, at: now } };
+      db.discardedAiText = { ...db.discardedAiText, [discardedKey(clip, post.platform, post.trim_limit_seconds)]: { caption: post.generated_caption, hashtags: post.generated_hashtags, at: now } };
     }
     return { data: undefined };
   }),
@@ -418,11 +439,14 @@ export const socialHandlers = [
     }
     const clip = project?.clips.find((item) => item.id === post.video_clip);
     if (clip && clip.status !== 'completed' && clip.status !== 'published') throw invalid('video_clip', 'El clip todavía no está renderizado.');
+    const nextTrim = trimLimit(db, workspace.id, post.platform, clip ? clip.end_time - clip.start_time : post.clip.duration_seconds,
+      post.trim_limit_seconds != null, post.trim_limit_seconds);
     if (post.platform === 'TIKTOK' && !post.tiktok) throw invalid('tiktok', TIKTOK_PRIVACY_MISSING);
     checkCrossposting(db, workspace, new Map([[post.video_clip, new Set([post.platform])]]), post.id);
     checkAccount(db, workspace.id, post.platform);
     // Back to SCHEDULED, for now: the simulation queues it on its next tick, as the backend's dispatcher does after the retry.
     post.status = 'SCHEDULED';
+    post.trim_limit_seconds = nextTrim;
     post.publish_at = stamp;
     post.error_log = null;
     post.error_message = null;

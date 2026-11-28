@@ -659,6 +659,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'apps.videos.tasks.cleanup_expired_previews',
         'schedule': 15 * 60,
     },
+    'cleanup-publish-variants': {
+        'task': 'apps.videos.tasks.cleanup_publish_variants',
+        'schedule': 60 * 60,
+    },
     # Paper edits left RENDERING with their tokens reserved (a hard time limit,
     # a lost redelivery). Without a beat process, the same routine runs from
     # cron: manage.py recover_stuck_renders --apply.

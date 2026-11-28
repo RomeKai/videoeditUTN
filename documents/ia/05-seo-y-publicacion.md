@@ -2,6 +2,16 @@
 
 Este documento cubre la vida de una publicación (`ScheduledPost`): cómo la crea y la cambia la API, cómo se generan su caption y sus hashtags con IA (`process_video_seo`, [ADR-013](../adrs/013-ai-social-metadata.md)) y cómo se publica en TikTok, Instagram Reels o YouTube Shorts a través del proveedor de publicación del espacio (`upload_to_social_network` y la capa de proveedores `apps.integrations.social`, con Ayrshare o Upload-Post). La generación corre una vez por publicación, apenas se crea el `ScheduledPost`, y solo si el proyecto pagó el adicional de SEO; "Regenerar" la vuelve a pedir. La publicación corre cuando `dispatch_scheduled_posts_batch` encuentra posts `SCHEDULED` cuya `publish_at` ya llegó o cae dentro de la próxima hora. Lo corre el beat cada 5 minutos, y además una vez después de cada escritura de la API que deja un post para ahora. Ningún endpoint llama a la red.
 
+## Recorte por plataforma (DIST-04)
+
+Cuando el clip excede el máximo que informa la red, el panel ofrece **Recortar automáticamente**. La elección se aplica solo a los clips que necesitan recorte en esa red. La API admite `auto_trim` al crear y editar publicaciones, incluidos los borradores y los lotes. `trim_limit_seconds` indica el máximo aprobado por publicación. Sin consentimiento, el límite sigue bloqueando el envío.
+
+El servidor busca una pausa de la transcripción antes del límite, en el tiempo del clip renderizado. Para exportaciones antiguas que concatenaron segmentos, usa el orden de esos segmentos para trasladar los tiempos. Si el servidor carece de datos suficientes o de una pausa válida, pide acortar el clip en el editor. Al publicar, el worker vuelve a calcular el corte, crea un MP4 temporal con FFmpeg y verifica el archivo resultante. La descarga original conserva la versión completa.
+
+Las APIs directas usan los topes de DIST-02. Para los intermediarios se mantienen los máximos vigentes de TikTok (600 s), Instagram Reels (900 s) y YouTube Shorts (180 s). Los intermediarios reciben un enlace temporal a la variante. Celery Beat limpia las variantes de esa ruta después de que vencen sus enlaces.
+
+El texto con IA de una variante nueva usa la transcripción anterior al corte. El usuario puede editarlo antes de confirmar. Los límites definidos para caption y hashtags combinados son 2200 caracteres en TikTok e Instagram y 5000 en YouTube. Si el texto manual y el sugerido se mezclan, se ajustan las partes generadas para respetar el presupuesto.
+
 ## Componentes
 
 | Componente | Archivo | Rol |
@@ -193,7 +203,7 @@ Hueco 10 del mapa. `views_social_accounts.py` atiende `/api/v1/social-accounts/`
    - **Recién desconectada.** El proveedor puede seguir listando una red hasta 60 s después de desvincularla (su copia). Una red desconectada hace menos de `DISCONNECT_GRACE` (60 s, por `SocialProfile.disconnected_at`) se guarda `disconnected` diga lo que diga la lectura.
    - Cada lectura queda en `SocialProfile.networks` (`{red: estado}`) y `networks_read_at`, bajo el lock de la fila (así un desconectar que llega en el medio no se deshace). La primera red vinculada marca `linked_at`. Con eso deciden, sin llamar al proveedor, el 409 al publicar (`network_status`) y el paso de onboarding `has_social_account` (`has_connected_network`: alguna red `connected`).
    - **Perfil perdido en una lectura (144, o 404 en Upload-Post).** Las tres quedan `disconnected` y queda el evento `social.profile_not_found` (error), pero la key no se borra: una configuración equivocada (otra API key) no tiene que borrarle la key a cada espacio que alguien mire. No se publica hasta que un Dueño o un Admin conecta de nuevo, y eso arma otro perfil.
-   - `limits` son nuestras reglas: `caption_limit`, `HASHTAGS_MAX` y la duración máxima de cada formato (TikTok 600 s, Reels 900 s, Shorts 180 s, de las guías de Ayrshare).
+   - `limits` incluye `caption_limit`, `HASHTAGS_MAX` y la duración máxima para la ruta de publicación. Para una cuenta directa rige el tope de DIST-02.
    - `tiktok` lleva lo que TikTok deja hacer a esa cuenta cuando el proveedor lo dice (`Account.tiktok`). Upload-Post lo dice: con TikTok conectado, `accounts` pide `GET /api/uploadposts/tiktok/settings` y toma `privacy_level_options` (solo nuestros cuatro valores; `FOLLOWER_ONLY` es `FOLLOWER_OF_CREATOR`), `comment_disabled`, `duet_disabled` y `stitch_disabled`. Si esa lectura falla, la cuenta sigue `connected` con el valor seguro; si dice `reauth_required`, queda `expired`. Esa lectura se guarda en la caché `default` (`social:upload_post:tiktok_settings:<username>`) por `TIKTOK_SETTINGS_CACHE_SECONDS` (10 min), y una falla por `TIKTOK_SETTINGS_FAILED_SECONDS` (1 min), con un timeout más corto (`TIKTOK_SETTINGS_TIMEOUT_SECONDS`, 3 s y 5 s): la pantalla de redes no suma una segunda llamada a cada lectura. Conectar y desconectar la olvidan.
    - Sin eso (Ayrshare no expone las opciones del creador), un valor seguro: `PUBLIC_TO_EVERYONE`, `MUTUAL_FOLLOW_FRIENDS` y `SELF_ONLY`, y nada apagado (`TIKTOK_CREATOR_DEFAULT`).
    - Un error del proveedor es 502 `{error, code}` (`_provider_failure`), con el `code` de la falla (por ejemplo `provider_unavailable`) y un mensaje propio. Nunca 503: el 503 queda para el mantenimiento de OneCreator (K5), y las versiones anteriores de la web leían cualquier 503 así y lo mostraban hasta el próximo sondeo, un minuto.
@@ -410,7 +420,8 @@ Van primero en `error_log` (`<código>` o `<código> (<detalle>)`); `ScheduledPo
 | Código | Cuándo | Qué hace el usuario |
 |--------|--------|---------------------|
 | `account_not_connected` | El espacio no tiene perfil, o la red no está vinculada. | Conectar la cuenta y reintentar. |
-| `clip_too_long` | Al publicar, el clip supera la duración máxima de esa red. No se llama al proveedor. | Acortar y volver a renderizar el clip, y reintentar la publicación. |
+| `clip_too_long` | Al publicar, el clip supera la duración máxima y falta consentimiento de recorte. | Acortar y volver a renderizar el clip, y reintentar la publicación. |
+| `clip_trim_unavailable` | El worker no encontró una pausa válida en el clip al volver a revisar el recorte aprobado. | Acortar el clip en el editor y reintentar. |
 | `account_expired` | La red pide autorizar de nuevo. | Reconectar y reintentar. |
 | `tiktok_options_missing` | Un post de TikTok sin `tiktok.privacy_level`. | Cancelarlo y crearlo de nuevo (un `FAILED` no se edita). |
 | `quota_exceeded` | Se usó la cuota mensual de posts del proveedor. | Esperar. |

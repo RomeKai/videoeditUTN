@@ -379,10 +379,24 @@ def _check_clip(clip, index=None):
         raise PostRefused.invalid('video_clip', CLIP_NOT_RENDERED, index)
 
 
-def overlong_clip_duration(clip, platform):
+def publication_duration_limit(platform, *, direct=False):
+    if direct:
+        from .publishing import MEDIA_LIMITS
+
+        return MEDIA_LIMITS[platform][1]
+    return MAX_DURATION_SECONDS[platform]
+
+
+def workspace_duration_limit(workspace_id, platform):
+    from apps.integrations.social.direct import direct_account_connected
+
+    return publication_duration_limit(platform, direct=direct_account_connected(workspace_id, platform))
+
+
+def overlong_clip_duration(clip, platform, limit=None):
     """Return the unrounded duration in seconds if it exceeds the network's limit, or None."""
     duration = clip.end_time - clip.start_time
-    return duration if duration > MAX_DURATION_SECONDS[platform] else None
+    return duration if duration > (limit if limit is not None else MAX_DURATION_SECONDS[platform]) else None
 
 
 def _format_duration(seconds):
@@ -392,13 +406,23 @@ def _format_duration(seconds):
     return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
 
 
-def _check_duration(clip, platform, index=None):
-    duration = overlong_clip_duration(clip, platform)
-    if duration is not None:
-        limit = _format_duration(MAX_DURATION_SECONDS[platform])
-        raise PostRefused.invalid(
-            'video_clip', f"El clip dura {_format_duration(duration)} y {NETWORK[platform]} acepta hasta {limit}.", index,
-        )
+def _check_duration(clip, project, platform, limit, index=None, *, auto_trim=False, approved_limit=None):
+    from .platform_adaptation import safe_trim_end
+
+    if auto_trim and approved_limit is not None:
+        limit = min(limit, approved_limit)
+    duration = overlong_clip_duration(clip, platform, limit)
+    if duration is None:
+        return approved_limit if auto_trim else None
+    if auto_trim:
+        if safe_trim_end(clip, project, platform, limit) is None:
+            raise PostRefused.invalid(
+                'video_clip', 'No encontramos un punto de recorte seguro. Acortá el clip en el editor.', index,
+            )
+        return limit
+    raise PostRefused.invalid(
+        'video_clip', f"El clip dura {_format_duration(duration)} y {NETWORK[platform]} acepta hasta {_format_duration(limit)}.", index,
+    )
 
 
 def _check_tiktok(platform, options, index=None):
@@ -440,8 +464,9 @@ def _check_has_text(post, allowed, now, index=None):
 AI_TEXT_CACHE_TTL = 24 * 3600
 
 
-def _ai_text_cache_key(clip, platform):
-    return f"posts:ai_text:{clip.pk}:{platform}:{clip.start_time}:{clip.end_time}"
+def _ai_text_cache_key(clip, platform, trim_limit=None):
+    key = f"posts:ai_text:{clip.pk}:{platform}:{clip.start_time}:{clip.end_time}"
+    return f'{key}:{trim_limit}' if trim_limit is not None else key
 
 
 def remember_ai_text(post, clip):
@@ -450,7 +475,7 @@ def remember_ai_text(post, clip):
         return
     try:
         cache.set(
-            _ai_text_cache_key(clip, post.platform),
+            _ai_text_cache_key(clip, post.platform, post.trim_limit_seconds),
             {'caption': post.generated_caption, 'hashtags': post.generated_hashtags},
             AI_TEXT_CACHE_TTL,
         )
@@ -458,17 +483,19 @@ def remember_ai_text(post, clip):
         logger.warning("posts.ai_text_not_kept post_id=%s error=%s", post.pk, type(exc).__name__)
 
 
-def reusable_ai_text(clip, platform):
+def reusable_ai_text(clip, platform, trim_limit=None):
     """(caption, hashtags) the AI already wrote for this clip and network, or None."""
     done = (
-        ScheduledPost.objects.filter(video_clip=clip, platform=platform, generated_caption__gt='')
+        ScheduledPost.objects.filter(
+            video_clip=clip, platform=platform, generated_caption__gt='', trim_limit_seconds=trim_limit,
+        )
         .exclude(generated_hashtags__isnull=True)
         .order_by('-updated_at').values_list('generated_caption', 'generated_hashtags').first()
     )
     if done:
         return done
     try:
-        kept = cache.get(_ai_text_cache_key(clip, platform))
+        kept = cache.get(_ai_text_cache_key(clip, platform, trim_limit))
     except Exception:
         kept = None
     if isinstance(kept, dict) and kept.get('caption') and isinstance(kept.get('hashtags'), list):
@@ -733,7 +760,10 @@ def create_posts(workspace, items, *, key=None, print_=None, many=False):
                 raise PostRefused.invalid('video_clip', CLIP_MISSING, index_of(index))
             _check_clip(clip, index_of(index))
             platform = item['platform']
-            _check_duration(clip, platform, index_of(index))
+            trim_limit = _check_duration(
+                clip, projects[clip.project_id], platform, workspace_duration_limit(workspace.pk, platform),
+                index_of(index), auto_trim=item.get('auto_trim', False),
+            )
             caption, hashtags = item.get('caption', ''), item.get('hashtags', [])
             check_text(platform, caption, hashtags, index_of(index))
             draft = item.get('draft', False)
@@ -745,7 +775,7 @@ def create_posts(workspace, items, *, key=None, print_=None, many=False):
                 later = later or scheduled_later
                 going.setdefault(clip.pk, set()).add(platform)
                 status = Status.SCHEDULED
-            plans.append((clip, item, status, publish_at))
+            plans.append((clip, item, status, publish_at, trim_limit))
 
         plan = workspace.subscription_plan
         if later:
@@ -755,17 +785,18 @@ def create_posts(workspace, items, *, key=None, print_=None, many=False):
             _check_account(workspace, {platform for platforms in going.values() for platform in platforms})
 
         posts, budget, waiting = [], None, set()
-        for index, (clip, item, status, publish_at) in enumerate(plans):
+        for index, (clip, item, status, publish_at, trim_limit) in enumerate(plans):
             post = ScheduledPost(
                 video_clip=clip, platform=item['platform'], publish_at=publish_at, status=status,
                 caption=item.get('caption', ''), hashtags=item.get('hashtags', []),
+                trim_limit_seconds=trim_limit,
                 tiktok=item.get('tiktok') if item['platform'] == Platform.TIKTOK else None,
             )
             # The API decides about the AI text here; the post_save signal leaves it alone.
             post.seo_decided = True
             seo = 'none'
             if seo_requested(projects[clip.project_id]) and not (post.caption and post.hashtags):
-                reused = reusable_ai_text(clip, post.platform)
+                reused = reusable_ai_text(clip, post.platform, trim_limit)
                 if reused:
                     post.generated_caption, post.generated_hashtags = reused
                     seo = 'reused'
@@ -812,12 +843,12 @@ def update_post(workspace, post_id, data):
     now = timezone.now()
     with transaction.atomic():
         moves = 'publish_at' in data
-        post = _lock_post(workspace, post_id, with_clip=moves)
+        post = _lock_post(workspace, post_id, with_clip=moves or 'auto_trim' in data)
         if post.status not in EDITABLE:
             raise _conflict('edit', post.status)
         fields = ['updated_at']
-        caption = data.get('caption', post.caption_to_publish())
-        hashtags = data.get('hashtags', post.hashtags_to_publish())
+        caption = data.get('caption', post.caption)
+        hashtags = data.get('hashtags', post.hashtags)
         check_text(post.platform, caption, hashtags)
         if 'caption' in data:
             post.caption = data['caption']
@@ -839,11 +870,19 @@ def update_post(workspace, post_id, data):
             post.tiktok = data['tiktok']
             fields.append('tiktok')
         was = post.status
-        if moves:
-            publish_at, later = _when(data['publish_at'], now)
+        if moves or 'auto_trim' in data:
             clip = post.video_clip
             _check_clip(clip)
-            _check_duration(clip, post.platform)
+            trim_limit = _check_duration(
+                clip, clip.project, post.platform, workspace_duration_limit(workspace.pk, post.platform),
+                auto_trim=data.get('auto_trim', post.trim_limit_seconds is not None),
+                approved_limit=post.trim_limit_seconds,
+            )
+            if trim_limit != post.trim_limit_seconds:
+                post.trim_limit_seconds = trim_limit
+                fields.append('trim_limit_seconds')
+        if moves:
+            publish_at, later = _when(data['publish_at'], now)
             _check_tiktok(post.platform, post.tiktok)
             plan = workspace.subscription_plan
             if later:
@@ -958,7 +997,10 @@ def retry_post(workspace, post_id):
         else:
             clip = post.video_clip
             _check_clip(clip)
-            _check_duration(clip, post.platform)
+            post.trim_limit_seconds = _check_duration(
+                clip, clip.project, post.platform, workspace_duration_limit(workspace.pk, post.platform),
+                auto_trim=post.trim_limit_seconds is not None, approved_limit=post.trim_limit_seconds,
+            )
             _check_tiktok(post.platform, post.tiktok)
             _check_crossposting(workspace.subscription_plan, {clip.pk: {post.platform}}, exclude=[post.pk])
             _check_account(workspace, {post.platform})
@@ -967,7 +1009,8 @@ def retry_post(workspace, post_id):
             post.publish_key_unclear = False  # a key the provider never saw
             post.publish_route = ''
             post.save(update_fields=[
-                'status', 'publish_at', 'error_log', 'publish_key_version', 'publish_key_unclear', 'publish_route', 'updated_at',
+                'status', 'publish_at', 'error_log', 'publish_key_version', 'publish_key_unclear', 'publish_route',
+                'trim_limit_seconds', 'updated_at',
             ])
             post.refresh_from_db(fields=['publish_key_version'])
         dispatch_if_due([post], now)

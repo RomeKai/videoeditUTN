@@ -43,6 +43,7 @@ MAX_HASHTAGS = 8
 _HASHTAG_SEPARATOR = "\n\n"
 _HASHTAG_RE = re.compile(r"^\w+$")
 _NICHE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+# Character budget for caption, separators and hashtags combined (DIST-04).
 _DEFAULT_CAPTION_LIMITS = {"TIKTOK": 2200, "INSTAGRAM_REELS": 2200, "YOUTUBE_SHORTS": 5000}
 _PLATFORM_GUIDANCE = {
     "TIKTOK": "TikTok: a strong hook in the first line, casual and direct tone.",
@@ -163,6 +164,24 @@ def niche_slug(raw: Any) -> str:
 def caption_limit(platform: str) -> int:
     limits = getattr(settings, "AI_SEO_CAPTION_MAX_CHARS", None) or _DEFAULT_CAPTION_LIMITS
     return int(limits.get(platform) or _DEFAULT_CAPTION_LIMITS.get(platform) or 2200)
+
+
+def fit_generated_text(platform, caption, hashtags, generated_caption, generated_hashtags):
+    """Fit only the generated pieces; the user-provided fields are validated separately."""
+    if caption and hashtags:
+        return caption, hashtags
+    value = caption or generated_caption or ''
+    tags = list(hashtags or generated_hashtags or [])
+    limit = caption_limit(platform)
+    if not hashtags:
+        while tags and len(compose_caption(value, tags)) > limit:
+            tags.pop()
+    if not caption:
+        budget = max(0, limit - len(compose_caption('', tags)))
+        if len(value) > budget:
+            end = max((match.end() for match in re.finditer(r'\S+', value) if match.end() <= budget), default=0)
+            value = value[:end].rstrip()
+    return value, tags
 
 
 # ---------------------------------------------------------------------------

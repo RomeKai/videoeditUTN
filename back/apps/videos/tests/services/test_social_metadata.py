@@ -18,6 +18,7 @@ from apps.videos.services.seo_engine import (
     SocialMetadataRequest,
     clip_transcript,
     compose_caption,
+    fit_generated_text,
     niche_slug,
     normalize_hashtags,
 )
@@ -25,6 +26,15 @@ from apps.videos.services.seo_engine import (
 PRIMARY = "gemini/gemini-3.8-flash"
 FALLBACK = "gemini/gemini-3.5-flash-lite"
 TAGS = ["Gaming", "Clips", "Humor", "Twitch", "Viral"]
+
+
+@override_settings(AI_SEO_CAPTION_MAX_CHARS={"TIKTOK": 25})
+def test_generated_fields_fit_without_editing_the_users_caption_or_hashtags():
+    caption = 'x' * 20
+    assert fit_generated_text('TIKTOK', caption, [], 'AI', ['ab', 'others']) == (caption, ['ab'])
+    assert fit_generated_text('TIKTOK', '', ['manual'], 'Primera frase segundo', ['ai']) == (
+        'Primera frase', ['manual'],
+    )
 
 
 def answer(caption="Un clip con una jugada increíble", hashtags=TAGS, **extra):

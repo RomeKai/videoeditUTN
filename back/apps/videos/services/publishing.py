@@ -34,7 +34,7 @@ class PublishMedia:
     duration: float
 
 
-def _inspect(path, platform):
+def _inspect(path, platform, *, duration_limit=None):
     # Reuse the MP4-only, local-only probe used for uploaded files. ffprobe
     # stderr can contain private data and must never reach a publishing error.
     from .media_validation import InvalidUploadError, _duration, _probe, _size
@@ -49,6 +49,8 @@ def _inspect(path, platform):
     except (InvalidUploadError, StopIteration):
         raise PermanentError(detail='unreadable rendered video') from None
     minimum, maximum, _ = MEDIA_LIMITS[platform]
+    if duration_limit is not None:
+        maximum = duration_limit
     if not math.isfinite(duration) or duration < minimum or width < 1 or height < 1:
         raise PermanentError(detail='invalid rendered video duration or dimensions')
     if duration > maximum:
@@ -62,7 +64,7 @@ def _inspect(path, platform):
     return duration, ready
 
 
-def _encode(source, target, duration, limit, deadline):
+def _encode(source, target, duration, limit, deadline, *, trim_at=None):
     # Leave room for audio and MP4 overhead. Pad to preserve the rendered
     # image, including subtitles and overlays. DIST-04 owns content trimming.
     bitrate = min(8_000_000, int(limit * 8 * 0.90 / duration) - 128_000)
@@ -71,6 +73,7 @@ def _encode(source, target, duration, limit, deadline):
             [
                 'ffmpeg', '-nostdin', '-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov',
                 '-i', str(source), '-map', '0:v:0', '-map', '0:a:0?',
+                *(['-t', f'{trim_at:.6f}'] if trim_at is not None else []),
                 '-vf', 'scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,'
                        'pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1',
                 '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-b:v', str(bitrate),
@@ -109,7 +112,7 @@ def _download(key, target, max_bytes, deadline):
 
 
 @contextmanager
-def prepare_media(key, platform, deadline):
+def prepare_media(key, platform, deadline, *, trim_at=None, duration_limit=None):
     if not key:
         raise PermanentError(detail='rendered video is missing')
     limit = MEDIA_LIMITS[platform][2]
@@ -124,13 +127,22 @@ def prepare_media(key, platform, deadline):
                 if not source.is_relative_to(Path(settings.MEDIA_ROOT).resolve()):
                     raise PermanentError(detail='invalid local rendered video')
             size = source.stat().st_size
-            duration, ready = _inspect(source, platform)
-            if not ready or size > limit:
+            if trim_at is None:
+                duration, ready = _inspect(source, platform)
+            else:
+                duration, ready = _inspect(source, platform, duration_limit=math.inf)
+                trim_at = min(trim_at, duration)
+            if trim_at is not None or not ready or size > limit:
                 target = folder / 'prepared.mp4'
-                _encode(source, target, duration, limit, deadline)
+                if trim_at is None:
+                    _encode(source, target, duration, limit, deadline)
+                else:
+                    _encode(source, target, trim_at, limit, deadline, trim_at=trim_at)
                 source = target
                 size = source.stat().st_size
-                duration, ready = _inspect(source, platform)
+                duration, ready = _inspect(source, platform) if duration_limit is None else _inspect(
+                    source, platform, duration_limit=duration_limit,
+                )
             if not ready or not 0 < size <= limit:
                 raise PermanentError(detail='video does not meet direct platform format or size limits')
         except SuspiciousFileOperation:
@@ -144,10 +156,12 @@ class PublishingEngine:
     name = DIRECT
     display_name = 'Direct API'
 
-    def __init__(self, workspace_id, post_id, tiktok=None):
+    def __init__(self, workspace_id, post_id, tiktok=None, *, trim_at=None, trim_source=None):
         self.workspace_id = workspace_id
         self.post_id = post_id
         self.tiktok = tiktok
+        self.trim_at = trim_at
+        self.trim_source = trim_source
 
     def publish(self, clip_id, platform, caption, hashtags):
         from apps.videos.models import VideoClip
@@ -160,6 +174,8 @@ class PublishingEngine:
         ).first()
         if clip is None:
             raise PermanentError(detail='rendered video is missing')
+        if self.trim_at is not None and clip.s3_object_key != self.trim_source:
+            raise RetryableError(detail='rendered video changed while preparing a trim')
         cooldown = caches['default']
         cooldown_key = f'publish-rate-limit:{self.workspace_id}:{platform}'
         if cooldown.get(cooldown_key):
@@ -167,7 +183,7 @@ class PublishingEngine:
         grant = get_grant(self.workspace_id, platform, self.post_id)
         deadline = time.monotonic() + UPLOAD_BUDGET_SECONDS
         try:
-            with prepare_media(clip.s3_object_key, platform, deadline) as media, requests.Session() as session:
+            with prepare_media(clip.s3_object_key, platform, deadline, trim_at=self.trim_at) as media, requests.Session() as session:
                 publisher = publisher_for(platform)(DirectHTTP(session, deadline), grant)
                 return publisher.publish(media, clip.title or clip.project.title, compose_caption(caption, hashtags), self.tiktok)
         except RetryableError as exc:

@@ -165,6 +165,13 @@ def _can_fallback_to_ayrshare(profile, platform, error, *, exhausted):
     )
 
 
+@celery_app.task(name='apps.videos.tasks.cleanup_publish_variants')
+def cleanup_publish_variants():
+    from apps.videos.services.publish_variants import cleanup_expired_publish_variants
+
+    cleanup_expired_publish_variants()
+
+
 @celery_app.task(name='apps.videos.tasks.upload_to_social_network', bind=True, max_retries=3)
 def upload_to_social_network(self, post_id):
     """
@@ -188,10 +195,11 @@ def upload_to_social_network(self, post_id):
     from apps.integrations import social
     from apps.integrations.social import errors as codes
     from apps.integrations.social.direct import BACKOFF, DIRECT, INTERMEDIARY, direct_account_connected
+    from apps.videos.services.platform_adaptation import safe_trim_end
     from apps.videos.services.publishing import PublishingEngine
     from apps.videos.services.scheduled_posts import (
-        LONGEST_RETRY_COUNTDOWN, SEO_REQUEST_EXPIRED_CODE, has_text, overlong_clip_duration, seo_request_expired,
-        seo_request_window, waits_for_ai_text,
+        LONGEST_RETRY_COUNTDOWN, SEO_REQUEST_EXPIRED_CODE, has_text, overlong_clip_duration,
+        publication_duration_limit, seo_request_expired, seo_request_window, waits_for_ai_text,
     )
     from apps.videos.services.seo_engine import compose_caption
     from apps.videos.services.storage_service import provider_media_url
@@ -269,14 +277,22 @@ def upload_to_social_network(self, post_id):
                     DIRECT if not post.publish_key_unclear and direct_account_connected(project.workspace_id, post.platform)
                     else INTERMEDIARY
                 )
-            failure, tiktok = None, None
+            failure, tiktok, trim_at = None, None, None
+            limit = publication_duration_limit(post.platform, direct=route == DIRECT)
+            if post.trim_limit_seconds is not None:
+                limit = min(limit, post.trim_limit_seconds)
             if route == DIRECT and post.publish_key_unclear:
                 failure = social.OutcomeUnknownError(detail='previous direct attempt may have published')
             elif route == INTERMEDIARY and profile is None:
                 failure = social.PermanentError(codes.ACCOUNT_NOT_CONNECTED, 'no profile')
-            elif overlong_clip_duration(clip, post.platform) is not None:
-                failure = social.PermanentError(codes.CLIP_TOO_LONG, 'clip exceeds network duration limit')
-            elif post.platform == ScheduledPost.Platform.TIKTOK:
+            elif overlong_clip_duration(clip, post.platform, limit) is not None:
+                if post.trim_limit_seconds is None:
+                    failure = social.PermanentError(codes.CLIP_TOO_LONG, 'clip exceeds network duration limit')
+                else:
+                    trim_at = safe_trim_end(clip, project, post.platform, limit)
+                    if trim_at is None:
+                        failure = social.PermanentError(codes.CLIP_TRIM_UNAVAILABLE)
+            if failure is None and post.platform == ScheduledPost.Platform.TIKTOK:
                 try:
                     tiktok = social.TikTokOptions.from_post(post.tiktok)
                 except social.PermanentError as exc:
@@ -302,11 +318,14 @@ def upload_to_social_network(self, post_id):
             _notify_post_failed(post_id)  # it was QUEUED or PROCESSING under its row lock
             raise PostConfigurationError(failure.code)
 
+        caption, hashtags = post.text_to_publish()
         if route == DIRECT:
-            provider = PublishingEngine(project.workspace_id, post.pk, tiktok)
+            provider = PublishingEngine(
+                project.workspace_id, post.pk, tiktok, trim_at=trim_at, trim_source=clip.s3_object_key,
+            )
             sending = True
             try:
-                result = provider.publish(clip.pk, post.platform, post.caption_to_publish(), post.hashtags_to_publish())
+                result = provider.publish(clip.pk, post.platform, caption, hashtags)
             except (social.PermanentError, social.RetryableError) as exc:
                 if not _can_fallback_to_ayrshare(
                     profile, post.platform, exc, exhausted=self.request.retries >= self.max_retries,
@@ -317,7 +336,7 @@ def upload_to_social_network(self, post_id):
                 # intermediary key if the response to this call is lost.
                 changed = ScheduledPost.objects.filter(
                     pk=post_id, status=ScheduledPost.Status.PROCESSING, publish_key_version=post.publish_key_version,
-                ).update(publish_route=INTERMEDIARY)
+                ).update(publish_route=INTERMEDIARY, trim_limit_seconds=limit if trim_at is not None else post.trim_limit_seconds)
                 if not changed:
                     return "Skipped"
                 route = INTERMEDIARY
@@ -326,10 +345,16 @@ def upload_to_social_network(self, post_id):
             if not s3_key:
                 raise ValueError("No s3_object_key found for the video clip.")
             provider = social.provider_for(profile)
+            if trim_at is None:
+                media_url = provider_media_url(s3_key, expiration_seconds=3600)
+            else:
+                from apps.videos.services.publish_variants import trimmed_media_url
+
+                media_url = trimmed_media_url(s3_key, post.platform, trim_at, limit)
             request = social.PublishRequest(
                 platform=post.platform,
-                media_url=provider_media_url(s3_key, expiration_seconds=3600),
-                text=compose_caption(post.caption_to_publish(), post.hashtags_to_publish()),
+                media_url=media_url,
+                text=compose_caption(caption, hashtags),
                 title=clip.title or project.title or '',
                 idempotency_key=key,
                 tiktok=tiktok,
@@ -877,7 +902,15 @@ def _generate_social_metadata(task, post, capacity_waited_s, regenerate=False):
 
     clip = post.video_clip
     project = clip.project
-    text = clip_transcript(project.transcript_data, clip.start_time, clip.end_time)
+    if post.trim_limit_seconds is None or clip.end_time - clip.start_time <= post.trim_limit_seconds:
+        text = clip_transcript(project.transcript_data, clip.start_time, clip.end_time)
+    else:
+        from apps.videos.services.platform_adaptation import clip_speech, safe_trim_end
+
+        cut = safe_trim_end(clip, project, post.platform, post.trim_limit_seconds)
+        text = ' '.join(
+            text.strip() for _, end, text in (clip_speech(clip, project) or []) if cut is not None and end <= cut
+        ).strip()
     if not text:
         # Never the whole project transcript as a substitute (ADR-013).
         logger.warning("seo.no_clip_transcript post_id=%s", post.id)
