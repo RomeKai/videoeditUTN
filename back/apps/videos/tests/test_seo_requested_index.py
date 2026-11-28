@@ -13,7 +13,7 @@ from django.test import TestCase, TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from apps.videos.models import ScheduledPost, VideoClip, VideoProject
+from apps.videos.models import ScheduledPost
 from apps.videos.services import scheduled_posts as service
 
 BEFORE = [("videos", "0023_clave_de_publicacion_incierta")]
@@ -47,6 +47,10 @@ class SeoRequestedIndexMigrationTests(TransactionTestCase):
         executor.loader.build_graph()
         executor.migrate(target)
 
+    def model(self, name):
+        """The videos model as it was at BEFORE: today's has columns that later migrations add."""
+        return MigrationExecutor(connection).loader.project_state(BEFORE).apps.get_model("videos", name)
+
     def test_it_goes_back_and_forth_and_leaves_the_lock_timeout_as_it_was(self):
         self.migrate(BEFORE)
         self.assertIsNone(index())
@@ -61,10 +65,12 @@ class SeoRequestedIndexMigrationTests(TransactionTestCase):
     def test_a_build_cut_by_its_lock_timeout_is_built_again(self):
         self.migrate(BEFORE)
         owner = get_user_model().objects.create_user(username="indice", email="indice@test.com", password="pw")
-        project = VideoProject.objects.create(workspace=owner.owned_workspaces.get(), uploaded_by=owner, title="P")
-        clip = VideoClip.objects.create(project=project, title="C", start_time=0, end_time=5)
+        project = self.model("VideoProject").objects.create(
+            workspace_id=owner.owned_workspaces.get().pk, uploaded_by_id=owner.pk, title="P",
+        )
+        clip = self.model("VideoClip").objects.create(project_id=project.pk, title="C", start_time=0, end_time=5)
         for platform in (ScheduledPost.Platform.TIKTOK, ScheduledPost.Platform.YOUTUBE_SHORTS):
-            ScheduledPost.objects.create(video_clip=clip, platform=platform, publish_at=timezone.now())
+            self.model("ScheduledPost").objects.create(video_clip_id=clip.pk, platform=platform, publish_at=timezone.now())
         # A CREATE INDEX CONCURRENTLY that fails while it builds leaves an invalid index with its name.
         with self.assertRaises(IntegrityError), connection.cursor() as cursor:
             cursor.execute(f'CREATE UNIQUE INDEX CONCURRENTLY "{INDEX}" ON videos_scheduledpost (video_clip_id)')
