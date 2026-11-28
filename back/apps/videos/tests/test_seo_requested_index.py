@@ -60,11 +60,14 @@ class SeoRequestedIndexMigrationTests(TransactionTestCase):
 
     def test_a_build_cut_by_its_lock_timeout_is_built_again(self):
         self.migrate(BEFORE)
+        scheduled_post_model = MigrationExecutor(connection).loader.project_state(BEFORE).apps.get_model(
+            "videos", "ScheduledPost"
+        )
         owner = get_user_model().objects.create_user(username="indice", email="indice@test.com", password="pw")
         project = VideoProject.objects.create(workspace=owner.owned_workspaces.get(), uploaded_by=owner, title="P")
         clip = VideoClip.objects.create(project=project, title="C", start_time=0, end_time=5)
         for platform in (ScheduledPost.Platform.TIKTOK, ScheduledPost.Platform.YOUTUBE_SHORTS):
-            ScheduledPost.objects.create(video_clip=clip, platform=platform, publish_at=timezone.now())
+            scheduled_post_model.objects.create(video_clip_id=clip.pk, platform=platform, publish_at=timezone.now())
         # A CREATE INDEX CONCURRENTLY that fails while it builds leaves an invalid index with its name.
         with self.assertRaises(IntegrityError), connection.cursor() as cursor:
             cursor.execute(f'CREATE UNIQUE INDEX CONCURRENTLY "{INDEX}" ON videos_scheduledpost (video_clip_id)')
