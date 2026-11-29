@@ -1,7 +1,7 @@
 import type { Plan, Pricing } from '@/api/contracts/billing';
 import type { Platform } from '@/api/contracts/common';
 import type { ActivityItem, Clip, Project, StageStatus, StageTiming } from '@/api/contracts/projects';
-import { BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
+import { BRAND_KIT_APPLIES, BRAND_KIT_PENDING } from '@/lib/brand-kit';
 import { CLIP_LENGTH_LABEL, clipLengthRange, isClipLength } from '@/lib/clip-length';
 import { groupTranscript, type TranscriptLine } from '@/lib/download';
 import { autoRenderSkippedMessage } from '@/lib/error-messages';
@@ -484,6 +484,7 @@ type ConfigProject = Pick<
   | 'render_layout'
   | 'brand_kit'
   | 'brand_kit_name'
+  | 'render_outdated'
   | 'add_subtitles'
   | 'subtitle_size'
   | 'subtitle_position'
@@ -551,7 +552,7 @@ export function buildConfigGroups(project: ConfigProject): ConfigGroup[] {
       items: [
         { key: 'style', label: 'Estilo', value: LABELS.editing_style[project.editing_style] },
         { key: 'layout', label: 'Layout', value: LABELS.render_layout[project.render_layout] },
-        { key: 'kit', label: 'Brand kit', value: project.brand_kit ? (project.brand_kit_name ?? 'Brand kit') : 'Sin brand kit', wide: true, note: BRAND_KIT_NOT_APPLIED },
+        { key: 'kit', label: 'Brand kit', value: project.brand_kit ? (project.brand_kit_name ?? 'Brand kit') : 'Sin brand kit', wide: true, note: project.render_outdated ? `${BRAND_KIT_APPLIES} ${BRAND_KIT_PENDING}` : BRAND_KIT_APPLIES },
         { key: 'subtitles', label: 'Subtítulos', value: subtitlesSummary(project), wide: true },
       ],
     },

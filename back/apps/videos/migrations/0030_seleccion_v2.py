@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("videos", "0028_estilo_renderizado"),
+        ("videos", "0029_brand_kit_archivos_que_no_se_pueden_usar"),
     ]
 
     operations = [

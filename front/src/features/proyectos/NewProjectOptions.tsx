@@ -6,7 +6,7 @@ import type { Plan, Pricing } from '@/api/contracts/billing';
 import type { BrandKit } from '@/api/contracts/brandkits';
 import type { RenderResolution } from '@/api/contracts/common';
 import type { AspectRatio, EditingStyle, Layout, PipCorner, Position, ProjectType, SubtitlePosition, SubtitleSize } from '@/api/contracts/projects';
-import { BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
+import { BRAND_KIT_APPLIES, BRAND_KIT_COLOR_RULE } from '@/lib/brand-kit';
 import { CLIP_LENGTH_SECONDS, CLIP_LENGTHS, clipLengthOption } from '@/lib/clip-length';
 import { formatMinutes, formatNumber, formatTokens, normalizeHex } from '@/lib/format';
 import { estimateCost, firstPlanWith, planAllowsResolution } from '@/lib/pricing';
@@ -732,8 +732,8 @@ export function CustomizeSection({ config, set, presetName, modified, open, onOp
                 </>
               ) : (
                 <>
-                  {/* Stored with the project, never priced: no render reads the kit yet. */}
-                  {BRAND_KIT_NOT_APPLIED} Elegirlo no cambia el costo.{' '}
+                  {/* Never priced: the render draws its font, subtitle colors and logo at no extra cost. */}
+                  {BRAND_KIT_APPLIES} Elegirlo no cambia el costo. {BRAND_KIT_COLOR_RULE}{' '}
                   <Link className="lnk" href="/brand-kits">
                     Ver brand kits
                   </Link>

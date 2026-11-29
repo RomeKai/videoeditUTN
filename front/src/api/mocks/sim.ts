@@ -462,7 +462,7 @@ function tickRender(db: MockDb, project: MockProject, now: number): void {
       clip.s3_object_key = `clips/${project.id}/${clip.id}.mp4`;
       clip.error_code = null;
       // The style this render read goes with its file (RenderEngine.render_clip).
-      clip._renderedStyle = renderStyle(project);
+      clip._renderedStyle = renderStyle(project, db.brandKits);
     }
   });
   if (finishedNow < pending.length) return;
