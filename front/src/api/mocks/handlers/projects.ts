@@ -175,6 +175,10 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
     throw badRequest({ selection_criteria: [`Asegúrese de que este campo no tenga más de ${PRICING.selection_criteria_max_chars} caracteres.`] });
   }
 
+  // A kit of another workspace (or one that is gone): DRF's 400 on the field, as in the PATCH. Empty is no kit.
+  const brandKitId = get('brand_kit');
+  const brandKit = brandKitId === null ? null : kitOf(db, brandKitId, workspace.id);
+
   const id = newId();
   const title = get('title') ?? 'Nuevo Proyecto';
   let transaction;
@@ -186,8 +190,6 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
 
   const speakerTracking = truthy(form.get('speaker_tracking'));
   const layout = (get('render_layout') ?? get('layout') ?? (speakerTracking ? 'active' : 'fill')) as MockProject['render_layout'];
-  const brandKitId = get('brand_kit');
-  const brandKit = db.brandKits.find((kit) => kit.id === brandKitId && kit.workspace === workspace.id) ?? null;
   const number = (key: string, fallback: number) => (get(key) === null ? fallback : Number(get(key)));
   const bool = (key: string, fallback: boolean) => (form.get(key) === null ? fallback : truthy(form.get(key)));
   const maxClips = get('max_clips');

@@ -1374,4 +1374,32 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     const rerender = await fail(apiCall(projects.rerenderProject, { params: { id: project.id }, body: { editing_style: 'vlog', brand_kit: foreign.id } }));
     expect(rerender.fieldErrors.brand_kit).toBeDefined();
   });
+
+  it('crear con un brand kit de otro workspace responde 400 en brand_kit: no crea ni reserva nada', async () => {
+    // The workspace of the session, where the creation lands.
+    const own = otherKit(projectByTitle('Charla en la UTN'));
+    const foreign = { ...own, id: '00000009-0000-4000-8000-0000000000fe', workspace: WORKSPACE_IDS.canal };
+    edit('Charla en la UTN', (_item, db) => {
+      db.brandKits.push(foreign);
+    });
+    const before = loadDb();
+    const file = () => new File(['x'], 'clase.mp4', { type: 'video/mp4' });
+
+    for (const create of [
+      () => apiCall(projects.createProject, { body: { source_file: file(), brand_kit: foreign.id } }),
+      () => apiCall(projects.createProject, { body: { source_file: file(), brand_kit: '00000009-0000-4000-8000-00000000dead' } }),
+      () => apiCall(projects.createProjectFromPrompt, { body: { source_file: file(), prompt: 'Clips cortos', brand_kit: foreign.id } }),
+    ]) {
+      const error = await fail(create());
+      expect(error.status).toBe(400);
+      expect(error.fieldErrors.brand_kit).toBeDefined();
+    }
+    const after = loadDb();
+    expect(after.projects).toHaveLength(before.projects.length);
+    expect(after.transactions).toHaveLength(before.transactions.length);
+
+    // One of its own workspace is saved with the project.
+    const created = await apiCall(projects.createProject, { body: { source_file: file(), brand_kit: own.id } });
+    expect([created.brand_kit, created.brand_kit_name]).toEqual([own.id, own.name]);
+  });
 });
