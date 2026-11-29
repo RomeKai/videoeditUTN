@@ -321,6 +321,27 @@ def logo_inset(project, frame_w, frame_h):
     return border, border + band_h
 
 
+def _fast(clip):
+    """
+    ``clip`` with its composites accelerated (fast_composite.accelerate), before the logo is
+    stamped on it. The stamp is a transform of the frame: MoviePy returns a copy whose frames
+    are the transform, and the final encode (for_encoding) cannot reach the composite under it
+    any more, so the subtitles and the layout below the logo would be composed the slow way.
+    Accelerated first, the transform reads the fast frames: the same pixels. Off with
+    ``RENDER_FAST_COMPOSITE=False``, like the rest; never the reason a logo is not drawn.
+    """
+    if not getattr(settings, 'RENDER_FAST_COMPOSITE', True):
+        return clip
+    try:
+        from apps.videos.services.fast_composite import accelerate
+
+        return accelerate(clip)
+    except Exception as exc:
+        _reraise_time_limit(exc)
+        logger.warning("render.fast_composite_unavailable error=%s", type(exc).__name__)
+        return clip
+
+
 def apply_brand_logo(clip, project, kit=None):
     """
     ``clip`` with the logo of the project's kit over it for its whole duration; ``clip``
@@ -350,7 +371,7 @@ def apply_brand_logo(clip, project, kit=None):
             stamped[y:y + height, x:x + width] = (box * rest + premultiplied + 0.5).astype(np.uint8)
             return stamped
 
-        return clip.image_transform(stamp)
+        return _fast(clip).image_transform(stamp)
     except Exception as exc:
         _reraise_time_limit(exc)
         logger.warning("render.kit_logo_failed brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)

@@ -389,6 +389,59 @@ class KitLogoTests(KitRenderHarness):
         # The source frame is not written over: another reader of the clip gets it clean.
         self.assertEqual(count(base.get_frame(0.5), BACKGROUND, tolerance=0), 406 * 720)
 
+    def test_the_logo_is_in_the_file_with_the_fast_compositing_on_and_off(self):
+        """
+        The review of #235: stamped on the composite of the subtitles, the logo was a transform
+        the fast path dropped, and the file came out without it while the clip said it had it.
+        The frames the encoder gets (for_encoding), with the plan's watermark around the logo
+        and without, with subtitles and without (the logo over the layout's own composite).
+        """
+        from moviepy import CompositeVideoClip
+
+        from apps.videos.services import fast_composite
+        from apps.videos.services.fast_composite import for_encoding
+
+        kit = self.kit()
+        size = (406, 720)
+        x, y, w, h = logo_box(*size, 200, 100)
+
+        def encoded(project, clip, fast, watermark, layered):
+            base = ColorClip(size=size, color=BACKGROUND, duration=2)
+            if layered:  # a layout made of panes: a composite of its own under the logo
+                pane = ColorClip(size=(100, 100), color=(10, 200, 10), duration=2).with_position((20, 300))
+                base = CompositeVideoClip([base, pane], size=size)
+            with override_settings(RENDER_FAST_COMPOSITE=fast):
+                composed = apply_brand_logo(RenderEngine._with_subtitles(project, clip, base, kit), project, kit)
+                export = for_encoding(apply_watermark(composed) if watermark else composed)
+                return [export.get_frame(t) for t in (0.0, 0.5, 1.5)]
+
+        for subtitles in (True, False):
+            for watermark in (True, False):
+                for layered in (True, False):
+                    with self.subTest(subtitles=subtitles, watermark=watermark, layered=layered):
+                        project, clip = self.project(kit, add_subtitles=subtitles)
+                        slow = encoded(project, clip, False, watermark, layered)
+                        fast = encoded(project, clip, True, watermark, layered)
+                        for expected, frame in zip(slow, fast):
+                            # The logo is there, whole, with its transparent corners...
+                            self.assertEqual(tuple(frame[y + h // 2, x + w // 2]), LOGO_RED)
+                            self.assertEqual(tuple(frame[y, x]), BACKGROUND)
+                            self.assertEqual(count(frame[y:y + h, x:x + w], LOGO_RED), count(expected[y:y + h, x:x + w], LOGO_RED))
+                            # ...and the whole frame is the one MoviePy composes.
+                            self.assertTrue(np.array_equal(expected[..., :3], frame[..., :3]))
+                        if subtitles:
+                            self.assertGreater(count(fast[1], rgb(MAGENTA)), 200)
+
+        # Fast means fast: under the logo, no frame is composed by MoviePy.
+        project, clip = self.project(kit)
+        base = CompositeVideoClip([ColorClip(size=size, color=BACKGROUND, duration=2)], size=size)
+        composed = apply_brand_logo(RenderEngine._with_subtitles(project, clip, base, kit), project, kit)
+        export = for_encoding(apply_watermark(composed))
+        with patch.object(CompositeVideoClip, "frame_function", side_effect=AssertionError("MoviePy composed a frame")):
+            frame = export.get_frame(0.5)
+        self.assertEqual(tuple(frame[y + h // 2, x + w // 2]), LOGO_RED)
+        del fast_composite
+
     def test_a_logo_that_is_gone_or_broken_never_breaks_the_render(self):
         for broken in (b"not an image", None):
             with self.subTest(broken=broken):
