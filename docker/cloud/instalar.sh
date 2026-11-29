@@ -53,6 +53,7 @@ if not done:
     out.append(f'{key}={value}')
 open(path, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
 PY
+  [[ $? -eq 0 ]] || falla "no pude escribir $2 en $1"
 }
 
 get_env() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1; }
@@ -94,7 +95,7 @@ command -v openssl >/dev/null || falla "falta openssl"
 IP_PUBLICA="$(curl -s -m 10 https://checkip.amazonaws.com | tr -d '[:space:]' || true)"
 IP_DOMINIO="$(getent ahostsv4 "$DOMINIO" 2>/dev/null | awk 'NR==1{print $1}')"
 if [[ -n "$IP_PUBLICA" && "$IP_DOMINIO" != "$IP_PUBLICA" ]]; then
-  aviso "$DOMINIO apunta a «${IP_DOMINIO:-nada}» y esta máquina es $IP_PUBLICA. Sin eso no sale el certificado: corregilo en tu DNS (o en DuckDNS) y volvé a correr el script."
+  aviso "$DOMINIO apunta a «${IP_DOMINIO:-nada}» y esta máquina es $IP_PUBLICA. Sin eso no sale el certificado: corregilo en tu DNS (o en DuckDNS). Sigo igual; cuando apunte bien, Caddy lo vuelve a intentar solo."
 else
   ok "$DOMINIO apunta a esta máquina ($IP_PUBLICA)"
 fi
@@ -149,7 +150,7 @@ for f in back/keys.env "$HOME/keys.env"; do
 done
 
 for nombre in "${KEYS[@]}"; do
-  valor="$(get_env "$ENV_BACK" "$nombre")"
+  valor="$(limpiar "$(get_env "$ENV_BACK" "$nombre")")"
   intentos=0
   while :; do
     if ! es_placeholder "$valor"; then
@@ -160,7 +161,7 @@ for nombre in "${KEYS[@]}"; do
       intentos=$((intentos + 1))
       if (( intentos >= 3 )); then aviso "sigo igual con $nombre: revisala después en back/.env"; set_env "$ENV_BACK" "$nombre" "$valor"; break; fi
     fi
-    read -rsp "   Pegá tu $nombre y Enter (no se ve): " valor; echo
+    read -rsp "   Pegá tu $nombre y Enter (no se ve): " valor || falla "no hay una terminal para pedirte $nombre"; echo
     valor="$(limpiar "$valor")"
   done
 done
@@ -168,7 +169,18 @@ done
 # ---------------------------------------------------------------------------------------------
 paso "4. .env de la raíz (dominio y contraseña de la web)"
 ENV_RAIZ=.env
-PG="$(get_env "$ENV_RAIZ" POSTGRES_PASSWORD)"; [[ -n "$PG" ]] || PG="$(openssl rand -hex 24)"
+PG="$(get_env "$ENV_RAIZ" POSTGRES_PASSWORD)"
+DC=("${DOCKER[@]}" compose "${COMPOSE_FILES[@]}")
+VOL="$(basename "$REPO" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')_postgres_data"
+if [[ -z "$PG" ]] && "${DOCKER[@]}" volume inspect "$VOL" >/dev/null 2>&1; then
+  aviso "hay una base de un intento anterior ($VOL) y no sé con qué contraseña se creó: con una nueva, la API no arranca."
+  read -rp "   ¿La borro y empiezo de cero? Se pierde lo que tenga (en una máquina nueva, nada). (s/N): " resp || resp=""
+  [[ "$(limpiar "$resp")" =~ ^[sS] ]] || falla "dejé la base como estaba. Poné su contraseña en POSTGRES_PASSWORD del .env de la raíz, o borrala con: docker compose down -v"
+  "${DOCKER[@]}" ps -aq --filter "volume=$VOL" | xargs -r "${DOCKER[@]}" rm -f >/dev/null 2>&1 || true
+  "${DOCKER[@]}" volume rm "$VOL" >/dev/null || falla "no pude borrar $VOL"
+  ok "base anterior borrada"
+fi
+[[ -n "$PG" ]] || PG="$(openssl rand -hex 24)"
 COOKIE="$(get_env "$ENV_RAIZ" BASIC_AUTH_COOKIE_TOKEN)"; [[ -n "$COOKIE" ]] || COOKIE="$(openssl rand -hex 24)"
 HASH="$(get_env "$ENV_RAIZ" BASIC_AUTH_HASH | tr -d "'")"
 if [[ -s "$CLAVE_WEB_FILE" && -n "$HASH" ]]; then
@@ -190,7 +202,7 @@ BASIC_AUTH_COOKIE_TOKEN=$COOKIE
 POSTGRES_PASSWORD=$PG
 EOF
 )
-DC=("${DOCKER[@]}" compose "${COMPOSE_FILES[@]}")
+chmod 600 "$ENV_RAIZ" "$CLAVE_WEB_FILE"
 if "${DC[@]}" config --quiet 2>&1 | grep -q .; then "${DC[@]}" config --quiet; falla "docker compose se queja de la configuración (arriba)"; fi
 ok "compose OK"
 
