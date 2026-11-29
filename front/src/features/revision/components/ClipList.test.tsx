@@ -17,7 +17,6 @@ const RUBRIC: ClipRubric = {
     shareability: { score: 2, reason: '' },
   },
   topic: 'precios',
-  model_score: 81,
 };
 
 const draft = (patch: Partial<DraftClip> = {}): DraftClip => ({

@@ -343,8 +343,8 @@ export function withSelectionV2(clips: MockClip[], clipLength: ClipLength, durat
     return {
       ...clip,
       end_time: end > clip.start_time ? end : clip.end_time,
-      virality_score: Math.round((total / 15) * 100),
-      selection_rubric: { version: 1, total, max: 15, criteria, model_score: clip.virality_score },
+      // `virality_score` stays the one of the first pass, as in the backend: the rubric total is in the rubric.
+      selection_rubric: { version: 1, total, max: 15, criteria },
     };
   });
 }

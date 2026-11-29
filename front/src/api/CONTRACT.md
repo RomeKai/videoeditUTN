@@ -1883,7 +1883,6 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `criteria` | { hook: RubricCriterion, context: RubricCriterion, payoff: RubricCriterion, emotion: RubricCriterion, shareability: RubricCriterion } |
 | `topic` (opcional) | string |
 | `matches_preference` (opcional) | boolean |
-| `model_score` (opcional) | number |
 
 **ClipStatus:** "draft" \| "rendering" \| "completed" \| "published" \| "failed"
 

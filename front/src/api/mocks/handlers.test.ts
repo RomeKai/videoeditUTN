@@ -873,7 +873,8 @@ describe('mocks · selección v2 (AI_SELECTION_V2_ENABLED)', () => {
       const scores = Object.values(rubric?.criteria ?? {}).map((criterion) => criterion.score);
       expect(scores).toHaveLength(5);
       expect(scores.reduce((sum, score) => sum + score, 0)).toBe(rubric?.total);
-      expect(clip.virality_score).toBe(Math.round(((rubric?.total ?? 0) / 15) * 100));
+      // The score of the first pass is not replaced by the rubric's: both are there, each on its scale.
+      expect(rubric?.total).toBe(Math.round((clip.virality_score / 100) * 15));
     }
     // The render is charged by those seconds: 0,5 tokens × 0,9 per second of the two approved clips.
     const two = ordered.slice(0, 2);

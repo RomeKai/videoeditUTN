@@ -161,8 +161,9 @@ export type RubricCriterion = z.infer<typeof RubricCriterion>;
 
 /**
  * How selection v2 scored a clip (VideoClip.selection_rubric, back/apps/videos/services/ai/selection_v2.py):
- * five criteria of 0–3 with a reason in Spanish, their `total` out of `max` (15), what the clip is about and the
- * score the first pass had given it. Only with the setting AI_SELECTION_V2_ENABLED.
+ * five criteria of 0–3 with a reason in Spanish, their `total` out of `max` (15) and what the clip is about. The
+ * clip's `virality_score` is still the one the first pass gave it, on its own 0–100 scale. Only with the setting
+ * AI_SELECTION_V2_ENABLED.
  */
 export const ClipRubric = z.object({
   version: z.number().int(),
@@ -177,7 +178,6 @@ export const ClipRubric = z.object({
   }),
   topic: z.string().optional(),
   matches_preference: z.boolean().optional(),
-  model_score: z.number().optional(),
 });
 export type ClipRubric = z.infer<typeof ClipRubric>;
 
