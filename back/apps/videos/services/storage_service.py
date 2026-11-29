@@ -37,6 +37,91 @@ def delete_upload(name, project_id=None) -> None:
     logger.info("upload.deleted project_id=%s", project_id)
 
 
+def _local_media_file(path):
+    """
+    ``path`` if it is a regular file under ``MEDIA_ROOT``, else None: never a
+    relative path, a link, a directory, nor anything that resolves outside it.
+    """
+    if not path or not os.path.isabs(path) or os.path.islink(path) or not os.path.isfile(path):
+        return None
+    root = os.path.realpath(str(settings.MEDIA_ROOT))
+    real = os.path.realpath(path)
+    try:
+        inside = os.path.commonpath([root, real]) == root and real != root
+    except ValueError:
+        return None
+    return real if inside else None
+
+
+def _local_file_in_use(real) -> bool:
+    """
+    True when a row still points at the local file ``real`` (a realpath): the
+    video or the proxy of a project, or the file of a clip. The keys are
+    compared as paths, so another spelling of the same file counts
+    (``raw/../raw/v.mp4``).
+    """
+    from apps.videos.models import VideoClip, VideoProject
+
+    name = os.path.basename(real)
+    keys = set()
+    for column in ('original_r2_key', 'proxy_r2_key'):
+        keys.update(VideoProject.objects.filter(**{f'{column}__endswith': name}).values_list(column, flat=True))
+    keys.update(VideoClip.objects.filter(s3_object_key__endswith=name).values_list('s3_object_key', flat=True))
+    return any(os.path.isabs(key) and os.path.realpath(key) == real for key in keys)
+
+
+def delete_project_local_files_on_commit(project) -> None:
+    """
+    With local files (USE_R2=False), deletes the video of a deleted project
+    and its proxy once the delete commits: ``source_file``, ``original_r2_key``
+    and ``proxy_r2_key``, which are then paths under ``MEDIA_ROOT``. Nothing
+    else deleted them, and a source weighs up to MAX_UPLOAD_BYTES.
+
+    Only that project's files: a path outside ``MEDIA_ROOT`` (or a link, or a
+    relative key) is left, and so is a file another project or a clip still
+    uses (_local_file_in_use; the rows are read after the commit). Best effort: a file that cannot be
+    deleted is logged and left; it never fails the delete. With R2 nothing
+    changes: this does nothing.
+    """
+    if not _is_local():
+        return
+    from django.db import transaction
+    from django.db.models import Q
+
+    from apps.videos.models import VideoProject
+
+    project_id = project.pk
+    source_name = project.source_file.name if project.source_file else ''
+    paths = {}  # the path as the rows have it -> the column filters that would still use it
+    if source_name:
+        try:
+            paths[project.source_file.path] = Q(source_file=source_name)
+        except Exception:  # SuspiciousFileOperation: a name that leaves MEDIA_ROOT
+            pass
+    for key in (project.original_r2_key, project.proxy_r2_key):
+        if key:
+            paths.setdefault(key, Q(pk__in=()))
+    if not paths:
+        return
+
+    def _delete():
+        deleted = 0
+        for path, by_name in paths.items():
+            try:
+                real = _local_media_file(path)
+                if real is None:
+                    continue
+                if VideoProject.objects.filter(by_name).exists() or _local_file_in_use(real):
+                    continue
+                os.remove(real)
+                deleted += 1
+            except Exception as exc:
+                logger.warning("project.file_cleanup_failed project_id=%s error=%s", project_id, type(exc).__name__)
+        logger.info("project.files_deleted project_id=%s files=%d", project_id, deleted)
+
+    transaction.on_commit(_delete)
+
+
 # Deletes are small requests that some callers make while holding a row lock
 # (the preview cleanup): a hung connection must give up in seconds, not after
 # boto's defaults. Uploads and downloads of whole videos keep the defaults.

@@ -5,7 +5,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.fields import empty
 from rest_framework.exceptions import APIException
-from .models import VideoProject, VideoClip, ClipLayer, BrandKit
+from .models import VideoProject, VideoClip, ClipLayer, BrandKit, normalize_color
 from .services.ai.selection_criteria import (
     MAX_SELECTION_CRITERIA_CHARS,
     normalize_selection_criteria,
@@ -111,6 +111,16 @@ class BrandKitSerializer(serializers.ModelSerializer):
             'watermark_logo': {'error_messages': {'invalid_image': LOGO_NOT_AN_IMAGE}},
         }
 
+    # Stored in capitals (models.normalize_color): the same color is the same text.
+    def validate_primary_color(self, value):
+        return normalize_color(value)
+
+    def validate_secondary_color(self, value):
+        return normalize_color(value)
+
+    def validate_accent_color(self, value):
+        return normalize_color(value)
+
     validate_primary_font = _brand_kit_file_cap('primary_font', 'La fuente')
     validate_secondary_font = _brand_kit_file_cap('secondary_font', 'La fuente')
     validate_watermark_logo = _brand_kit_file_cap('watermark_logo', 'El logo')
@@ -207,6 +217,11 @@ class VideoClipSerializer(serializers.ModelSerializer):
         "Temporary URL of the clip's thumbnail (a JPEG frame of its render), as preview_url. Null when "
         "the clip has none: never rendered, or the thumbnail could not be made."
     ))
+    style_outdated = serializers.SerializerMethodField(help_text=(
+        "True for a completed or published clip whose file was rendered with another style than the one "
+        "the project has now: a PATCH of the project changed what the render reads (layout, subtitles, "
+        "framing...) and the clip was not rendered again. The file is still the old style until then."
+    ))
     # What the clip card counts (Publicados, Programados): every publication of the clip.
     posts = serializers.SerializerMethodField(help_text=(
         "Every publication of the clip, whatever its status (drafts and failures too), as {id, platform, "
@@ -220,9 +235,15 @@ class VideoClipSerializer(serializers.ModelSerializer):
         # publishing's (scheduled_posts.render_outdated), not in the contract yet.
         exclude = (
             'render_claim_token', 'render_unfinished_starts', 'thumbnail_object_key',
-            'rendered_start_time', 'rendered_end_time',
+            'rendered_start_time', 'rendered_end_time', 'rendered_style',
         )
         read_only_fields = ('id', 'project', 'status', 's3_object_key', 'virality_score', 'ai_reasoning')
+
+    def get_style_outdated(self, clip) -> bool:
+        if clip.status not in (VideoClip.Status.COMPLETED, VideoClip.Status.PUBLISHED):
+            return False
+        # Inside a project's response the clip already has its project: no query.
+        return clip.style_outdated(clip.project.render_style())
 
     # Both URLs are signed locally from the row: no query and no network call per clip.
     def get_preview_url(self, clip) -> str | None:
@@ -309,6 +330,11 @@ class VideoProjectSerializer(serializers.ModelSerializer):
     thumbnail_url = serializers.SerializerMethodField(help_text=(
         "The thumbnail of the project's first clip that has one (the same temporary URL), or null."
     ))
+    render_outdated = serializers.SerializerMethodField(help_text=(
+        "True when a delivered clip of the project does not have the saved style yet (its style_outdated): "
+        "a PATCH changed what the render reads without rendering. «Los clips no tienen todavía estos "
+        "cambios»: rerender/ (or the clip's render/) applies them. False again once they are rendered."
+    ))
     uploaded_by_detail = serializers.SerializerMethodField(help_text=(
         "Who created the project: {id, name}, never the email. Null when that user is gone."
     ))
@@ -385,6 +411,9 @@ class VideoProjectSerializer(serializers.ModelSerializer):
     def get_thumbnail_url(self, obj) -> str | None:
         return None  # filled by to_representation, from the clips it already serialized
 
+    def get_render_outdated(self, obj) -> bool:
+        return False  # filled by to_representation, from the clips it already serialized
+
     def get_uploaded_by_detail(self, obj) -> dict | None:
         from .services.project_summary import uploaded_by_detail
         return uploaded_by_detail(obj)
@@ -410,6 +439,8 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             data['thumbnail_url'] = next(
                 (clip['thumbnail_url'] for clip in data.get('clips') or () if clip.get('thumbnail_url')), None,
             )
+        if 'render_outdated' in data:
+            data['render_outdated'] = any(clip.get('style_outdated') for clip in data.get('clips') or ())
         return data
 
     def to_internal_value(self, data):
@@ -495,6 +526,14 @@ class VideoProjectSerializer(serializers.ModelSerializer):
 
         return LEGACY_ASPECT_RATIOS.get(value, value)
 
+    # Stored in capitals (models.normalize_color): #ff2d55 and #FF2D55 are one color,
+    # and a rerender that sends the other spelling changes nothing.
+    def validate_trending_color(self, value):
+        return normalize_color(value)
+
+    def validate_subtitle_color(self, value):
+        return normalize_color(value)
+
     def validate_source_file(self, value):
         if value:
             if not value.name.lower().endswith(UPLOAD_EXTENSIONS):
@@ -532,6 +571,8 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             if locked.status == VideoProject.Status.RENDERING and set(validated_data) - CHANGES_WHILE_RENDERING:
                 # What the render reads must not change under it.
                 raise ProjectRenderingError()
+            # The clips keep the style they were rendered with: the project then reads render_outdated.
+            locked.keep_rendered_style(validated_data)
             for attr, value in validated_data.items():
                 setattr(locked, attr, value)
             fields = list(validated_data)
@@ -621,7 +662,7 @@ class VideoProjectSerializer(serializers.ModelSerializer):
         if _raw_bool_sent(raw, 'add_subtitles'):
             project.add_subtitles = _raw_bool(raw['add_subtitles'])
         
-        if 'subtitle_color' in raw: project.subtitle_color = raw['subtitle_color']
+        if 'subtitle_color' in raw: project.subtitle_color = normalize_color(raw['subtitle_color'])
         if raw_numbers.get('subtitle_scale_factor') is not None:
             project.subtitle_scale_factor = raw_numbers['subtitle_scale_factor']
         # subtitle_words_per_segment comes parsed by DRF, like the camera.

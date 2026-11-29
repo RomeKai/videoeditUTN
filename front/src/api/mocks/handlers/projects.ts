@@ -7,6 +7,7 @@ import { adoptProject } from '../hybrid';
 import { priceOf, PRICING, stageStatusFor } from '../seed';
 import { planOf, serializeClip, serializeProject, serializeProjectRow } from '../serialize';
 import { startPaidRender } from '../render';
+import { keepRenderedStyle, normalizeColor, storedStyle, styleValue } from '../style';
 import { addActivity, InsufficientFunds, reserveAutoRender, reserveFunds, serveActivity, startRender } from '../sim';
 import { linkProvider } from '@/features/proyectos/project-view';
 import { formatBytes } from '@/lib/format';
@@ -175,6 +176,10 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
     throw badRequest({ selection_criteria: [`Asegúrese de que este campo no tenga más de ${PRICING.selection_criteria_max_chars} caracteres.`] });
   }
 
+  // A kit of another workspace (or one that is gone): DRF's 400 on the field, as in the PATCH. Empty is no kit.
+  const brandKitId = get('brand_kit');
+  const brandKit = brandKitId === null ? null : kitOf(db, brandKitId, workspace.id);
+
   const id = newId();
   const title = get('title') ?? 'Nuevo Proyecto';
   let transaction;
@@ -186,8 +191,6 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
 
   const speakerTracking = truthy(form.get('speaker_tracking'));
   const layout = (get('render_layout') ?? get('layout') ?? (speakerTracking ? 'active' : 'fill')) as MockProject['render_layout'];
-  const brandKitId = get('brand_kit');
-  const brandKit = db.brandKits.find((kit) => kit.id === brandKitId && kit.workspace === workspace.id) ?? null;
   const number = (key: string, fallback: number) => (get(key) === null ? fallback : Number(get(key)));
   const bool = (key: string, fallback: boolean) => (form.get(key) === null ? fallback : truthy(form.get(key)));
   const maxClips = get('max_clips');
@@ -215,12 +218,12 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
     manual_camera_y: number('manual_camera_y', 0.2),
     manual_camera_zoom: number('manual_camera_zoom', 1),
     pip_corner: (get('pip_corner') ?? 'bottom-right') as MockProject['pip_corner'],
-    trending_color: get('trending_color') ?? '#FF2D55',
+    trending_color: normalizeColor(get('trending_color') ?? '#FF2D55'),
     trending_text: get('trending_text') ?? '',
     speaker_tracking: speakerTracking,
     // Not sent means true on create (the serializer's `_NotSentBooleanField`): only a value that travels turns subtitles off.
     add_subtitles: bool('add_subtitles', true),
-    subtitle_color: get('subtitle_color') ?? '#FFFF00',
+    subtitle_color: normalizeColor(get('subtitle_color') ?? '#FFFF00'),
     subtitle_with_emojis: false,
     subtitle_words_per_segment: number('subtitle_words_per_segment', 3),
     subtitle_size: (get('subtitle_size') ?? 'medium') as MockProject['subtitle_size'],
@@ -502,15 +505,20 @@ export const projectsHandlers = [
   route(contract.rerenderProject, ({ db, workspace, params, body, user, now, require }) => {
     require('project.review');
     const project = own(db, params.id, workspace.id);
-    const { brand_kit: brandKitId, ...style } = body;
+    const { brand_kit: brandKitId, ...sent } = body;
+    // Colors are stored in capitals and compared that way: #ff2d55 for #FF2D55 is no change.
+    const style = storedStyle(sent);
     const kit = brandKitId === undefined ? undefined : kitOf(db, brandKitId, workspace.id);
     // The kit is saved with the style and never priced; alone it would pay a render of the same video.
-    const changes = Object.entries(style).filter(([key, value]) => (project as Record<string, unknown>)[key] !== value);
-    if (kit !== undefined && changes.length === 0) throw new MockHttpError(400, { error: BRAND_KIT_NOT_RENDERED, code: 'brand_kit_not_rendered' });
+    const changes = Object.entries(style).filter(([key, value]) => styleValue(key, (project as Record<string, unknown>)[key]) !== value);
+    // While it renders, a second click is the 409 of any render (startPaidRender), not «no cuesta tokens».
+    if (kit !== undefined && changes.length === 0 && project.status !== 'rendering') throw new MockHttpError(400, { error: BRAND_KIT_NOT_RENDERED, code: 'brand_kit_not_rendered' });
     // A whole video is its one clip; a clips project, the clips it delivered or failed (never a suggested draft; a draft a render paid for is one of them).
     const clips = project.project_type === 'single_edit' ? project.clips : project.clips.filter((clip) => clip.status !== 'draft' || clip.render_queued);
     if (clips.length === 0) throw conflict('El proyecto no tiene clips para renderizar.', 'no_clips');
     const transaction = startPaidRender(db, project, clips, { userId: user.id, description: `Render con otro estilo: ${project.title}`, now, wholeProject: true });
+    // This render may fail and leave a clip with its old file: it keeps the style of that file.
+    keepRenderedStyle(project, style);
     Object.assign(project, style);
     if (kit !== undefined) setKit(project, kit);
     addActivity(db, project, 'tokens_reserved', 'Reserva por renderizar todo de nuevo', now, { actorId: user.id, amount: -transaction.amount, transactionId: transaction.id });
