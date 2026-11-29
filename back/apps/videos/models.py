@@ -141,6 +141,8 @@ class VideoProject(models.Model):
         CINEMATIC = 'cinematic', 'Cinemático'
         PODCAST = 'podcast', 'Podcast (2 Personas)'
         TRENDING = 'trending', 'Trending'
+        # Opt-in, behind AI_GUIDED_ZOOM_ENABLED (services/guided_zoom).
+        GUIDED_ZOOM = 'guided_zoom', 'Zoom guiado (IA)'
 
     class PipCorner(models.TextChoices):
         BOTTOM_RIGHT = 'bottom-right', 'Abajo a la derecha'
@@ -179,7 +181,7 @@ class VideoProject(models.Model):
     
     # Configuración de Renderizado
     aspect_ratio = models.CharField(max_length=10, choices=AspectRatio.choices, default=AspectRatio.PORTRAIT_9_16)
-    render_layout = models.CharField(max_length=10, choices=Layout.choices, default=Layout.FILL)
+    render_layout = models.CharField(max_length=20, choices=Layout.choices, default=Layout.FILL)
     gameplay_position = models.CharField(max_length=10, choices=GameplayPosition.choices, default=GameplayPosition.CENTER)
     camera_selection_position = models.CharField(max_length=10, choices=CameraSelectionPosition.choices, default=CameraSelectionPosition.CENTER)
     # Precise Manual Crop (Normalized 0.0 - 1.0)

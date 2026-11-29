@@ -73,6 +73,7 @@ def pricing_values():
     from apps.videos.serializers import UPLOAD_EXTENSIONS
     from apps.videos.services.ai.prompt_parser import prompt_max_chars
     from apps.videos.services.ai.selection_criteria import MAX_SELECTION_CRITERIA_CHARS
+    from apps.videos.services import guided_zoom
 
     return {
         'base_cost_per_second_720p': money(PricingEngine.BASE_COST_PER_SECOND_720P),
@@ -87,6 +88,7 @@ def pricing_values():
         'upload_extensions': list(UPLOAD_EXTENSIONS),
         'selection_criteria_max_chars': MAX_SELECTION_CRITERIA_CHARS,
         'prompt_max_chars': prompt_max_chars(),
+        'guided_zoom_enabled': guided_zoom.is_enabled(),
     }
 
 

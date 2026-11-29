@@ -6,6 +6,7 @@ from rest_framework import serializers
 from rest_framework.fields import empty
 from rest_framework.exceptions import APIException
 from .models import VideoProject, VideoClip, ClipLayer, BrandKit, normalize_color
+from .services import guided_zoom
 from .services.ai.selection_criteria import (
     MAX_SELECTION_CRITERIA_CHARS,
     normalize_selection_criteria,
@@ -15,6 +16,8 @@ from .services.ai.selection_criteria import (
 # (MAX_UPLOAD_BYTES, apps.core.upload_limits). GET /api/v1/pricing/ gives both
 # to the browser, which checks a file before sending it.
 UPLOAD_EXTENSIONS = ('.mp4', '.mov', '.avi')
+# The layout guided_zoom while AI_GUIDED_ZOOM_ENABLED is off (services/guided_zoom).
+GUIDED_ZOOM_DISABLED = "El zoom guiado todavía no está disponible. Elegí otro layout."
 
 # The video of a project: set at creation only (VideoProjectSerializer.to_internal_value).
 SOURCE_FIELDS = ('source_file', 'video_url')
@@ -516,6 +519,14 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {'layout': f"Layout inválido. Opciones: {', '.join(VideoProject.Layout.values)}."}
             )
+        if value == guided_zoom.LAYOUT and not guided_zoom.is_enabled():
+            raise serializers.ValidationError({'layout': GUIDED_ZOOM_DISABLED}, code='guided_zoom_disabled')
+        return value
+
+    def validate_render_layout(self, value):
+        # Creation, the project's PATCH and a rerender all validate here.
+        if value == guided_zoom.LAYOUT and not guided_zoom.is_enabled():
+            raise serializers.ValidationError(GUIDED_ZOOM_DISABLED, code='guided_zoom_disabled')
         return value
 
     def validate_video_url(self, value):

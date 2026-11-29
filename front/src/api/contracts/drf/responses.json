@@ -2271,7 +2271,8 @@
       ".avi"
     ],
     "selection_criteria_max_chars": 300,
-    "prompt_max_chars": 1000
+    "prompt_max_chars": 1000,
+    "guided_zoom_enabled": false
   },
   "estimate_file": {
     "base_cost": "135.75",
