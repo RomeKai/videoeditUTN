@@ -223,7 +223,8 @@ class UploadSizeTests(TestCase):
         self.assertEqual(response.status_code, 201, response.content[:300])
         self.assertTrue(Transaction.objects.filter(status=Transaction.Status.RESERVED).exists())
 
-    def test_replacing_the_file_with_a_heavier_one_is_a_413_too(self):
+    def test_a_heavier_file_sent_to_replace_it_is_the_400_of_any_replacement(self):
+        """Not a 413: a lighter file would not be taken either (VideoProjectSerializer.to_internal_value)."""
         created = self.upload(CAP)
         self.assertEqual(created.status_code, 201, created.content[:300])
         project = VideoProject.objects.get(pk=created.data["id"])
@@ -234,7 +235,8 @@ class UploadSizeTests(TestCase):
             format="multipart",
         )
 
-        self.assertEqual(response.status_code, 413, response.content[:300])
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn("source_file", response.data)
         self.assertEqual(VideoProject.objects.get(pk=project.pk).source_file.name, project.source_file.name)
 
     def test_pricing_gives_the_cap_to_the_browser(self):

@@ -825,11 +825,11 @@ Renombra el proyecto.
 |---|---|
 | Id | `projects.update` |
 | Backend | ✅ existe · `back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update` |
-| Nota | El PATCH acepta más campos del serializer; el frontend solo manda `title`, así que no debería ver el 409. |
+| Nota | El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title`, así que no debería ver el 409 ni ese 400. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido | UpdateProjectRequest |
 | Respuesta 200 | Project |
-| Errores | **400** Título vacío.<br>**403** El rol no puede editar (Lector).<br>**409** El proyecto se está renderizando y el pedido cambia algo más que `title` (ProjectRenderingError). El cuerpo trae solo `{ detail }`; el código `project_rendering` no llega. Renombrar siempre se puede. |
+| Errores | **400** Título vacío. O el pedido trae `source_file` o `video_url`: el video de un proyecto no se cambia (se cobró al crear), con cualquier tipo de proyecto. 400 en ese campo: «El video de un proyecto no se puede cambiar. Creá un proyecto nuevo.»<br>**403** El rol no puede editar (Lector).<br>**409** El proyecto se está renderizando y el pedido cambia algo más que `title` (ProjectRenderingError). El cuerpo trae solo `{ detail }`; el código `project_rendering` no llega. Renombrar siempre se puede. |
 | Pantallas | B2, D1 |
 
 #### `DELETE /api/v1/projects/:id/`
@@ -843,7 +843,7 @@ Borra el proyecto con su video, sus clips y sus publicaciones programadas. No de
 | Nota | Nada liquida una reserva cuyo proyecto ya no existe, por eso el 409. No devuelve nada de lo cobrado. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 204 | NoContent |
-| Errores | **403** El rol no puede borrar (Lector; Editor solo los propios).<br>**409** `{ error, code }`: el proyecto puede estar procesando o renderizando (`project_processing`) o terminó con tokens reservados sin liquidar (`reservation_open`). El diálogo muestra el mensaje del servidor. Uno trabado del todo (ningún worker y nada en `RENDER_STUCK_AFTER_SECONDS`, sin nada entregado) se borra y devuelve lo reservado. |
+| Errores | **403** El rol no puede borrar (Lector; Editor solo los propios).<br>**409** `{ error, code }`: el proyecto puede estar procesando o renderizando (`project_processing`), terminó con tokens reservados sin liquidar (`reservation_open`), o una publicación de uno de sus clips se está subiendo (`post_processing`, como en `clips.delete`: borrarlo ahí dejaría en la red un post que OneCreator ya no conoce). El diálogo muestra el mensaje del servidor. Uno trabado del todo (ningún worker y nada en `RENDER_STUCK_AFTER_SECONDS`, sin nada entregado) se borra y devuelve lo reservado. |
 | Pantallas | B2, D1, D4 (diálogo) |
 
 #### `GET /api/v1/projects/:id/paper-edit-data/`
@@ -1310,7 +1310,7 @@ Las últimas 20 notificaciones del usuario en el workspace y cuántas están sin
 |---|---|
 | Id | `notifications.list` |
 | Backend | ✅ existe · `back/apps/notifications/views.py · NotificationListView + NotificationSerializer (apps/notifications/serializers.py)` |
-| Nota | Solo las del usuario en el workspace activo, para cualquier rol, de la más nueva a la más vieja. `unread_count` cuenta todas las no leídas. Las escribe `apps/notifications/services.py` cuando el cambio hace commit: listo para revisar, render terminado (completo o parcial) y proyecto fallido (con lo devuelto) para el dueño y los miembros activos del workspace; el render de un solo clip (desde su editor o un reintento) no avisa si sale bien y, si se devolvió entero, escribe un `render_finished` «<proyecto>: no se pudo renderizar un clip» con el texto de Actividad para ese render; saldo bajo (`low_balance`: una reserva dejó el saldo disponible por debajo de `low_balance_threshold`; una sola vez hasta que el saldo vuelve al umbral) para el dueño y los admins; pago aprobado o rechazado (`payment_approved`, `payment_rejected`) para quien lo inició. Publicación fallida (`post_failed`): una publicación programada terminó `FAILED` (la red la rechazó, no se sabe si salió, se agotaron los reintentos, no había cuenta, o falló el texto con IA de una que iba a salir sin texto), para el dueño y los miembros activos, una vez por falla (si se reintenta y vuelve a fallar, avisa de nuevo); el título nombra el clip y la red («<clip>: no se pudo publicar en TikTok», o «<clip>: no sabemos si se publicó en TikTok» para `outcome_unknown` y `duplicate_content`), el cuerpo es el `error_message` de la publicación y `post_id` lleva a ella en Publicaciones (`/publicaciones?detalle=<id>`). Al desconectar una red, si fallan varias publicaciones se escribe una sola («Se desconectó TikTok: 3 publicaciones no van a salir», sin `post_id`). Si fallan muchas seguidas en el workspace, después de la tercera en 10 minutos se escribe una sola más («Fallaron varias publicaciones en pocos minutos», sin `post_id`) y el resto de esos 10 minutos no avisa. Cada una, menos las de pagos, manda además su email a quien tiene prendido ese tipo en `/me/notification-preferences/` (`apps/notifications/emails.py`). Los links de esos emails llevan el workspace en `?espacio=<id>`: `RequireSession` cambia a ese workspace antes de mostrar la página. Se guardan las últimas 20 por usuario y workspace. `project_id` y `post_id` quedan en null si el proyecto o la publicación se borran. Sin workspace, la lista vacía. |
+| Nota | Solo las del usuario en el workspace activo, para cualquier rol, de la más nueva a la más vieja. `unread_count` cuenta todas las no leídas. Las escribe `apps/notifications/services.py` cuando el cambio hace commit: listo para revisar, render terminado (completo o parcial; un render que no entregó ningún clip y devolvió todo escribe «<proyecto>: no se pudo renderizar» con el texto de Actividad) y proyecto fallido (con lo devuelto) para el dueño y los miembros activos del workspace; el render de un solo clip (desde su editor o un reintento) no avisa si sale bien y, si se devolvió entero, escribe un `render_finished` «<proyecto>: no se pudo renderizar un clip» con el texto de Actividad para ese render; saldo bajo (`low_balance`: una reserva dejó el saldo disponible por debajo de `low_balance_threshold`; una sola vez hasta que el saldo vuelve al umbral) para el dueño y los admins; pago aprobado o rechazado (`payment_approved`, `payment_rejected`) para quien lo inició. Publicación fallida (`post_failed`): una publicación programada terminó `FAILED` (la red la rechazó, no se sabe si salió, se agotaron los reintentos, no había cuenta, o falló el texto con IA de una que iba a salir sin texto), para el dueño y los miembros activos, una vez por falla (si se reintenta y vuelve a fallar, avisa de nuevo); el título nombra el clip y la red («<clip>: no se pudo publicar en TikTok», o «<clip>: no sabemos si se publicó en TikTok» para `outcome_unknown` y `duplicate_content`), el cuerpo es el `error_message` de la publicación y `post_id` lleva a ella en Publicaciones (`/publicaciones?detalle=<id>`). Al desconectar una red, si fallan varias publicaciones se escribe una sola («Se desconectó TikTok: 3 publicaciones no van a salir», sin `post_id`). Si fallan muchas seguidas en el workspace, después de la tercera en 10 minutos se escribe una sola más («Fallaron varias publicaciones en pocos minutos», sin `post_id`) y el resto de esos 10 minutos no avisa. Cada una, menos las de pagos, manda además su email a quien tiene prendido ese tipo en `/me/notification-preferences/` (`apps/notifications/emails.py`). Los links de esos emails llevan el workspace en `?espacio=<id>`: `RequireSession` cambia a ese workspace antes de mostrar la página. Se guardan las últimas 20 por usuario y workspace. `project_id` y `post_id` quedan en null si el proyecto o la publicación se borran. Sin workspace, la lista vacía. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 200 | NotificationsResponse |
 | Errores | **404** El `X-Workspace-Id` no es un workspace del usuario. |
@@ -1402,13 +1402,15 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 
 **Role:** "owner" \| "admin" \| "editor" \| "viewer"
 
+**StoredEmail:** string
+
 **UserRef**
 
 | Campo | Tipo |
 |---|---|
 | `id` | Id |
 | `name` | string |
-| `email` (opcional) | string |
+| `email` (opcional) | StoredEmail |
 
 ### `auth.ts`
 
@@ -1433,7 +1435,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | Campo | Tipo |
 |---|---|
 | `id` | string |
-| `email` | string |
+| `email` | StoredEmail |
 | `is_email_verified` | boolean |
 | `signup_nonce` | string |
 
@@ -1466,12 +1468,12 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | Campo | Tipo |
 |---|---|
 | `id` | Id |
-| `email` | string |
+| `email` | StoredEmail |
 | `name` | string |
 | `is_email_verified` | boolean |
 | `tour_completed` | boolean |
 | `terms_accepted_at` | IsoDateTime \\| null |
-| `pending_email` (opcional) | string \\| null |
+| `pending_email` (opcional) | StoredEmail \\| null |
 | `onboarding_use_case` (opcional) | OnboardingUseCase \\| null |
 | `onboarding` (opcional) | { has_project: boolean, has_brand_kit: boolean, has_social_account: boolean, has_invited_member: boolean } |
 | `active_workspace_id` | Id \\| null |
@@ -1520,7 +1522,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `workspace_name` | string |
 | `inviter_name` | string |
 | `role` | MemberRole |
-| `email` | string |
+| `email` | StoredEmail |
 | `status` | InvitationStatus |
 | `has_account` | boolean |
 
@@ -1545,7 +1547,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 |---|---|
 | `id` | Id |
 | `user` | UserRef \\| null |
-| `email` | string |
+| `email` | StoredEmail |
 | `role` | Role |
 | `status` | MemberStatus |
 | `joined_at` | IsoDateTime |

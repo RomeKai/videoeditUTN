@@ -104,6 +104,8 @@ export function ConnectNetworkDialog({ platform, onClose }: ConnectNetworkDialog
   const queryClient = useQueryClient();
   const [waiting, setWaiting] = useState(false);
   const popup = useRef<Window | null>(null);
+  // The browser did not let the network's window open: its address, to offer it as a plain link.
+  const [blockedUrl, setBlockedUrl] = useState<string | null>(null);
   const account = accounts.data?.find((item) => item.platform === platform);
   const connected = waiting && account?.status === 'connected';
 
@@ -118,7 +120,8 @@ export function ConnectNetworkDialog({ platform, onClose }: ConnectNetworkDialog
       void queryClient.invalidateQueries({ queryKey: keys.social.accounts });
     };
     const timer = window.setInterval(() => {
-      if (popup.current?.closed && Date.now() - asked >= RECHECK_MS) refresh();
+      // No window at all (the browser blocked it and the person followed the link) counts as closed.
+      if ((!popup.current || popup.current.closed) && Date.now() - asked >= RECHECK_MS) refresh();
     }, 1000);
     window.addEventListener('focus', refresh);
     return () => {
@@ -132,8 +135,39 @@ export function ConnectNetworkDialog({ platform, onClose }: ConnectNetworkDialog
     if (!connected && popup.current && !popup.current.closed) popup.current.close();
     popup.current = null;
     setWaiting(false);
+    setBlockedUrl(null);
     connect.reset();
     onClose();
+  };
+
+  /**
+   * The window opens here, in the click itself, and empty: a `window.open` that waits for the answer of
+   * `connect` runs outside the click and browsers block it. Its address is set once the URL arrives.
+   * No `return_url`: the provider's «Close» then closes this window, and the check above sees it.
+   */
+  const start = (network: Platform) => {
+    const opened = window.open('', 'onecreator-conectar', 'width=520,height=680');
+    popup.current = opened;
+    setBlockedUrl(null);
+    connect.mutate(
+      { platform: network },
+      {
+        onSuccess: ({ connect_url }) => {
+          if (opened && !opened.closed) opened.location.href = connect_url;
+          // Blocked (or closed while the URL was on its way): no window to finish in, so the dialog gives the link.
+          else {
+            popup.current = null;
+            setBlockedUrl(connect_url);
+          }
+          setWaiting(true);
+        },
+        onError: () => {
+          // Nothing to show in it: an empty window is not left behind.
+          if (opened && !opened.closed) opened.close();
+          popup.current = null;
+        },
+      },
+    );
   };
 
   if (!platform) return null;
@@ -203,18 +237,7 @@ export function ConnectNetworkDialog({ platform, onClose }: ConnectNetworkDialog
             iconRight="external"
             loading={connect.isPending}
             data-autofocus
-            onClick={() =>
-              // No `return_url`: the provider's «Close» then closes this window, and the check above sees it.
-              connect.mutate(
-                { platform },
-                {
-                  onSuccess: ({ connect_url }) => {
-                    popup.current = window.open(connect_url, 'onecreator-conectar', 'width=520,height=680');
-                    setWaiting(true);
-                  },
-                },
-              )
-            }
+            onClick={() => start(platform)}
           >
             {waiting ? `Abrir ${network.shortName} de nuevo` : `Continuar en ${network.shortName}`}
           </Button>
@@ -240,8 +263,21 @@ export function ConnectNetworkDialog({ platform, onClose }: ConnectNetworkDialog
           </li>
         </ul>
       </div>
+      {blockedUrl ? (
+        <p className="t-small" role="alert">
+          Tu navegador bloqueó la ventana.{' '}
+          {/* A link the person clicks is never blocked. Only an http(s) address becomes one. */}
+          {/^https?:\/\//i.test(blockedUrl) ? (
+            <a className="lnk" href={blockedUrl} target="_blank" rel="noopener noreferrer">
+              Abrir {network.shortName} en otra pestaña
+            </a>
+          ) : null}
+        </p>
+      ) : null}
       <p className="t-small subtle">
-        {waiting
+        {blockedUrl
+          ? `Cuando termines de autorizar en ${network.shortName}, volvé acá. Esta pantalla se actualiza sola.`
+          : waiting
           ? `Terminá de autorizar en la ventana de ${network.shortName}. Esta pantalla se actualiza sola.`
           : `Se abre una ventana de ${network.shortName} para que autorices. No vemos ni guardamos tu contraseña.`}
       </p>

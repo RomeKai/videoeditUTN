@@ -568,6 +568,15 @@ describe('mocks', () => {
     if (!foreign || !own) throw new Error('faltan proyectos');
     // An Editor deletes only their own projects.
     expect((await fail(apiCall(projects.deleteProject, { params: { id: foreign.id } }))).status).toBe(403);
+    // Nor with a publication of one of its clips going out right now: the same 409 as deleting that clip.
+    const uploading = loadDb().posts.find((post) => post.clip.project_id === own.id && post.status === 'PROCESSING');
+    if (!uploading) throw new Error('falta la publicación que se está subiendo');
+    const busy = await fail(apiCall(projects.deleteProject, { params: { id: own.id } }));
+    expect([busy.status, busy.code, busy.message]).toEqual([409, 'post_processing', 'Una publicación de este proyecto se está subiendo: esperá a que termine para borrarlo.']);
+    expect((await fail(apiCall(clips.deleteClip, { params: { id: uploading.video_clip } }))).code).toBe('post_processing');
+    const db = loadDb();
+    for (const post of db.posts) if (post.id === uploading.id) post.status = 'PUBLISHED';
+    saveDb(db);
     await expect(apiCall(projects.deleteProject, { params: { id: own.id } })).resolves.toBeUndefined();
   });
 

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { defineEndpoint } from '../endpoint';
 import { TokenPair } from './auth';
-import { Decimal, Id, IsoDateTime, Role } from './common';
+import { Decimal, Id, IsoDateTime, Role, StoredEmail } from './common';
 
 /** A workspace as it appears in `/me`: enough for the switcher (J3) and the topbar. */
 export const WorkspaceSummary = z.object({
@@ -19,14 +19,14 @@ export type OnboardingUseCase = z.infer<typeof OnboardingUseCase>;
 
 export const Me = z.object({
   id: Id,
-  email: z.string().email(),
+  email: StoredEmail,
   /** Display name. Maps to `User.first_name` + `User.last_name`. */
   name: z.string(),
   is_email_verified: z.boolean(),
   tour_completed: z.boolean(),
   terms_accepted_at: IsoDateTime.nullable(),
   /** Email waiting for verification after a change (I1). */
-  pending_email: z.string().email().nullable().optional(),
+  pending_email: StoredEmail.nullable().optional(),
   onboarding_use_case: OnboardingUseCase.nullable().optional(),
   /** First-steps checklist of B2: what the user already did. */
   onboarding: z

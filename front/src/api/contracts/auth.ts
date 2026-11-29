@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { defineEndpoint } from '../endpoint';
-import { NoContent } from './common';
+import { NoContent, StoredEmail } from './common';
 
 export const TokenPair = z.object({ access: z.string().min(1), refresh: z.string().min(1) });
 export type TokenPair = z.infer<typeof TokenPair>;
@@ -19,7 +19,7 @@ export type RegisterRequest = z.infer<typeof RegisterRequest>;
 
 export const RegisterResponse = z.object({
   id: z.string().uuid(),
-  email: z.string().email(),
+  email: StoredEmail,
   is_email_verified: z.boolean(),
   /** Kept by this browser and sent with the link of the email: only here does the link work without a session. */
   signup_nonce: z.string().min(1),

@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { server } from '@/api/mocks/server';
 import { ProjectsScreen } from './ProjectsScreen';
 import { nav } from './testing-nav';
-import { allowSlowScreens, renderScreen, startScenario } from '@/testing';
+import { allowSlowScreens, editDb, renderScreen, startScenario } from '@/testing';
 
 allowSlowScreens();
 
@@ -238,6 +238,10 @@ describe('B2 · Proyectos', () => {
 
   it('renombra y borra desde el menú de la fila', async () => {
     startScenario('estudio-norte');
+    // The publication of the scenario that is going out has finished: with one uploading, deleting answers 409.
+    editDb((data) => {
+      for (const post of data.posts) if (post.status === 'PROCESSING') post.status = 'PUBLISHED';
+    });
     const user = userEvent.setup();
     renderScreen(<ProjectsScreen />);
     await table();
