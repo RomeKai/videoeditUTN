@@ -345,7 +345,7 @@ Un render usa CPU todo el tiempo: decodifica la fuente, arma cada cuadro y lo co
 |---|---|---|
 | El render compone los subtítulos y la marca de agua solo donde van | Siempre, con el código nuevo. El video que sale es el mismo, byte por byte | `RENDER_FAST_COMPOSITE=False` en `back/.env` lo apaga |
 | El encode de x264 | `RENDER_FFMPEG_PRESET=veryfast` y `RENDER_FFMPEG_CRF=20` en `back/.env`: la calidad medida es igual o apenas mayor que con `medium` y 23 (lo que usa el código sin esas líneas), con menos de la mitad de CPU en el encoder y un archivo un 30 % más grande | Editá `back/.env` y `demo up -d worker`. Un preset que pongas a mano se conserva en las corridas siguientes |
-| Los procesos del worker | `DEMO_WORKER_CONCURRENCY` en el `.env` de la raíz: el menor entre los vCPU y la memoria en GiB dividida 3, entre 1 y 6. En la m7i-flex.large, 2 | `--workers=N` lo fija (se conserva en las corridas siguientes, igual que un número que escribas en el `.env`); `--workers=auto` vuelve al cálculo |
+| Los procesos del worker | `DEMO_WORKER_CONCURRENCY` en el `.env` de la raíz: el menor entre los vCPU y la memoria en GiB dividida 4 (redondeada), entre 1 y 6. En la m7i-flex.large, 2 | `--workers=N` lo fija (se conserva en las corridas siguientes, igual que un número que escribas en el `.env`); `--workers=auto` vuelve al cálculo |
 
 Medido con un clip de 30 s, con subtítulos, en 2 CPU (segundos de CPU; el detalle está en [06](../ia/06-render-caras-y-hablante.md#cuánto-tarda-un-render)):
 
@@ -361,9 +361,10 @@ La cuenta de la demo está en el plan Pro, sin marca de agua: sus clips salen en
 
 1. **Renderizá antes.** Dejá el proyecto que vas a mostrar con sus clips ya renderizados, y en vivo renderizá uno solo, corto. Un render ya hecho no se vuelve a hacer.
 2. **Una máquina más grande**, si la cuenta de AWS la deja elegir (el plan gratuito nuevo solo deja los tipos marcados *Free tier eligible*; una cuenta paga nueva tiene un tope de vCPU que se ve en **Service Quotas** → **Amazon EC2** → *Running On-Demand Standard instances*):
-   - **c7i.2xlarge** (8 vCPU, 16 GiB): 5 procesos, 5 clips a la vez. **m7i-flex.xlarge** (4 vCPU, 16 GiB): 4. El precio por hora sale en la pantalla al elegirla: más o menos proporcional a los vCPU.
+   - **m7i-flex.2xlarge** (8 vCPU, 32 GiB): 6 procesos, 6 clips a la vez. **c7i.2xlarge** (8 vCPU, 16 GiB) o **m7i-flex.xlarge** (4 vCPU, 16 GiB): 4. El precio por hora sale en la pantalla al elegirla: más o menos proporcional a los vCPU.
+   - La cuenta es de 4 GiB por proceso: un render llega a 1,4 GiB con una fuente de 1080p en 16:9 y a 3,5 GiB con una **4K en 16:9**. Si vas a renderizar fuentes 4K en una máquina grande, bajá los procesos a mano para que cada uno tenga 4 GiB libres de verdad (`--workers=3` en 16 GiB), o el worker muere por memoria (`Killed` en `demo logs worker`).
    - Cómo: EC2 → Instances → `onecreator-demo` → **Instance state** → **Stop instance**; cuando diga *Stopped*, **Actions** → **Instance settings** → **Change instance type** → elegí el tipo → **Change**; **Instance state** → **Start instance**. Con la IP fija del paso 1, el dominio sigue apuntando bien.
-   - Entrá por SSH y corré el instalador de nuevo: calcula los procesos para la máquina nueva y lo dice («worker: 5 procesos (8 vCPU y … MiB…»). Sin ese paso el worker sigue con 2.
+   - Entrá por SSH y corré el instalador de nuevo: calcula los procesos para la máquina nueva y lo dice («worker: 4 procesos (8 vCPU y … MiB…»). Sin ese paso el worker sigue con 2.
    - Después de la demo, volvé al tipo de antes con los mismos pasos, o apagala.
 3. **720p** en el proyecto de la demo (es el valor por defecto de la pantalla de creación): un clip de 1080p tiene 2,25 veces más píxeles.
 4. **Una fuente de 1080p o menos.** Una fuente 4K tarda 2,5 veces más para el mismo clip, porque se decodifica entera. Un link baja la mejor calidad que haya: si el video está en 4K, subí un archivo de 1080p en lugar de pegar el link.
@@ -418,7 +419,7 @@ Sumado el 2026-11-29 (redes reales, cuenta sin ejemplos, matraz y rutas torcidas
 Sumado el 2026-11-29 (velocidad del render), sin Docker ni AWS:
 
 - **El render**, por el camino de producción (`RenderEngine.compose_clip`, la marca de agua y `write_videofile` con los argumentos de `render_clip`), fijado a 2 CPU, solo y de a dos: los tiempos de [Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido). El H.264 de antes y el de ahora (con el preset del código) tienen el mismo hash en los nueve renders comparados; `veryfast` con CRF 20 se comparó con `medium` y 23 por SSIM y PSNR contra un render sin pérdida.
-- **El instalador**, con dobles de `nproc` y `free`: 2 vCPU y 8 GiB dan 2 procesos; 8 y 16, 5; 4 y 16, 4; una máquina enorme, 6; 4 GiB, 1. Un número puesto a mano en el `.env` o con `--workers=N` se conserva, `--workers=auto` vuelve al cálculo y un valor inválido corta sin tocar nada. Deja `veryfast` y CRF 20 si no hay un preset, y conserva uno puesto a mano.
+- **El instalador**, con dobles de `nproc` y `free`: 2 vCPU y 8 GiB dan 2 procesos; 8 y 16, 4; 8 y 32, 6; 4 y 32, 4; una máquina enorme, 6; 4 GiB, 1. Un número puesto a mano en el `.env` o con `--workers=N` se conserva, `--workers=auto` vuelve al cálculo y un valor inválido corta sin tocar nada. Deja `veryfast` y CRF 20 si no hay un preset, y conserva uno puesto a mano.
 
 Sin verificar:
 

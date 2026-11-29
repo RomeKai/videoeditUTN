@@ -25,7 +25,7 @@
 #   (tus proyectos reales no se tocan). Las corridas siguientes la dejan así; --con-ejemplos los
 #   vuelve a crear.
 # - El worker: tantos procesos como aguanta la máquina (DEMO_WORKER_CONCURRENCY en el .env de la
-#   raíz): el menor entre los vCPU y la memoria en GiB dividida 3, entre 1 y 6. Cada proceso
+#   raíz): el menor entre los vCPU y la memoria en GiB dividida 4, entre 1 y 6. Cada proceso
 #   renderiza un clip a la vez, así que una máquina más grande renderiza más clips juntos. Un
 #   número puesto a mano en el .env, o con --workers=N, se conserva en las corridas siguientes;
 #   --workers=auto vuelve a calcularlo.
@@ -38,11 +38,11 @@
 # de la web y la de la base (cambiar esa última después del primer `up` rompe la base).
 set -uo pipefail
 
-# Procesos del worker que el script elige solo: uno cada 3 GiB de memoria (un render de 1080p con
-# su FFmpeg ocupa cerca de 1 GiB, y la máquina también corre la base, la API y la web), nunca más
-# que los vCPU, y entre 1 y WORKERS_MAX. A mano (--workers=N o el .env) se puede pedir hasta
-# WORKERS_TOPE_MANUAL.
-WORKERS_GIB_POR_PROCESO=3
+# Procesos del worker que el script elige solo: uno cada 4 GiB de memoria, nunca más que los vCPU,
+# y entre 1 y WORKERS_MAX. Medido: un render con su FFmpeg llega a 1,4 GiB con una fuente de 1080p
+# en 16:9 y a 3,5 GiB con una 4K en 16:9 (layout con fondo desenfocado), y la máquina también corre
+# la base, la API y la web. A mano (--workers=N o el .env) se puede pedir hasta WORKERS_TOPE_MANUAL.
+WORKERS_GIB_POR_PROCESO=4
 WORKERS_MAX=6
 WORKERS_TOPE_MANUAL=16
 # El encode del render (RENDER_FFMPEG_PRESET y RENDER_FFMPEG_CRF en back/.env) si nadie puso otro.
@@ -160,14 +160,15 @@ probar_key() {
 # docker compose lee un `$` de back/.env como el comienzo de una variable y corta el valor.
 con_pesos() { [[ "$1" == *'$'* ]]; }
 
-# Cuántos procesos del worker aguanta esta máquina: min(vCPU, GiB de memoria / 3), entre 1 y WORKERS_MAX.
+# Cuántos procesos del worker aguanta esta máquina: min(vCPU, GiB de memoria / 4), entre 1 y WORKERS_MAX.
 # Deja los vCPU y los MiB que encontró en WORKERS_CPUS y WORKERS_MIB, y el resultado en WORKERS_AUTO.
 calcular_workers() {
   WORKERS_CPUS="$(nproc 2>/dev/null || true)"
   [[ "$WORKERS_CPUS" =~ ^[0-9]+$ ]] && (( WORKERS_CPUS >= 1 )) || WORKERS_CPUS=1
   WORKERS_MIB="$(LC_ALL=C free -m 2>/dev/null | awk '/^Mem:/ {print $2; exit}')"
   [[ "$WORKERS_MIB" =~ ^[0-9]+$ ]] || WORKERS_MIB=0
-  WORKERS_AUTO=$(( WORKERS_MIB / (WORKERS_GIB_POR_PROCESO * 1024) ))
+  # Redondeado: una máquina de 8 GiB informa unos 7800 MiB, y son 2 procesos.
+  WORKERS_AUTO=$(( (WORKERS_MIB + WORKERS_GIB_POR_PROCESO * 512) / (WORKERS_GIB_POR_PROCESO * 1024) ))
   # Sin el dato de la memoria, lo de siempre: hasta 2.
   (( WORKERS_MIB > 0 )) || WORKERS_AUTO=2
   (( WORKERS_AUTO <= WORKERS_CPUS )) || WORKERS_AUTO=$WORKERS_CPUS

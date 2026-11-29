@@ -41,7 +41,7 @@
 # usuario y la contraseña de Caddy, y por eso la máquina se apaga después de la demo.
 #
 # El worker: los procesos que diga DEMO_WORKER_CONCURRENCY (de docker-compose.demo.yml; sin la
-# variable, 2). El instalador la calcula para la máquina: min(vCPU, GiB de memoria / 3), entre 1 y
+# variable, 2). El instalador la calcula para la máquina: min(vCPU, GiB de memoria / 4), entre 1 y
 # 6. En 2 vCPU son 2, así un render no espera a que termine el análisis de un video (que con Groq
 # y Gemini pasa casi todo el tiempo esperando la red). Con AI_CORE_V2_ENABLED=True y TRANSCRIPTION_BACKEND=groq el worker
 # no carga Whisper local (preload_local_model no hace nada con ese backend): no hace falta tocar
