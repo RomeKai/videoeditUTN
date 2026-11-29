@@ -9,6 +9,7 @@ import * as projects from './contracts/projects';
 import * as social from './contracts/social';
 import * as users from './contracts/users';
 import {
+  activeOverrides,
   clearRouteOverrides,
   domainOf,
   envRouteOf,
@@ -152,6 +153,18 @@ describe('cambios a mano (localStorage)', () => {
     clearRouteOverrides();
     expect(window.localStorage.getItem(ROUTE_OVERRIDES_KEY)).toBeNull();
     expect(routeOf(projects.listProjects)).toBe('real');
+  });
+
+  it('en un build sin el panel no se leen: nadie podría verlos ni deshacerlos', () => {
+    // What an earlier build of the same site left in this browser.
+    setRouteOverride('social', 'mock');
+    expect(activeOverrides('hybrid', true)).toEqual({ social: 'mock' });
+    expect(activeOverrides('hybrid', false)).toEqual({});
+    expect(activeOverrides('mock', true)).toEqual({});
+    // With the panel hidden, the cloud demo's list decides: social goes to the backend.
+    const config: RoutingConfig = { mode: 'hybrid', real: 'social', overrides: activeOverrides('hybrid', false) };
+    expect(routeOf(social.listSocialAccounts, config)).toBe('real');
+    expect(routeOf(social.listSocialAccounts, { ...config, overrides: activeOverrides('hybrid', true) })).toBe('mock');
   });
 
   it('fuera de híbrido no se leen: nunca convierten un build mock o real en otra cosa', () => {

@@ -27,7 +27,8 @@
 # Qué agrega a la demo:
 #   - caddy: HTTPS en los puertos 80 y 443 (el certificado sale y se renueva solo) y usuario y
 #     contraseña en la web (docker/cloud/Caddyfile). La API no puede pedirlos (la web manda su
-#     propio Authorization): pide la cookie que deja haberlos pasado. Le pasa todo a proxy (el
+#     propio Authorization): pide la cookie que deja haberlos pasado, y /media también, menos
+#     los clips renderizados, que baja el proveedor de redes al publicar. Le pasa todo a proxy (el
 #     nginx de la demo), cuyo puerto sigue solo en 127.0.0.1, igual que la API (8001);
 #   - TRUST_X_FORWARDED_PROTO=True en web, worker y beat: detrás de Caddy, las URLs de /media
 #     salen con https:// (con http:// el navegador las bloquea en una página https);
