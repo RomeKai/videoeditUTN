@@ -573,7 +573,7 @@ Estimado del backend para una configuración: costo, descuento, saldo después y
 |---|---|
 | Id | `billing.estimate` |
 | Backend | ✅ existe · `back/apps/payments/views.py · EstimateView + services/estimate.py · estimate` |
-| Nota | El precio sale de la misma función que la creación (`price_new_project`, apps/videos/services/render_pricing.py): un archivo por sus segundos enteros con PricingEngine.calculate_render_cost y el plan del workspace; un link, precio fijo más el SEO con descuento. `discount_amount` es base + adicionales − total (incluye el redondeo). No escribe nada: lo pide cualquier rol (`wallet.view`). `eta_seconds` sale de los tiempos por etapa de los últimos 50 proyectos de 30 días que llegaron a la revisión (`metadata.stage_durations`), guardado 5 minutos en el cache: null para un link o mientras no hay ninguno. 404 si el usuario no tiene workspace. |
+| Nota | El precio sale de la misma función que la creación (`price_new_project`, apps/videos/services/render_pricing.py): un archivo por sus segundos enteros con PricingEngine.calculate_render_cost y el plan del workspace; un link, precio fijo más el SEO con descuento. El brand kit no entra: el pedido no lo trae y la creación no lo cobra, así que el estimado es lo que reserva un proyecto con kit o sin él. `discount_amount` es base + adicionales − total (incluye el redondeo). No escribe nada: lo pide cualquier rol (`wallet.view`). `eta_seconds` sale de los tiempos por etapa de los últimos 50 proyectos de 30 días que llegaron a la revisión (`metadata.stage_durations`), guardado 5 minutos en el cache: null para un link o mientras no hay ninguno. 404 si el usuario no tiene workspace. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido | EstimateRequest |
 | Respuesta 200 | Estimate |

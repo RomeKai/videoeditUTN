@@ -399,6 +399,7 @@ const CreateProjectFields = z.object({
   editing_style: EditingStyle.optional(),
   intelligence_level: IntelligenceLevel.optional(),
   auto_render_bypass: z.boolean().optional(),
+  /** A kit of the active workspace (else 400 on the field). Free: the price never reads it, and no render applies it yet. */
   brand_kit: Id.optional(),
   aspect_ratio: AspectRatio.optional(),
   render_layout: Layout.optional(),
