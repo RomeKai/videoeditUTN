@@ -1,14 +1,15 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ApiError } from '@/api/errors';
 import type { ScheduledPost, SocialAccount } from '@/api/contracts/social';
-import { seoPending, useUpdatePost } from '@/api/hooks';
+import { seoPending, useProject, useRegeneratePostSeo, useUpdatePost } from '@/api/hooks';
 import { useBillingDialogs } from '@/dialogs';
 import { errorMessage } from '@/lib/error-messages';
 import { formatDateTime, formatNumber, formatTimeZone } from '@/lib/format';
-import { Badge, Banner, Button, Field, Input, NETWORKS, NetworkChip, Num, Skeleton, Textarea, cx, useToast } from '@/ui';
+import { usePlan } from '@/shell/session';
+import { Badge, Banner, Button, Field, Input, NETWORKS, NetworkChip, Num, Skeleton, Spinner, Textarea, cx, useToast } from '@/ui';
 import { PostThumb, StatusBadge } from './PostBits';
 import type { PostActions } from './PostList';
 import { forgetDraft } from './draftRegistry';
@@ -31,6 +32,7 @@ import {
   shortDayTime,
   textLength,
   textOrigin,
+  tiktokSummary,
   timeKey,
   timeZoneLabel,
 } from './posts';
@@ -46,10 +48,51 @@ function EditForm({ post, account, onDone }: { post: ScheduledPost; account?: So
   const billing = useBillingDialogs();
   const update = useUpdatePost();
   const scheduled = post.status === 'SCHEDULED';
-  // What the form opened with: the post can change under it (its AI text lands while it is open).
-  const [opened] = useState(() => ({ caption: post.caption, hashtags: post.hashtags, overAi: hasAiText(post) }));
+  const regenerate = useRegeneratePostSeo();
+  const planInfo = usePlan();
+  const project = useProject(post.clip.project_id);
+  // The text of the post as the form last took it: the post can change under it (its AI text lands while it is open).
+  const [opened, setOpened] = useState(() => ({ caption: post.caption, hashtags: post.hashtags, overAi: hasAiText(post) }));
   const [caption, setCaption] = useState(post.caption);
   const [tags, setTags] = useState(formatHashtags(post.hashtags));
+  // `updated_at` of the answer to «Regenerar»: until the post on screen catches up with it, the text is on its way.
+  const [asked, setAsked] = useState<string | null>(null);
+  const generating = seoPending(post) || regenerate.isPending || (asked !== null && Date.parse(post.updated_at) < Date.parse(asked));
+  // «Regenerar» as in the panel (E1): the project asked for the AI text and the plan still includes it.
+  // Until the project loads, a post that has (or waits for) an AI text says the same.
+  const seoProject = project.data ? project.data.metadata.use_seo === true : post.seo_status !== 'none' || hasAiText(post);
+  const canRegenerate = seoProject && (planInfo.isLoading || planInfo.allows('seo'));
+
+  // A text that lands with the form open (the first one, or a «Regenerar») goes into the parts the person
+  // did not touch; a part they changed stays theirs and is what «Guardar» sends.
+  const serverTags = post.hashtags.join(' ');
+  useEffect(() => {
+    if (post.caption === opened.caption && serverTags === opened.hashtags.join(' ')) return;
+    if (caption === opened.caption) setCaption(post.caption);
+    if (parseHashtags(tags).join(' ') === opened.hashtags.join(' ')) setTags(formatHashtags(post.hashtags));
+    setOpened({ caption: post.caption, hashtags: post.hashtags, overAi: hasAiText(post) });
+    // Only when the text of the post changes: what is typed in between is compared at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [post.caption, serverTags]);
+
+  const onRegenerate = () => {
+    // The new text replaces what is in the boxes, including what was typed (as in the panel): they go back
+    // to the text of the post, and the one that arrives takes its place.
+    setCaption(opened.caption);
+    setTags(formatHashtags(opened.hashtags));
+    setErrors({});
+    regenerate.mutate(post.id, {
+      onSuccess: (saved) => setAsked(saved.updated_at),
+      onError: (error) => {
+        if (billing.handleError(error)) return;
+        if (error instanceof ApiError && error.isConflict) {
+          toast.error('La publicación ya está saliendo: su texto no cambia.');
+          return onDone();
+        }
+        toast.error(errorMessage(error, 'No pudimos generar el texto de nuevo.'));
+      },
+    });
+  };
   const [day, setDay] = useState(dayKey(new Date(post.publish_at)));
   const [time, setTime] = useState(timeKey(new Date(post.publish_at)));
   const [errors, setErrors] = useState<{ caption?: string; hashtags?: string; when?: string }>({});
@@ -125,7 +168,23 @@ function EditForm({ post, account, onDone }: { post: ScheduledPost; account?: So
           </p>
         </div>
       ) : null}
-      <Field label="Caption" error={errors.caption}>
+      <Field
+        label="Caption"
+        error={errors.caption}
+        labelAside={
+          generating ? (
+            <span className={styles.genLabel} role="status">
+              <Spinner size={12} />
+              Generando texto…
+            </span>
+          ) : canRegenerate ? (
+            <Button variant="ghost" size="sm" iconLeft="retry" onClick={onRegenerate} disabled={update.isPending}>
+              Regenerar
+            </Button>
+          ) : undefined
+        }
+        hint={generating ? 'El texto nuevo reemplaza lo que no hayas cambiado. Lo que escribas ahora queda como lo dejes.' : undefined}
+      >
         <Textarea value={caption} style={{ minHeight: 120 }} onChange={(event) => setCaption(event.target.value)} />
       </Field>
       <Field label="Hashtags" error={errors.hashtags} hint="Separalos con espacios. Cuentan para el límite de caracteres.">
@@ -196,6 +255,8 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
   const origin = textOrigin(post);
   const busy = actions.busyId === post.id;
   const accountStatus = account ? ACCOUNT_STATUS[account.status] : null;
+  // What the person chose in the panel for TikTok (the post carries it: ScheduledPostSerializer.tiktok).
+  const tiktok = post.platform === 'TIKTOK' && post.tiktok ? tiktokSummary(post.tiktok) : null;
 
   return (
     <div className={cx(inDrawer && styles.inDrawer)}>
@@ -251,6 +312,31 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
                   ) : null}
                 </dd>
               </div>
+              {tiktok ? (
+                <>
+                  <div>
+                    <dt>Quién puede verlo</dt>
+                    <dd>{tiktok.privacy}</dd>
+                  </div>
+                  <div>
+                    <dt>Otros pueden</dt>
+                    <dd>{tiktok.allowed}</dd>
+                  </div>
+                  {tiktok.commercial ? (
+                    <div>
+                      <dt>Contenido comercial</dt>
+                      <dd>{tiktok.commercial}</dd>
+                    </div>
+                  ) : null}
+                </>
+              ) : post.platform === 'TIKTOK' ? (
+                <div>
+                  <dt>Quién puede verlo</dt>
+                  <dd>
+                    <span className="subtle">{post.status === 'DRAFT' ? 'Se elige al publicar' : 'Sin elegir'}</span>
+                  </dd>
+                </div>
+              ) : null}
               <div>
                 <dt>{post.status === 'PUBLISHED' ? 'Publicado' : 'Fecha'}</dt>
                 <dd>
@@ -351,6 +437,15 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
               </Button>
             ) : null}
           </div>
+          {/* Published and no link yet: the network confirms it later (a sweep fills `post_url`, up to 48 h), and
+              TikTok never gives the link of a private video (it stays «pending» there until its author makes it public). */}
+          {post.status === 'PUBLISHED' && !post.post_url ? (
+            <p className="t-small subtle">
+              {post.platform === 'TIKTOK' && post.tiktok?.privacy_level === 'SELF_ONLY'
+                ? 'TikTok no da el link de un video privado: buscalo en tu perfil, en los videos privados.'
+                : 'El link aparece cuando la red lo confirma.'}
+            </p>
+          ) : null}
           {failed && reconnect ? (
             <p className="t-small subtle">
               Reintentar se habilita cuando reconectes la cuenta de {noun}. Editar y Reprogramar ya no están:{' '}

@@ -72,6 +72,12 @@ export interface EndpointDef<
   /** The endpoint takes `Idempotency-Key`: a retry with the same key does not repeat the write (goes to CONTRACT.md). */
   idempotencyKey?: boolean;
   /**
+   * True for a POST that changes nothing (it asks, checks or computes): when its answer is lost (a timeout, or
+   * a 502/503/504 from a proxy) nothing may have been done, so the client treats it like a GET: no «puede que
+   * se haya hecho» and nothing read again (`outcomeUnknown` in ./errors). Goes to CONTRACT.md.
+   */
+  readOnly?: boolean;
+  /**
    * How long to wait for the answer, in ms, when the default (`REQUEST_TIMEOUT_MS`) does not fit:
    * more for an endpoint that answers slowly on purpose, `false` for none. The time a multipart
    * body takes to upload never counts.

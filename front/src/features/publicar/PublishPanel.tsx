@@ -339,6 +339,13 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
           fail(clipId, platform, error);
           continue;
         }
+        if (error instanceof ApiError && error.status === 404) {
+          // It no longer exists (discarded from another tab): asking for it again would only be a second 404.
+          // The next attempt creates the publication from scratch.
+          drafts.drop(draft);
+          fail(clipId, platform, error);
+          continue;
+        }
         // The draft changed under the panel (published from another tab, or deleted): ask what it is now.
         try {
           const current = await actions.get(draft.id);
@@ -620,10 +627,24 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
                           <div className={styles.thead}>
                             <span className={styles.rtitle}>{clip.title}</span>
                             {generating ? (
-                              <span className={styles.genLabel} role="status">
-                                <Spinner size={12} />
-                                Generando texto…
-                              </span>
+                              <>
+                                <span className={styles.genLabel} role="status">
+                                  <Spinner size={12} />
+                                  Generando texto…
+                                </span>
+                                {/* The AI text can take a minute: the person's own text does not wait for it. */}
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  iconLeft="edit"
+                                  className={styles.regen}
+                                  aria-label={`Escribir el texto de «${clip.title}»`}
+                                  id={index === 0 ? ids.caption : undefined}
+                                  onClick={() => setEditingClip(clip.id)}
+                                >
+                                  Escribir
+                                </Button>
+                              </>
                             ) : (
                               <>
                                 {origin === 'ai' ? (
@@ -660,7 +681,7 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
                                 <Skeleton width="64%" height={8} />
                               </div>
                               <p className={styles.tmeta}>
-                                <span>Si {when === 'now' ? 'publicás' : 'programás'} ahora, el texto se completa solo apenas esté listo.</span>
+                                <span>Si {when === 'now' ? 'publicás' : 'programás'} ahora, el texto se completa solo apenas esté listo. También podés escribir el tuyo.</span>
                               </p>
                             </>
                           ) : (

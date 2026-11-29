@@ -114,6 +114,48 @@ describe('E1 · Publicar', () => {
     await waitFor(() => expect((within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value).toMatch(/lo que nadie te cuenta/));
   });
 
+  it('mientras se genera el texto, el caption y los hashtags ya se pueden escribir, y lo escrito queda aunque el de la IA llegue después (ensayo 8, hallazgo 7)', async () => {
+    // A clip with no TikTok text to reuse: its AI text is generated (in production, up to a minute).
+    const { panel, onClose, client } = await openPanel([CLIPS.third], undefined, ['TIKTOK']);
+    expect(await within(panel).findByText('Generando texto…')).toBeInTheDocument();
+    await waitFor(() => expect(postsOf(CLIPS.third, 'DRAFT')).toHaveLength(1));
+    const caption = within(panel).getByLabelText('Caption') as HTMLTextAreaElement;
+    expect(caption.value).toBe('');
+    expect(within(panel).getByRole('textbox', { name: 'Agregar hashtag' })).toBeEnabled();
+    expect(within(panel).getByText(/Podés escribir el tuyo ahora/)).toBeInTheDocument();
+
+    fireEvent.change(caption, { target: { value: 'Lo escribí mientras la IA pensaba' } });
+    // It is the person's now: nothing is «generating» over it.
+    expect(within(panel).queryByText('Generando texto…')).toBeNull();
+
+    // The AI text lands afterwards: the box keeps what the person wrote.
+    finishSeo();
+    await client.invalidateQueries();
+    expect(await within(panel).findByText('Editado por vos')).toBeInTheDocument();
+    expect((within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value).toBe('Lo escribí mientras la IA pensaba');
+    expect(within(panel).queryByText('#clips')).toBeNull();
+
+    fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
+    const out = db().posts.filter((post) => post.video_clip === CLIPS.third && post.platform === 'TIKTOK' && post.caption === 'Lo escribí mientras la IA pensaba');
+    expect(out).toHaveLength(1);
+    // What the panel showed is what goes out: no hashtags of the AI the person never saw (`replaces_ai_text`).
+    expect(out[0]?.hashtags).toEqual([]);
+  });
+
+  it('con varios clips, la fila que se está generando ya ofrece «Escribir»', async () => {
+    const { panel } = await openPanel([CLIPS.third, CLIPS.second], undefined, ['TIKTOK']);
+    const list = await within(panel).findByRole('list', { name: 'Caption y hashtags de cada clip' });
+    const row = (await within(list).findAllByRole('listitem')).find((item) => item.textContent?.includes('Generando texto…'));
+    if (!row) throw new Error('ninguna fila se está generando');
+    fireEvent.click(within(row).getByRole('button', { name: /^Escribir el texto de «/ }));
+    expect(within(row).getByText(/Podés escribir el tuyo ahora/)).toBeInTheDocument();
+    const box = row.querySelector('textarea') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'El mío' } });
+    expect(box.value).toBe('El mío');
+  });
+
   it('cerrar sin publicar no deja borradores', async () => {
     const { panel, onClose } = await openPanel();
     await waitFor(() => expect(postsOf(CLIPS.first, 'DRAFT')).toHaveLength(1));
@@ -418,6 +460,30 @@ describe('E1 · Publicar · borradores de ayuda', () => {
     expect(isRemembered(theirs.id)).toBe(false);
   });
 
+  it('un borrador recordado que ya no existe se olvida sin pedirlo por su id: nada de 404 en la consola (ensayo 8, hallazgo 10)', async () => {
+    // Its panel cancelled it and the page went away before the answer: the server has no such draft any more.
+    const gone = leftover();
+    const data = db();
+    data.posts = data.posts.filter((post) => post.id !== gone.id);
+    saveDb(data);
+    const byId: string[] = [];
+    const statuses: number[] = [];
+    server.use(
+      http.get('http://localhost:8000/api/v1/scheduled-posts/:id/', ({ params }) => {
+        byId.push(String(params.id));
+        return undefined;
+      }),
+    );
+    const listener = ({ response }: { response: Response }) => void statuses.push(response.status);
+    server.events.on('response:mocked', listener);
+    renderScenario(<PublishPanelMount />, { keep: true });
+    await waitFor(() => expect(isRemembered(gone.id)).toBe(false));
+    await pause(300);
+    server.events.removeListener('response:mocked', listener);
+    expect(byId).toEqual([]);
+    expect(statuses.filter((status) => status >= 400)).toEqual([]);
+  });
+
   it('si un panel toma el borrador mientras el barrido lo estaba leyendo, no se descarta', async () => {
     const theirs = leftover();
     let reading: () => void = () => undefined;
@@ -426,8 +492,9 @@ describe('E1 · Publicar · borradores de ayuda', () => {
     const held = new Promise<void>((resolve) => (answer = resolve));
     server.use(
       // Holds the answer and then lets the mocked API give it (a handler that returns nothing passes the request on).
-      http.get('http://localhost:8000/api/v1/scheduled-posts/:id/', async ({ params }) => {
-        if (params.id !== theirs.id) return;
+      // The sweeper reads the drafts of the clip, never the draft by its id.
+      http.get('http://localhost:8000/api/v1/scheduled-posts/', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('clip') !== theirs.video_clip) return;
         reading();
         await held;
       }),
@@ -477,8 +544,8 @@ describe('E1 · Publicar · borradores de ayuda', () => {
     const held = new Promise<void>((resolve) => (answer = resolve));
     const asked: Array<string | null> = [];
     server.use(
-      http.get('http://localhost:8000/api/v1/scheduled-posts/:id/', async ({ params, request }) => {
-        if (params.id !== theirs.id) return;
+      http.get('http://localhost:8000/api/v1/scheduled-posts/', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('clip') !== theirs.video_clip) return;
         asked.push(request.headers.get('X-Workspace-Id'));
         reading();
         await held;

@@ -63,8 +63,10 @@ export class ApiError extends Error {
   readonly fieldCodes: Record<string, string>;
   /** HTTP method of the request, when it is known. */
   readonly method: string | undefined;
+  /** The endpoint changes nothing whatever its method (`EndpointDef.readOnly`). */
+  readonly readOnly: boolean;
 
-  constructor(status: number, endpointId: string, data: unknown, method?: string) {
+  constructor(status: number, endpointId: string, data: unknown, method?: string, readOnly = false) {
     const body: ApiErrorData = data && typeof data === 'object' && !Array.isArray(data) ? (data as ApiErrorData) : {};
     const fieldErrors: Record<string, string[]> = {};
     const fieldCodes: Record<string, string> = {};
@@ -91,6 +93,7 @@ export class ApiError extends Error {
     this.fieldErrors = fieldErrors;
     this.fieldCodes = fieldCodes;
     this.method = method;
+    this.readOnly = readOnly;
   }
 
   /**
@@ -105,7 +108,7 @@ export class ApiError extends Error {
    * platform is down, see `isMaintenance` in ./client) and an outcome nobody knows.
    */
   get outcomeUnknown(): boolean {
-    if (this.method === undefined || this.method === 'GET') return false;
+    if (this.method === undefined || this.method === 'GET' || this.readOnly) return false;
     if (this.status !== 502 && this.status !== 503 && this.status !== 504) return false;
     return this.data.error === undefined && this.data.detail === undefined && this.data.code === undefined;
   }
@@ -158,11 +161,14 @@ export class NetworkError extends Error {
   readonly endpointId: string;
   /** HTTP method of the request, when it is known. */
   readonly method: string | undefined;
-  constructor(endpointId: string, cause?: unknown, method?: string) {
+  /** The endpoint changes nothing whatever its method (`EndpointDef.readOnly`). */
+  readonly readOnly: boolean;
+  constructor(endpointId: string, cause?: unknown, method?: string, readOnly = false) {
     super('No pudimos conectar');
     this.endpointId = endpointId;
     this.cause = cause;
     this.method = method;
+    this.readOnly = readOnly;
   }
 
   /** The request went out whole and the answer did not come in time. */
@@ -173,11 +179,11 @@ export class NetworkError extends Error {
   /**
    * A write that timed out: the server may have done it (created the project, reserved the
    * tokens) and only the answer was lost. The UI must not say "it failed, try again": it says it
-   * may have been done, and reads again what it could have changed. A GET changes nothing, and a
+   * may have been done, and reads again what it could have changed. A GET (or a read-only POST) changes nothing, and a
    * request that never got out (offline, connection refused, stalled upload) did not arrive whole.
    */
   get outcomeUnknown(): boolean {
-    return this.timedOut && this.method !== undefined && this.method !== 'GET';
+    return this.timedOut && this.method !== undefined && this.method !== 'GET' && !this.readOnly;
   }
 }
 

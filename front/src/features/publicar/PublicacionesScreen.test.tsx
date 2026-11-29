@@ -2,6 +2,7 @@ import { cleanup, configure, fireEvent, screen, waitFor, within } from '@testing
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/api/mocks/server';
+import { tick } from '@/api/mocks/sim';
 import { applyScenario } from '@/api/mocks/state';
 import { db, editDb, idle, renderScenario } from '@/testing';
 import { notificationHref } from '@/shell/nav';
@@ -350,6 +351,130 @@ describe('E2 · Publicaciones · lista', () => {
     expect([saved?.caption, saved?.hashtags]).toEqual(['Texto de la IA', []]);
   });
 
+  it('el detalle de una publicación de TikTok dice quién puede verla y qué se eligió, con las palabras del panel', async () => {
+    await open();
+    const published = postWith('PUBLISHED');
+    if (!published || published.platform !== 'TIKTOK') throw new Error('falta una publicada en TikTok');
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === published.id);
+      if (post) post.tiktok = { privacy_level: 'SELF_ONLY', allow_comment: true, allow_duet: false, allow_stitch: true, brand_organic: true, branded_content: false };
+    });
+    fireEvent.click(within(await rowOf(published.clip.title, 'TikTok')).getByRole('button', { name: published.clip.title }));
+    const detail = await screen.findByRole('dialog', { name: 'Detalle de la publicación' });
+    const valueOf = async (term: string) => (await within(detail).findByText(term)).parentElement?.querySelector('dd')?.textContent;
+    expect(await valueOf('Quién puede verlo')).toBe('Solo yo');
+    expect(await valueOf('Otros pueden')).toBe('Comentarios · Stitch');
+    expect(await valueOf('Contenido comercial')).toBe('Tu marca');
+  });
+
+  it.each([
+    ['SELF_ONLY', 'TikTok no da el link de un video privado: buscalo en tu perfil, en los videos privados.'],
+    ['PUBLIC_TO_EVERYONE', 'El link aparece cuando la red lo confirma.'],
+  ] as const)('una publicada sin link todavía lo explica (TikTok %s)', async (privacy, text) => {
+    await open();
+    const published = postWith('PUBLISHED');
+    if (!published || published.platform !== 'TIKTOK') throw new Error('falta una publicada en TikTok');
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === published.id);
+      if (post) Object.assign(post, { post_url: null, tiktok: { privacy_level: privacy, allow_comment: false, allow_duet: false, allow_stitch: false, brand_organic: false, branded_content: false } });
+    });
+    fireEvent.click(within(await rowOf(published.clip.title, 'TikTok')).getByRole('button', { name: published.clip.title }));
+    const detail = await screen.findByRole('dialog', { name: 'Detalle de la publicación' });
+    expect(await within(detail).findByText(text)).toBeInTheDocument();
+    expect(within(detail).queryByRole('link', { name: 'Ver publicación' })).toBeNull();
+  });
+
+  it('el detalle de una publicación de otra red no habla de la privacidad de TikTok', async () => {
+    await open();
+    const other = db().posts.find((post) => post.platform !== 'TIKTOK' && post.status !== 'DRAFT');
+    if (!other) throw new Error('falta una publicación en otra red');
+    fireEvent.click(within(await rowOf(other.clip.title, other.platform === 'INSTAGRAM_REELS' ? 'Instagram' : 'YouTube')).getByRole('button', { name: other.clip.title }));
+    const detail = await screen.findByRole('dialog', { name: 'Detalle de la publicación' });
+    await within(detail).findByText('Cuenta');
+    expect(within(detail).queryByText('Quién puede verlo')).toBeNull();
+  });
+
+  it('«Editar y reprogramar» ofrece «Regenerar»: el texto nuevo reemplaza lo que había en el formulario, como en el panel (ensayo 8, hallazgo 8)', async () => {
+    const view = await open();
+    const scheduled = postWith('SCHEDULED');
+    if (!scheduled) throw new Error('falta una programada');
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === scheduled.id);
+      Object.assign(post ?? {}, { caption: 'Texto de la IA', hashtags: ['ia'], generated_caption: 'Texto de la IA', generated_hashtags: ['ia'], seo_status: 'ready' });
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    const listener = ({ request }: { request: Request }) => {
+      if (request.method === 'PATCH') void request.clone().json().then((body: Record<string, unknown>) => sent.push(body));
+    };
+    server.events.on('request:start', listener);
+    fireEvent.click(within(await rowOf(scheduled.clip.title, 'TikTok')).getByRole('button', { name: /^Reprogramar/ }));
+    const form = await within(await screen.findByRole('dialog', { name: 'Detalle de la publicación' })).findByRole('form', { name: 'Editar la publicación' });
+    await waitFor(() => expect(within(form).getByLabelText('Caption')).toHaveValue('Texto de la IA'));
+    fireEvent.change(within(form).getByLabelText('Caption'), { target: { value: 'Algo que escribí y no me gustó' } });
+
+    fireEvent.click(await within(form).findByRole('button', { name: 'Regenerar' }));
+    expect(await within(form).findByText('Generando texto…')).toBeInTheDocument();
+    await waitFor(() => expect(db().posts.find((post) => post.id === scheduled.id)?.seo_status).toBe('pending'));
+    // The text of before stays in the box until the new one arrives; what was typed is gone, as in the panel.
+    expect(within(form).getByLabelText('Caption')).toHaveValue('Texto de la IA');
+
+    // The mocked generation takes two seconds: this makes them pass.
+    editDb((data) => {
+      for (const post of data.posts) if (post._sim) post._sim.startedAt -= 3000;
+      tick(data, Date.now());
+    });
+    await view.queryClient.invalidateQueries();
+    await waitFor(() => expect((within(form).getByLabelText('Caption') as HTMLTextAreaElement).value).not.toBe('Texto de la IA'));
+    const fresh = db().posts.find((post) => post.id === scheduled.id);
+    expect(within(form).getByLabelText('Caption')).toHaveValue(fresh?.caption);
+    expect(within(form).getByLabelText('Hashtags')).toHaveValue((fresh?.hashtags ?? []).map((tag) => `#${tag}`).join(' '));
+    expect(within(form).queryByText('Generando texto…')).toBeNull();
+
+    // Saving right after sends no text: the one on screen is the post's already.
+    fireEvent.click(within(form).getByRole('button', { name: 'Guardar' }));
+    expect(await screen.findByText(/^(Cambios guardados|Reprogramada para el)/)).toBeInTheDocument();
+    server.events.removeListener('request:start', listener);
+    for (const body of sent) {
+      expect(body).not.toHaveProperty('caption');
+      expect(body).not.toHaveProperty('hashtags');
+    }
+    expect(db().posts.find((post) => post.id === scheduled.id)?.caption).toBe(fresh?.caption);
+  });
+
+  it('un texto que llega con el formulario abierto entra en lo que la persona no tocó; lo que cambió queda suyo', async () => {
+    const view = await open();
+    const scheduled = postWith('SCHEDULED');
+    if (!scheduled) throw new Error('falta una programada');
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === scheduled.id);
+      Object.assign(post ?? {}, { caption: '', hashtags: [], generated_caption: null, generated_hashtags: null, seo_status: 'pending', updated_at: new Date().toISOString() });
+    });
+    fireEvent.click(within(await rowOf(scheduled.clip.title, 'TikTok')).getByRole('button', { name: /^Reprogramar/ }));
+    const form = await within(await screen.findByRole('dialog', { name: 'Detalle de la publicación' })).findByRole('form', { name: 'Editar la publicación' });
+    await waitFor(() => expect(within(form).getByLabelText('Caption')).toHaveValue(''));
+    fireEvent.change(within(form).getByLabelText('Caption'), { target: { value: 'Mi caption' } });
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === scheduled.id);
+      Object.assign(post ?? {}, { caption: 'Texto de la IA', hashtags: ['ia'], generated_caption: 'Texto de la IA', generated_hashtags: ['ia'], seo_status: 'ready' });
+    });
+    await view.queryClient.invalidateQueries();
+    await waitFor(() => expect(within(form).getByLabelText('Hashtags')).toHaveValue('#ia'));
+    expect(within(form).getByLabelText('Caption')).toHaveValue('Mi caption');
+  });
+
+  it('un proyecto sin texto con IA no ofrece «Regenerar» en el formulario', async () => {
+    await open();
+    const scheduled = postWith('SCHEDULED');
+    if (!scheduled) throw new Error('falta una programada');
+    editDb((data) => {
+      const project = data.projects.find((item) => item.id === scheduled.clip.project_id);
+      if (project) project.metadata = { ...project.metadata, use_seo: false };
+    });
+    fireEvent.click(within(await rowOf(scheduled.clip.title, 'TikTok')).getByRole('button', { name: /^Reprogramar/ }));
+    const form = await within(await screen.findByRole('dialog', { name: 'Detalle de la publicación' })).findByRole('form', { name: 'Editar la publicación' });
+    await waitFor(() => expect(within(form).queryByRole('button', { name: 'Regenerar' })).toBeNull());
+  });
+
   it('el detalle de una publicada tiene el link al post y no deja editar', async () => {
     await open();
     const published = postWith('PUBLISHED');
@@ -615,6 +740,31 @@ describe('E2 · Publicaciones · calendario', () => {
     fireEvent.click(card);
     const detail = await screen.findByRole('dialog', { name: 'Detalle de la publicación' });
     expect(await within(detail).findByText('TikTok rechazó la publicación. Revisá el video y el texto, y reintentá.')).toBeInTheDocument();
+  });
+
+  it.each(['semana', 'mes'])('una falla «Sin confirmar» no se dibuja como error en el calendario (%s): ni el ícono rojo ni la ficha roja', async (vista) => {
+    applyScenario('estudio-norte');
+    const failed = postWith('FAILED');
+    if (!failed) throw new Error('falta una fallida');
+    const at = `fecha=${dayKey(new Date(failed.publish_at))}&vista=${vista}`;
+    // A plain failure first: the card and its glyph are the error's.
+    const first = await open(at);
+    const plain = await screen.findByRole('button', { name: new RegExp(`${failed.clip.title}\\. TikTok: Error`) });
+    expect(plain.className).toMatch(/isFail/);
+    expect(plain.querySelector('[data-unconfirmed]')).toBeNull();
+    expect(plain.querySelector('[class*="stErr"]')).not.toBeNull();
+
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === failed.id);
+      if (post) post.error_code = 'outcome_unknown';
+    });
+    await first.queryClient.invalidateQueries();
+    const card = await screen.findByRole('button', { name: new RegExp(`${failed.clip.title}\\. TikTok: Sin confirmar`) });
+    expect(card.className).toMatch(/isUnsure/);
+    expect(card.className).not.toMatch(/isFail/);
+    const glyph = card.querySelector('[data-unconfirmed]');
+    expect(glyph?.className).toMatch(/stWarn/);
+    expect(card.querySelector('[class*="stErr"]')).toBeNull();
   });
 
   it.each(CLOCKS)('arrastrar una programada a otra celda la reprograma (%s)', async (_, clock) => {

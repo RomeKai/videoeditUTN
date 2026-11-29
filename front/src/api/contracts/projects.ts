@@ -874,6 +874,8 @@ export type LinkProbe = z.infer<typeof LinkProbe>;
 export const probeLink = defineEndpoint({
   id: 'projects.probeLink',
   method: 'POST',
+  // It asks the video site and stores nothing.
+  readOnly: true,
   path: '/api/v1/projects/probe-link/',
   // The backend asks the video site: slower than the API itself.
   timeoutMs: 60_000,

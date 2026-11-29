@@ -31,7 +31,7 @@ import {
 import { ActionSheet, type SheetAction } from './ActionSheet';
 import { ClipPreviewDialog } from './ClipPreviewDialog';
 import styles from './ClipsScreen.module.css';
-import { clipCounts, clipDuration, describeClip, previewBlockedReason, shortDateTime, sortClips, type ClipDisplay, type ClipFilter } from './model';
+import { clipCounts, clipDuration, clipGroups, describeClip, previewBlockedReason, shortDateTime, sortClips, type ClipDisplay, type ClipFilter } from './model';
 import { useCurrentProject } from './project-context';
 import { useClipActions, usePublish } from './useClipActions';
 
@@ -206,6 +206,11 @@ function ClipTile({ clip, project, actions, display, touch, selecting, picked, o
             <Badge tone={display.tone} dot={!display.icon} icon={display.icon}>
               {display.label}
             </Badge>
+            {display.also ? (
+              <Badge tone={display.also.tone} icon={display.also.icon}>
+                {display.also.label}
+              </Badge>
+            ) : null}
             {hasThumb ? null : <span className="num">{formatDuration(duration)}</span>}
           </>
         }
@@ -215,6 +220,13 @@ function ClipTile({ clip, project, actions, display, touch, selecting, picked, o
             <NetworkChip platform={display.where.platform} size="sm" short />
             <span aria-hidden="true">·</span>
             <span className="num">{shortDateTime(display.where.publishAt)}</span>
+          </p>
+        ) : null}
+        {display.also ? (
+          <p className={styles.where}>
+            <NetworkChip platform={display.also.where.platform} size="sm" short />
+            <span aria-hidden="true">·</span>
+            <span className="num">Sale el {shortDateTime(display.also.where.publishAt)}</span>
           </p>
         ) : null}
       </ClipCard>
@@ -323,7 +335,7 @@ export function ClipsScreen({ projectId }: { projectId: string }) {
     count: counts[value],
     hideWhenEmpty: value === 'rendering' || value === 'failed' || value === 'draft' || (value !== 'all' && counts.draft === clips.length),
   }));
-  const visible = filter === 'all' ? clips : clips.filter((clip) => describeClip(clip, project.status).group === filter);
+  const visible = filter === 'all' ? clips : clips.filter((clip) => clipGroups(describeClip(clip, project.status)).includes(filter));
   const pickedReady = picked.filter((id) => readyIds.includes(id));
   const stopSelecting = () => {
     setSelecting(false);

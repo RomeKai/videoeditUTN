@@ -372,6 +372,31 @@ describe('D3 · Clips', () => {
     expect(tile.querySelector('video')).toBeNull();
   });
 
+  it('un clip publicado en una red y programado en otra muestra las dos marcas y cuenta en «Programados» (ensayo 8, hallazgo 9)', async () => {
+    let title = '';
+    const { user } = open('Vlog Mendoza', 'clips', 'estudio-norte', 'lucia', (project, db) => {
+      const published = db.posts.find((post) => post.clip.project_id === project.id && post.status === 'PUBLISHED');
+      if (!published) throw new Error('falta una publicada');
+      title = published.clip.title;
+      // Only this clip has something on its way.
+      db.posts = db.posts.filter((post) => post.clip.project_id !== project.id || !['SCHEDULED', 'QUEUED', 'PROCESSING'].includes(post.status));
+      db.posts.push({ ...published, id: '00000009-0000-4000-8000-00000000aaaa', platform: published.platform === 'INSTAGRAM_REELS' ? 'YOUTUBE_SHORTS' : 'INSTAGRAM_REELS', status: 'SCHEDULED', publish_at: new Date(Date.now() + 86_400_000).toISOString(), post_url: null });
+    });
+    const chips = await screen.findByRole('group', { name: 'Filtrar clips por estado' });
+    const tile = within(await screen.findByRole('list'))
+      .getAllByRole('listitem')
+      .find((item) => item.textContent?.includes(title));
+    if (!tile) throw new Error('falta la tarjeta');
+    expect(within(tile).getByText('Publicado')).toBeInTheDocument();
+    expect(within(tile).getByText('Programado')).toBeInTheDocument();
+    expect(within(tile).getByText(/^Sale el /)).toBeInTheDocument();
+    expect(within(chips).getByRole('button', { name: /^Programados/ })).toHaveTextContent('1');
+    await user.click(within(chips).getByRole('button', { name: /^Programados/ }));
+    const items = within(screen.getByRole('list')).getAllByRole('listitem');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent(title);
+  });
+
   it('filtra por estado', async () => {
     const { user } = open('Vlog Mendoza', 'clips', 'estudio-norte');
     const chips = await screen.findByRole('group', { name: 'Filtrar clips por estado' });
