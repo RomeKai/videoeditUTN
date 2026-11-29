@@ -232,10 +232,11 @@ def has_text(post):
     return bool(post.caption_to_publish() or post.hashtags_to_publish())
 
 
-# has_text as a filter, for the writers that decide in an UPDATE.
+# has_text as a filter, for the writers that decide in an UPDATE. A part the user emptied over the
+# AI's (`*_cleared`) does not fall back to it.
 HAS_TEXT = (
-    Q(caption__gt='') | Q(generated_caption__gt='') | ~Q(hashtags=[])
-    | (Q(generated_hashtags__isnull=False) & ~Q(generated_hashtags=[]))
+    Q(caption__gt='') | (Q(caption_cleared=False) & Q(generated_caption__gt='')) | ~Q(hashtags=[])
+    | (Q(hashtags_cleared=False) & Q(generated_hashtags__isnull=False) & ~Q(generated_hashtags=[]))
 )
 
 
@@ -884,12 +885,17 @@ def update_post(workspace, post_id, data):
         caption = data.get('caption', post.caption_to_publish())
         hashtags = data.get('hashtags', post.hashtags_to_publish())
         check_text(post.platform, caption, hashtags)
+        # A part emptied while the post shows the AI's was removed by the user: it goes out empty
+        # (caption_to_publish, hashtags_to_publish). Emptied before any AI text, it stays "the AI's"
+        # (the AI can still add it). Rehearsal 8: all the AI hashtags removed in the panel went out.
         if 'caption' in data:
             post.caption = data['caption']
-            fields.append('caption')
+            post.caption_cleared = not post.caption and bool(post.generated_caption)
+            fields += ['caption', 'caption_cleared']
         if 'hashtags' in data:
             post.hashtags = data['hashtags']
-            fields.append('hashtags')
+            post.hashtags_cleared = not post.hashtags and bool(post.generated_hashtags)
+            fields += ['hashtags', 'hashtags_cleared']
         edited = 'caption' in data or 'hashtags' in data
         if edited:
             # The user's text wins over a "Regenerar" asked for before it: the task keeps it

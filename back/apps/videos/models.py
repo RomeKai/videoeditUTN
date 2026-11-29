@@ -354,6 +354,13 @@ class ScheduledPost(models.Model):
     # shows in its place until the user writes their own text.
     caption = models.TextField(blank=True, default='')
     hashtags = models.JSONField(default=list, blank=True)
+    # The user emptied that part over the AI's (a PATCH with `caption: ""` or `hashtags: []` while
+    # the post had the AI's): it goes out empty, as the API showed it, never with the AI's
+    # (rehearsal 8). An empty part saved before any AI text keeps meaning "the AI's". Set by
+    # services/scheduled_posts.update_post; a «Regenerar» that replaces the user's text clears it.
+    # db_default: a worker of the previous release inserts posts without the columns during a deploy.
+    caption_cleared = models.BooleanField(default=False, db_default=False, editable=False)
+    hashtags_cleared = models.BooleanField(default=False, db_default=False, editable=False)
     # Link to the post once published; null while the network still processes it (TikTok).
     post_url = models.URLField(max_length=500, null=True, blank=True)
     # The post's id at the publishing provider (Ayrshare's post id), once it accepted it.
@@ -403,11 +410,16 @@ class ScheduledPost(models.Model):
 
     # What goes out. The one rule the API (ScheduledPostSerializer) and the publisher
     # (upload_to_social_network) share: the user's text, or else the AI's, each part on its own.
+    # A part the user emptied over the AI's (`*_cleared`) is theirs: it goes out empty.
     def caption_to_publish(self):
-        return self.caption or self.generated_caption or ''
+        if self.caption or self.caption_cleared:
+            return self.caption
+        return self.generated_caption or ''
 
     def hashtags_to_publish(self):
-        return self.hashtags or self.generated_hashtags or []
+        if self.hashtags or self.hashtags_cleared:
+            return self.hashtags
+        return self.generated_hashtags or []
 
 
 class PostIdempotencyKey(models.Model):

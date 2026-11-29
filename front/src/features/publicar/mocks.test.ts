@@ -112,6 +112,29 @@ describe('contrato de publicar: borradores y texto con IA', () => {
     expect(second.generated_caption).not.toBe(first.generated_caption);
   });
 
+  it('los hashtags de la IA que se quitaron no vuelven: sale lo que se ve, como el backend (ensayo 8)', async () => {
+    const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'YOUTUBE_SHORTS', draft: true } });
+    advance(3000);
+    expect((await apiCall(social.getPost, { params: { id: draft.id } })).hashtags.length).toBeGreaterThan(0);
+
+    const mine = await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: 'Solo mi texto', hashtags: [] } });
+    expect([mine.caption, mine.hashtags]).toEqual(['Solo mi texto', []]);
+
+    // A text saved after asking for another one stays as it was, without hashtags, when the new one arrives.
+    await apiCall(social.regeneratePostSeo, { params: { id: draft.id } });
+    await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: 'Solo mi texto', hashtags: [] } });
+    advance(3000);
+    const kept = await apiCall(social.getPost, { params: { id: draft.id } });
+    expect([kept.seo_status, kept.caption, kept.hashtags]).toEqual(['ready', 'Solo mi texto', []]);
+
+    // A «Regenerar» after it replaces the text, hashtags included.
+    await apiCall(social.regeneratePostSeo, { params: { id: draft.id } });
+    advance(3000);
+    const back = await apiCall(social.getPost, { params: { id: draft.id } });
+    expect([back.caption, back.hashtags]).toEqual([back.generated_caption, back.generated_hashtags]);
+    expect(back.hashtags.length).toBeGreaterThan(0);
+  });
+
   it('no regenera lo que ya salió', async () => {
     const published = loadDb().posts.find((post) => post.status === 'PUBLISHED');
     expect((await fail(apiCall(social.regeneratePostSeo, { params: { id: published?.id ?? '' } }))).status).toBe(409);
