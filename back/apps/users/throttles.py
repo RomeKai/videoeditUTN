@@ -227,7 +227,11 @@ class LoginFailureGuard:
 
     Each attempt is counted before the password is checked, with the cache's
     atomic add + incr (an INCR in Redis), and given back if it did not fail:
-    simultaneous attempts cannot all slip under the limit. The windows are
+    simultaneous attempts cannot all slip under the limit. An attempt that a
+    window refuses is given back in every window too: it checks no password.
+    Otherwise the attempts one IP keeps sending while its window refuses them
+    would fill the account's window, and lock the owner out from everywhere
+    (and, through the admin, every staff account) for the hour. The windows are
     fixed (they start at multiples of their length), so right at the border
     up to twice the limit can go through in a short time.
 
@@ -302,7 +306,8 @@ class LoginFailureGuard:
     def reserve(self):
         """
         Counts the attempt in every window. Returns 0 when it may go on, or the
-        seconds until the fullest window ends.
+        seconds until the fullest window ends; then the attempt is given back in
+        every window, since it checks no password.
         """
         now = time.time()
         waits = []
@@ -313,10 +318,13 @@ class LoginFailureGuard:
             number = self._count(key, int(ends - now) + 1)
             if number > count:
                 waits.append(ends - now)
+        if waits:
+            self.release()
+            self.counted = []
         return max(waits, default=0)
 
     def release(self):
-        """The attempt did not reach the password check (a 400, an error): it does not count."""
+        """The attempt did not reach the password check (refused, a 400, an error): it does not count."""
         for store, key in self.counted:
             try:
                 store.decr(key)
