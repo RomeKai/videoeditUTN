@@ -211,13 +211,15 @@ class RenderEngine:
 
             # 6. Persistence & Status Update, only while this delivery owns
             # the clip. COMPLETED is final: the claim and its start count go.
-            # The trim this render read goes with its file (publishing checks it).
+            # The trim and the style this render read go with its file (publishing checks
+            # the trim; the project says when the style changed since: render_outdated).
             saved = VideoClip.objects.filter(
                 pk=clip_id, status=VideoClip.Status.RENDERING, render_claim_token=claim_token,
             ).update(
                 s3_object_key=s3_key,
                 rendered_start_time=clip_obj.start_time,
                 rendered_end_time=clip_obj.end_time,
+                rendered_style=project.render_style(),
                 thumbnail_object_key=thumbnail_key,
                 status=VideoClip.Status.COMPLETED,
                 render_claim_token=None,

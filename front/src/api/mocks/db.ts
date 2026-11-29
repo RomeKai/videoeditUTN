@@ -97,7 +97,8 @@ export interface ProjectSim {
 }
 
 /** `_renderFails`: the next render of the clip fails (tests and the mock panel set it). */
-export type MockClip = Clip & { _renderFails?: boolean };
+/** `_renderedStyle`: the style its file was rendered with (VideoClip.rendered_style); absent for a file from before it was kept. */
+export type MockClip = Clip & { _renderFails?: boolean; _renderedStyle?: Record<string, unknown> };
 
 /**
  * A render the user paid for after the project ended (CLIP_RENDER in the backend): a clip rendered

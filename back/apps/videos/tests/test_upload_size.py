@@ -132,6 +132,9 @@ class UploadSizeTests(TestCase):
             ("POST", reverse("project-approve-paper-edit", args=[project.pk])),
             ("POST", "/api/token/"),
             ("GET", reverse("project-detail", args=[project.pk])),
+            # A PUT or a PATCH of the project never takes a file (VideoProjectSerializer.to_internal_value).
+            ("PATCH", reverse("project-detail", args=[project.pk])),
+            ("PUT", reverse("project-detail", args=[project.pk])),
         ):
             response, body = self.oversized(path, client=APIClient(), length=over, method=method)
 
@@ -142,9 +145,6 @@ class UploadSizeTests(TestCase):
                 "limit_bytes": max_request_bytes(),
             })
             self.assertEqual(body.reads, 0)
-        # The PATCH that replaces the video is a route of the video.
-        response, body = self.oversized(reverse("project-detail", args=[project.pk]), method="PATCH")
-        self.assertEqual((response.status_code, response.json()["code"]), (413, "file_too_large"))
 
     def test_a_brand_kit_may_weigh_the_sum_of_its_files(self):
         limit = brand_kit_max_bytes() + UPLOAD_FORM_OVERHEAD_BYTES
@@ -282,10 +282,33 @@ class BoundaryTests(TestCase):
         for method, path, limit in (
             ("POST", PROJECTS, 3000 + UPLOAD_FORM_OVERHEAD_BYTES),
             ("POST", FROM_PROMPT, 3000 + UPLOAD_FORM_OVERHEAD_BYTES),
-            ("PATCH", "/api/v1/projects/7d7f7b1e-1111-4a4a-8888-000000000000/", 3000 + UPLOAD_FORM_OVERHEAD_BYTES),
+            ("PATCH", "/api/v1/projects/7d7f7b1e-1111-4a4a-8888-000000000000/", 2000),
+            ("PUT", "/api/v1/projects/7d7f7b1e-1111-4a4a-8888-000000000000/", 2000),
             ("POST", reverse("brandkit-list"), brand_kit_max_bytes() + UPLOAD_FORM_OVERHEAD_BYTES),
             ("POST", "/admin/login/", 2000),
             ("POST", "/no-existe/", 2000),
         ):
             self.assertEqual(self.answer(method, path, limit), 200, path)
             self.assertEqual(self.answer(method, path, limit + 1), 413, path)
+
+
+class ProxyRulesTests(TestCase):
+    """The demo's nginx lets through, by route, what the backend does (docker/demo/nginx.conf)."""
+
+    CONF = Path(__file__).resolve().parents[4] / "docker" / "demo" / "nginx.conf"
+
+    def test_only_the_routes_that_take_the_video_get_its_cap(self):
+        if not self.CONF.exists():
+            self.skipTest("sin docker/demo/nginx.conf (imagen del backend sola)")
+        import re
+
+        conf = self.CONF.read_text(encoding="utf-8")
+        blocks = re.findall(r"location ~ (\S+) \{\s*client_max_body_size (\w+);", conf)
+        video = [pattern for pattern, size in blocks if size == "2049m"]
+        self.assertEqual(len(video), 1, blocks)
+        matches = re.compile(video[0]).search
+        self.assertTrue(matches(PROJECTS))
+        self.assertTrue(matches(FROM_PROMPT))
+        # The project's own route (PUT, PATCH) falls to the rule of everything else: 5m.
+        self.assertFalse(matches("/api/v1/projects/7d7f7b1e-1111-4a4a-8888-000000000000/"))
+        self.assertRegex(conf, r"\n    client_max_body_size 5m;")

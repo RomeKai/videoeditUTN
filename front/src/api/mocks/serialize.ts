@@ -8,15 +8,19 @@ import { workspaceDay, type MockClip, type MockDb, type MockMember, type MockPos
 import { dec } from './http';
 import { generateTranscript, PRICING } from './seed';
 import { roleIn, walletOf } from './sim';
+import { styleOutdated } from './style';
 
 /** Wire types: what goes on the network (decimals as strings), i.e. the *input* of the zod schemas. */
 type Wire<T> = { [K in keyof T]: T[K] extends number ? number | string : T[K] extends number | null ? number | string | null : T[K] };
 
 export function serializeClip(db: MockDb, clip: MockClip): Clip {
-  const { _renderFails, ...rest } = clip;
+  const { _renderFails, _renderedStyle, ...rest } = clip;
   void _renderFails;
+  void _renderedStyle;
+  const project = db.projects.find((item) => item.id === clip.project);
   return {
     ...rest,
+    style_outdated: project ? styleOutdated(project, clip) : false,
     posts: db.posts
       .filter((post) => post.video_clip === clip.id)
       .map((post) => ({ id: post.id, platform: post.platform, status: post.status, publish_at: post.publish_at })),
@@ -43,9 +47,12 @@ export function serializeProject(db: MockDb, project: MockProject, { full }: { f
   void _paidRender;
   void _reservations;
   const duration = project.duration_seconds ?? 0;
+  const serialized = clips.map((clip) => ({ ...serializeClip(db, clip), style_outdated: styleOutdated(project, clip) }));
   return {
     ...rest,
-    clips: clips.map((clip) => serializeClip(db, clip)),
+    clips: serialized,
+    // As VideoProjectSerializer: from the clips it already serialized.
+    render_outdated: serialized.some((clip) => clip.style_outdated),
     transcript_data: full && _transcriptSeed !== null ? generateTranscript(_transcriptSeed, duration) : null,
   };
 }
