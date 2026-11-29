@@ -94,6 +94,32 @@ def _wrap_words(words: List[str], fits) -> List[str]:
     return lines
 
 
+def layout_at(
+    words: List[str], font_path: str, size: int, max_width: int, max_height: int,
+    stroke_width: int, interline: int, min_font_size: int,
+) -> Optional[SubtitleLayout]:
+    """
+    The layout of ``words`` at one font size, or None if it does not fit the box. At
+    ``min_font_size`` (or below) it always returns one: a word still wider than the box is split.
+    """
+    draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    font = _load_font(font_path, size)
+
+    def fits(candidate):
+        return _ink_width(draw, candidate, font, stroke_width, interline) <= max_width
+
+    smallest = size <= min_font_size
+    if not smallest and not all(fits(word) for word in words):
+        return None
+    pieces = [piece for word in words for piece in (_split_word(word, fits) if smallest and not fits(word) else [word])]
+    lines = _wrap_words(pieces, fits)
+    wrapped = "\n".join(lines)
+    height = _block_height(font, len(lines), stroke_width, interline, draw)
+    if not smallest and (height > max_height or not fits(wrapped)):
+        return None
+    return SubtitleLayout(text=wrapped, font_size=size, lines=len(lines), height=height)
+
+
 def fit_subtitle(
     text: str,
     font_path: str,
@@ -107,33 +133,37 @@ def fit_subtitle(
     """
     Lays out one subtitle inside a box of ``max_width`` x ``max_height`` px. The text wraps on
     spaces at ``font_size``; only when a word is wider than the box, or the lines are taller
-    than it, the font shrinks until they fit. A text that already fits keeps its size and wraps
-    as before. A word that does not fit even at ``min_font_size`` is split (never in practice).
+    than it, the font shrinks to the largest size at which they fit. A text that already fits
+    keeps its size and wraps as before. A word that does not fit even at ``min_font_size`` is
+    split (never in practice).
+
+    The size is binary-searched: a smaller font never needs more lines, so every size below one
+    that fits fits too. Stepping down 1 px at a time wrapped every word again at each step, and a
+    long segment (a whole-video burn-in) took seconds.
     """
     words = text.split()
-    draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     size = max(int(font_size), 1)
     min_size = max(1, min(int(min_font_size), size))
-    while True:
-        font = _load_font(font_path, size)
+    found = {}
 
-        def fits(candidate, font=font):
-            return _ink_width(draw, candidate, font, stroke_width, interline) <= max_width
+    def at(candidate):
+        if candidate not in found:
+            found[candidate] = layout_at(
+                words, font_path, candidate, max_width, max_height, stroke_width, interline, min_size,
+            )
+        return found[candidate]
 
-        smallest = size <= min_size
-        widest = max(_ink_width(draw, word, font, stroke_width, interline) for word in words)
-        if widest > max_width and not smallest:
-            # Width grows with the font size: jump close to the size that fits, then check again.
-            size = max(min_size, min(size - 1, int(size * max_width / widest)))
-            continue
-        pieces = [piece for word in words for piece in (_split_word(word, fits) if smallest and not fits(word) else [word])]
-        lines = _wrap_words(pieces, fits)
-        wrapped = "\n".join(lines)
-        height = _block_height(font, len(lines), stroke_width, interline, draw)
-        if not smallest and (height > max_height or not fits(wrapped)):
-            size -= 1
-            continue
-        return SubtitleLayout(text=wrapped, font_size=size, lines=len(lines), height=height)
+    if at(size) is not None:
+        return at(size)
+    low, high = min_size, size - 1  # at(low) always fits; the answer is in [low, high]
+    while low < high:
+        middle = (low + high + 1) // 2
+        if at(middle) is not None:
+            low = middle
+        else:
+            high = middle - 1
+    return at(low)
+
 
 class SubtitleSegment(BaseModel):
     """
@@ -243,6 +273,8 @@ class SubtitleEngine:
                 )
                 # The text comes already wrapped, and the height is the whole block's: drawn from
                 # the top, the last line keeps its descenders (TextClip's own height cut them).
+                # 'label' with both sizes draws the same image as 'caption' without wrapping it
+                # again, which measured the whole text once per letter (slow on long segments).
                 clip = TextClip(
                     text=layout.text,
                     font=self.style.font_path,
@@ -250,7 +282,7 @@ class SubtitleEngine:
                     color=self.style.primary_color,
                     stroke_color=self.style.stroke_color,
                     stroke_width=stroke_width,
-                    method='caption',
+                    method='label',
                     size=(max_clip_width, layout.height),
                     text_align="center",
                     vertical_align="top",

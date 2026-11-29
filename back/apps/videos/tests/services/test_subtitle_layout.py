@@ -11,6 +11,7 @@ words (SubtitleEngine.generate_subtitle_clips, fit_subtitle).
 import os
 import shutil
 import tempfile
+from unittest.mock import patch
 
 import numpy as np
 from django.conf import settings
@@ -23,8 +24,13 @@ from apps.videos.services.subtitle_engine import (
     SAFE_WIDTH_RATIO,
     StyleConfig,
     SubtitleEngine,
+    MAX_TOP_RATIO,
+    MIN_FONT_PX,
+    MIN_FONT_RATIO,
     SubtitleSegment,
+    _wrap_words,
     fit_subtitle,
+    layout_at,
 )
 from apps.videos.utils.moviepy_utils import ensure_even
 
@@ -40,6 +46,13 @@ TEXTS = (
     "Ágil, ¿jugás? Ñandú yogur",
     "¿Qué pasaría si todas las personas compartieran exactamente sus conocimientos?",
 )
+
+# A whole-video burn-in (render_video_segments) gives one segment per approved part: tens of words.
+SPEECH = (
+    "Hola a todos y bienvenidos de nuevo al canal hoy vamos a hablar de cómo ahorrar dinero todos los "
+    "meses sin dejar de disfrutar de las cosas que más te gustan primero tenés que saber exactamente "
+    "cuánto gastás porque si no medís no podés mejorar después armá un presupuesto realista"
+).split()
 
 
 def engine(size="large", position="bottom"):
@@ -91,6 +104,56 @@ class FitSubtitleTests(SimpleTestCase):
         self.assertEqual(layout.font_size, 9)
         self.assertEqual(layout.text.replace("\n", ""), word)
         self.assertGreater(layout.lines, 1)
+
+
+class FontSearchTests(SimpleTestCase):
+    """
+    Review of #214: the size went down 1 px at a time, wrapping every word again at each step, and a
+    whole-video burn-in of 60 segments x 40 words took 23-40 s instead of 7-12 s. It is binary-searched.
+    """
+
+    def boxes(self):
+        for aspect in ("9:16", "1:1", "16:9"):
+            for resolution in ("720p", "1080p"):
+                width, height = RenderEngine._get_target_resolution(aspect, resolution)
+                for size, ratio in SIZES.items():
+                    for position, top in POSITIONS.items():
+                        yield (aspect, resolution, size, position), ensure_even(height * ratio), {
+                            "max_width": ensure_even(width * SAFE_WIDTH_RATIO),
+                            "max_height": int(height * SAFE_BOTTOM_RATIO) - ensure_even(height * min(top, MAX_TOP_RATIO)),
+                            "min_font_size": max(MIN_FONT_PX, round(height * MIN_FONT_RATIO)),
+                        }
+
+    def test_it_finds_the_size_a_step_by_step_search_finds(self):
+        texts = TEXTS + (" ".join(SPEECH[:40]),)
+        for case, base, box in self.boxes():
+            for text in texts:
+                words = text.split()
+
+                def at(size, words=words, box=box):
+                    return layout_at(words, FONT, size, box["max_width"], box["max_height"], 1, 10, box["min_font_size"])
+
+                step_by_step = next(
+                    (found for size in range(base, box["min_font_size"], -1) if (found := at(size)) is not None),
+                    None,
+                ) or at(box["min_font_size"])
+                with self.subTest(case=case, words=len(words)):
+                    self.assertEqual(fit_subtitle(text, FONT, base, **box), step_by_step)
+
+    def test_a_long_segment_tries_a_few_sizes_only(self):
+        words = " ".join((SPEECH * 3)[:120])
+        width, height = RenderEngine._get_target_resolution("9:16", "1080p")
+        with patch("apps.videos.services.subtitle_engine._wrap_words", wraps=_wrap_words) as wrapped:
+            layout = fit_subtitle(
+                words, FONT, ensure_even(height * SIZES["large"]), max_width=ensure_even(width * SAFE_WIDTH_RATIO),
+                max_height=int(height * SAFE_BOTTOM_RATIO) - ensure_even(height * MAX_TOP_RATIO),
+                min_font_size=max(MIN_FONT_PX, round(height * MIN_FONT_RATIO)),
+            )
+
+        self.assertLess(layout.font_size, 98)
+        # The words are wrapped once per size tried: the first one, then a binary search between the
+        # smallest and it (at most 1 + 7 for 98 px). Stepping down 1 px at a time wrapped them 50 times.
+        self.assertLessEqual(wrapped.call_count, 8)
 
 
 class SubtitleBlockStaysInsideTests(SimpleTestCase):
