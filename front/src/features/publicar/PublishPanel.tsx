@@ -258,7 +258,7 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
     }, 0);
   };
   const ids = { date: `${uid}-date`, privacy: `${uid}-privacy`, caption: `${uid}-caption`, nets: `${uid}-nets` };
-  let blocker: { text: string; severe: boolean; onFix?: () => void } | null = null;
+  let blocker: { text: string; severe: boolean; waiting?: boolean; onFix?: () => void } | null = null;
   if (!ready) blocker = null;
   else if (notRendered.length > 0) {
     blocker = { text: many ? `«${notRendered[0]?.title}» todavía no está renderizado` : 'El clip todavía no está renderizado', severe: true };
@@ -270,6 +270,10 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
     const requirement = failing.failing;
     const target = requirement.key === 'privacy' || requirement.key === 'disclosure' ? ids.privacy : ids.caption;
     blocker = { text: requirement.action, severe: requirement.severe, onFix: () => focusField(target, failing.platform) };
+  } else if (drafts.creating && !submitting) {
+    // The draft of a clip on screen is on its way, maybe with a text (reused from an earlier one) that is not
+    // shown yet. Pressing now would end in «press again» (what goes out is what the screen showed): the button waits instead.
+    blocker = { text: 'Preparando el texto sugerido…', severe: false, waiting: true };
   }
   const canSubmit = ready && !blocker && mayPublish;
 
@@ -311,7 +315,7 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
     });
     if (unseen) {
       setSubmitting(false);
-      toast.show('Llegó el texto sugerido: revisalo y tocá Publicar de nuevo.', { tone: 'info' });
+      toast.show(`Llegó el texto sugerido: revisalo y tocá ${when === 'now' ? 'Publicar' : 'Programar'} de nuevo.`, { tone: 'info' });
       return;
     }
     // Only what did not go out yet: a retry after a partial failure never sends a publication twice.
@@ -544,7 +548,7 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
         detail={
           blocker ? (
             <span className={cx(styles.reason, blocker.severe && styles.reasonErr)} id={`${uid}-reason`}>
-              <Icon name={blocker.severe ? 'error' : 'warning'} size={14} />
+              {blocker.waiting ? null : <Icon name={blocker.severe ? 'error' : 'warning'} size={14} />}
               {blocker.onFix ? (
                 <button type="button" className={styles.linkBtn} onClick={blocker.onFix}>
                   {blocker.text}
