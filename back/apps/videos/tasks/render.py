@@ -987,20 +987,15 @@ def _render_final_edit(project_id, lock, attempt):
                 video_layout_processed = layout_strategy.apply(edited_clip)
 
                 # Burn Subtitles if requested
+                from apps.videos.services.brand_kit_render import (
+                    apply_brand_logo, kit_font, project_kit, subtitle_look,
+                )
+                kit = project_kit(project)
                 if project.add_subtitles:
                     from apps.videos.services.subtitle_engine import SubtitleEngine, StyleConfig
                     # Mapping settings
                     size_map = {"small": 0.04, "medium": 0.06, "large": 0.09}
                     pos_map = {"top": 0.20, "center": 0.50, "bottom": 0.85}
-                
-                    sub_config = StyleConfig(
-                        font_path='Montserrat-Bold.ttf',
-                        font_size_percent=size_map.get(project.subtitle_size, 0.06),
-                        primary_color=project.subtitle_color,
-                        y_position_percent=pos_map.get(project.subtitle_position, 0.85)
-                    )
-                
-                    subtitler = SubtitleEngine(style_config=sub_config)
                 
                     # IMPORTANT: In Paper Edit, the transcription timings must be RE-CALCULATED
                     # because the final video is shorter. For simplicity, we use the original text
@@ -1011,10 +1006,23 @@ def _render_final_edit(project_id, lock, attempt):
                         dur = float(seg['end']) - float(seg['start'])
                         final_segments.append({"text": seg.get('text', ''), "start": curr_t, "end": curr_t + dur})
                         curr_t += dur
-                
-                    final_clip = subtitler.add_subtitles(video_layout_processed, final_segments)
+
+                    # Drawn with the project's brand kit, as every clip (services/brand_kit_render.py).
+                    with kit_font(kit, project) as kit_font_path:
+                        sub_config = StyleConfig(
+                            font_size_percent=size_map.get(project.subtitle_size, 0.06),
+                            **subtitle_look(
+                                project, kit, kit_font_path,
+                                y_position_percent=pos_map.get(project.subtitle_position, 0.85),
+                                frame_size=video_layout_processed.size,
+                            ),
+                        )
+                        final_clip = SubtitleEngine(style_config=sub_config).add_subtitles(
+                            video_layout_processed, final_segments,
+                        )
                 else:
                     final_clip = video_layout_processed
+                final_clip = apply_brand_logo(final_clip, project, kit)
 
                 # The plan's watermark (PAY-01): decided here, never by the request. If it
                 # cannot be applied the export fails; the video is not delivered unmarked.

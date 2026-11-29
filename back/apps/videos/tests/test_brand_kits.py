@@ -3,11 +3,13 @@ Brand kits: duplicating one with its files, and one default per workspace.
 """
 
 import os
+import re
 import shutil
 import tempfile
 import threading
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage, Storage
@@ -63,6 +65,16 @@ def full_kit(workspace, user, **fields):
     return kit
 
 
+def own_file(folder, kit, name):
+    """The storage name of an upload: the folder of its kit, a folder of its own, the name it came with."""
+    return rf"^assets/{folder}/{kit.pk}/[0-9a-f]{{12}}/{re.escape(name)}$"
+
+
+def _font():
+    with open(os.path.join(django_settings.FONTS_DIR, "Roboto-Black.ttf"), "rb") as source:
+        return source.read()
+
+
 def stored_files(root):
     return sorted(os.path.join(folder, name) for folder, _, names in os.walk(root) for name in names)
 
@@ -104,15 +116,16 @@ class DuplicateBrandKitTests(MediaRootHarness):
             self.assertNotEqual(copied.name, original.name, field)
             # The folder of each kit, the same file name (no storage suffix), the same bytes.
             folder = original.name.split("/")[1]
-            self.assertEqual(original.name, f"assets/{folder}/{kit.pk}/{field}.bin")
-            self.assertEqual(copied.name, f"assets/{folder}/{copy.pk}/{field}.bin")
+            self.assertRegex(original.name, own_file(folder, kit, f"{field}.bin"))
+            self.assertRegex(copied.name, own_file(folder, copy, f"{field}.bin"))
             self.assertEqual(copied.read(), field.encode())
             self.assertIn(copied.name, response.data[field])
         self.assertEqual(len(stored_files(self.media)), 10)
         # Every model field is either copied or set on purpose: a new field is copied without touching the service.
         self.assertEqual(
             {f.name for f in BrandKit._meta.concrete_fields} - brand_kit_service._NOT_COPIED,
-            {"description", "primary_color", "secondary_color", "accent_color", *FILE_FIELDS},
+            # The marks of a file a render could not draw go with the copy of that file.
+            {"description", "primary_color", "secondary_color", "accent_color", "font_unusable", "logo_unusable", *FILE_FIELDS},
         )
 
     def test_a_kit_without_files_and_a_long_name(self):
@@ -153,8 +166,8 @@ class DuplicateBrandKitTests(MediaRootHarness):
         nested = BrandKit.objects.get(pk=self.client.post(duplicate(first), **header(self.home)).data["id"])
 
         for copy in (first, second, nested):
-            self.assertEqual(copy.watermark_logo.name, f"assets/logos/{copy.pk}/logo.png")
-            self.assertEqual(copy.primary_font.name, f"assets/fonts/{copy.pk}/Inter-Bold.ttf")
+            self.assertRegex(copy.watermark_logo.name, own_file("logos", copy, "logo.png"))
+            self.assertRegex(copy.primary_font.name, own_file("fonts", copy, "Inter-Bold.ttf"))
             self.assertEqual(copy.watermark_logo.read(), b"logo")
         self.assertEqual(BrandKit.objects.get(pk=kit.pk).watermark_logo.name, "assets/logos/logo.png")
         self.assertEqual(len(stored_files(self.media)), 8)
@@ -162,13 +175,13 @@ class DuplicateBrandKitTests(MediaRootHarness):
     def test_an_upload_goes_to_the_folder_of_its_kit_with_its_name(self):
         for name in ("Uno", "Dos"):
             response = self.client.post(
-                BRAND_KITS, {"name": name, "primary_font": ContentFile(b"font", name="Inter-Bold.ttf")},
+                BRAND_KITS, {"name": name, "primary_font": ContentFile(_font(), name="Inter-Bold.ttf")},
                 format="multipart", **header(self.home),
             )
             self.assertEqual(response.status_code, 201, response.content[:300])
             kit = BrandKit.objects.get(pk=response.data["id"])
-            self.assertEqual(kit.primary_font.name, f"assets/fonts/{kit.pk}/Inter-Bold.ttf")
-            self.assertTrue(response.data["primary_font"].endswith(f"/{kit.pk}/Inter-Bold.ttf"))
+            self.assertRegex(kit.primary_font.name, own_file("fonts", kit, "Inter-Bold.ttf"))
+            self.assertTrue(response.data["primary_font"].endswith("/Inter-Bold.ttf"))
 
     def test_later_copies_are_numbered_within_the_workspace(self):
         boss = make_user("boss")
@@ -418,7 +431,7 @@ class DeleteFilesTests(MediaRootHarness):
 
         self.assertEqual(response.status_code, 200, response.content[:300])
         kit.refresh_from_db()
-        self.assertEqual(kit.watermark_logo.name, f"assets/logos/{kit.pk}/nuevo.png")
+        self.assertRegex(kit.watermark_logo.name, own_file("logos", kit, "nuevo.png"))
         self.assertFalse(kit.intro_video)
         self.assertFalse(self.exists(old_logo))
         self.assertFalse(self.exists(old_intro))
@@ -654,7 +667,7 @@ class ConcurrentFilesTests(TransactionTestCase):
         self.assertEqual(response.status_code, 200, response.content[:300])
         kit.refresh_from_db()
         self.assertEqual(kit.name, "Otro")
-        self.assertEqual(kit.watermark_logo.name, f"assets/logos/{kit.pk}/nuevo.png")
+        self.assertRegex(kit.watermark_logo.name, own_file("logos", kit, "nuevo.png"))
         self.assertIn("nuevo.png", response.data["watermark_logo"])
         self.assertFalse(os.path.exists(os.path.join(self.media, old_logo)))
         # Every file the row names is there, and nothing else: no orphan.
