@@ -116,7 +116,9 @@ class ContractTests(SimpleTestCase):
             with self.subTest(field=field):
                 annotation = ProjectConfig.model_fields[field].annotation
                 literal = next(a for a in typing.get_args(annotation) if a is not type(None))
-                self.assertEqual(set(typing.get_args(literal)), set(choices.values))
+                # «Zoom guiado» is only chosen by hand, behind its setting: a prompt cannot ask for it.
+                by_hand = {"guided_zoom"} if field == "render_layout" else set()
+                self.assertEqual(set(typing.get_args(literal)), set(choices.values) - by_hand)
 
     def test_only_existing_project_fields_and_metadata_keys(self):
         model_fields = {f.name for f in VideoProject._meta.get_fields()}
