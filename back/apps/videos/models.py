@@ -258,7 +258,14 @@ class VideoClip(models.Model):
     
     start_time = models.FloatField()
     end_time = models.FloatField()
-    
+    # The trim of the file in s3_object_key: written with it when a render saves it
+    # (RenderEngine.render_clip), so it always describes that file. A trim saved without
+    # rendering («Guardar» in the editor, views_clips.ClipDetailView) leaves it as it was,
+    # and the clip does not go out until it is rendered again (scheduled_posts.render_outdated).
+    # None: a file rendered before these columns, whose trim is taken as the saved one.
+    rendered_start_time = models.FloatField(null=True, blank=True, editable=False)
+    rendered_end_time = models.FloatField(null=True, blank=True, editable=False)
+
     virality_score = models.IntegerField(default=0)
     ai_reasoning = models.TextField(blank=True)
     
@@ -370,8 +377,10 @@ class ScheduledPost(models.Model):
     # until process_video_seo stores it or fails: the API shows `seo_status:
     # "pending"` meanwhile, over the previous text (services/scheduled_posts.py).
     seo_requested_at = models.DateTimeField(null=True, blank=True, editable=False)
-    # When the user last saved `caption` or `hashtags` through the API. A "Regenerar"
-    # replaces that text only if it was asked for after it (process_video_seo).
+    # When the user last saved `caption` or `hashtags` through the API (a PATCH, or created with
+    # them and an AI text request: the request's own time). A "Regenerar" replaces that text only
+    # if it was asked for after it (process_video_seo), and the post waits for it meanwhile
+    # (services/scheduled_posts.waits_for_ai_text).
     text_edited_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     created_at = models.DateTimeField(auto_now_add=True)

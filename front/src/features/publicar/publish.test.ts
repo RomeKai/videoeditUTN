@@ -74,6 +74,13 @@ describe('requisitos por red', () => {
     expect(check.failing?.missing).toBe('«Clip b» dura 1:20 y YouTube acepta hasta 1:00');
   });
 
+  it('un clip apenas más largo que el límite nunca dice la misma duración dos veces', () => {
+    // 180,4 s redondea a 3:00: pasado del límite se muestra hacia arriba, como el backend.
+    const check = checkNetwork({ platform: 'YOUTUBE_SHORTS', account: account('YOUTUBE_SHORTS', { max_duration_seconds: 180 }), clips: [clip('a', 180.4)], textOf: short, tiktok: EMPTY_TIKTOK });
+    expect(check.failing?.key).toBe('duration');
+    expect(check.failing?.missing).toBe('el clip dura 3:01 y YouTube acepta hasta 3:00');
+  });
+
   it('con varios clips, el resumen habla de todos', () => {
     const check = checkNetwork({ platform: 'INSTAGRAM_REELS', account: account('INSTAGRAM_REELS'), clips: [clip('a', 27), clip('b', 45)], textOf: short, tiktok: EMPTY_TIKTOK });
     expect(check.ok).toBe(true);

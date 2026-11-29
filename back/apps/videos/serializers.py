@@ -216,8 +216,12 @@ class VideoClipSerializer(serializers.ModelSerializer):
     class Meta:
         model = VideoClip
         # The render claim is internal bookkeeping of render_clip_task; the
-        # thumbnail's storage key is sent as thumbnail_url.
-        exclude = ('render_claim_token', 'render_unfinished_starts', 'thumbnail_object_key')
+        # thumbnail's storage key is sent as thumbnail_url. The rendered trim is
+        # publishing's (scheduled_posts.render_outdated), not in the contract yet.
+        exclude = (
+            'render_claim_token', 'render_unfinished_starts', 'thumbnail_object_key',
+            'rendered_start_time', 'rendered_end_time',
+        )
         read_only_fields = ('id', 'project', 'status', 's3_object_key', 'virality_score', 'ai_reasoning')
 
     # Both URLs are signed locally from the row: no query and no network call per clip.

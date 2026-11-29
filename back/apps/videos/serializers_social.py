@@ -31,6 +31,7 @@ SEO_ERROR_FALLBACK = "No pudimos generar el texto. Escribilo vos."
 PUBLISH_ERROR_MESSAGES = {
     'account_not_connected': "La cuenta de {network} no está conectada. Conectala y reintentá.",
     'clip_too_long': "El clip dura más de lo que acepta {network}. Acortalo y reintentá.",
+    'clip_render_outdated': "El recorte guardado del clip todavía no se renderizó. Volvé a renderizarlo y reintentá.",
     'account_expired': "La cuenta de {network} venció. Reconectala y reintentá.",
     'quota_exceeded': "Se alcanzó el límite de publicaciones de este mes. Probá de nuevo más adelante.",
     'tiktok_options_missing': (
@@ -103,10 +104,11 @@ class ScheduledPostSerializer(serializers.ModelSerializer):
     @extend_schema_field({'type': 'string', 'enum': ['none', 'pending', 'ready', 'failed']})
     def get_seo_status(self, post):
         from .services.scheduled_posts import seo_request_pending
+        from .tasks.social import _SEO_FROZEN_STATUSES
 
-        going_out = post.status in (ScheduledPost.Status.PROCESSING, ScheduledPost.Status.PUBLISHED)
+        going_out = post.status in _SEO_FROZEN_STATUSES
         if going_out:
-            # Its text is final: SEO never changes a post going out or out.
+            # Its text is final: SEO never changes a post queued, going out or out, so no text is on its way.
             return 'ready' if post.generated_caption and post.generated_hashtags is not None else 'none'
         if seo_request_pending(post):
             # Asked for (signals.queue_post_seo) and not answered yet: the previous text stays meanwhile.

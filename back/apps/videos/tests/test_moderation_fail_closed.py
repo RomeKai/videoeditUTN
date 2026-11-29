@@ -181,7 +181,8 @@ class ProcessVideoSeoModerationTests(CapturedTaskFailures, TestCase):
             video_clip=clip,
             platform=ScheduledPost.Platform.TIKTOK,
             publish_at="2030-01-01T00:00:00Z",
-            status=ScheduledPost.Status.QUEUED,
+            # SCHEDULED: its text can still change (a QUEUED one's is final, _SEO_FROZEN_STATUSES).
+            status=ScheduledPost.Status.SCHEDULED,
             seo_requested_at=timezone.now(),  # asked for, as queue_post_seo leaves every post whose message runs
         )
         # The task locks the post in Redis (AICORE-17).
@@ -229,7 +230,7 @@ class ProcessVideoSeoModerationTests(CapturedTaskFailures, TestCase):
         ):
             with self.subTest(code=code):
                 ScheduledPost.objects.filter(pk=self.post.pk).update(
-                    status=ScheduledPost.Status.QUEUED, error_log=None, seo_requested_at=timezone.now(),
+                    status=ScheduledPost.Status.SCHEDULED, error_log=None, seo_requested_at=timezone.now(),
                 )
                 with patch(self.CHECK, side_effect=exc), patch.object(
                     process_video_seo, "retry"
@@ -270,7 +271,7 @@ class ProcessVideoSeoModerationTests(CapturedTaskFailures, TestCase):
         ]
         for response in responses:
             ScheduledPost.objects.filter(pk=self.post.pk).update(
-                status=ScheduledPost.Status.QUEUED, error_log=None, seo_requested_at=timezone.now(),
+                status=ScheduledPost.Status.SCHEDULED, error_log=None, seo_requested_at=timezone.now(),
             )
             client = MagicMock()
             client.moderations.create.return_value = response
