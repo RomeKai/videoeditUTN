@@ -648,6 +648,11 @@ export interface ClipDisplay {
   icon?: IconName;
   /** Where it is published or about to be. */
   where: { platform: Platform; publishAt: string } | null;
+  /**
+   * A published clip that also has a publication on its way in another network: its second mark
+   * («Publicado» and «Programado»), and it counts in both filters (rehearsal 8, finding 9).
+   */
+  also?: { group: 'scheduled'; label: string; tone: StatusTone; icon: IconName; where: { platform: Platform; publishAt: string }; /** Already going out (queued or publishing): its time is past, it is not «Sale el…». */ sending: boolean };
   /** The rendered file exists: it can be downloaded and published. */
   ready: boolean;
 }
@@ -670,6 +675,12 @@ export function describeClip(clip: Pick<Clip, 'status' | 'posts' | 'render_queue
   if (clip.status === 'failed') return { group: 'failed', label: 'Error', tone: 'err', where: null, ready };
   if (clip.status === 'draft') return { group: 'draft', label: 'Sugerido', tone: 'neutral', where: null, ready };
   const published = posts.filter((post) => post.status === 'PUBLISHED').sort((a, b) => b.publish_at.localeCompare(a.publish_at))[0];
+  const scheduled = posts
+    .filter((post) => post.status === 'SCHEDULED' || post.status === 'QUEUED' || post.status === 'PROCESSING')
+    .sort((a, b) => a.publish_at.localeCompare(b.publish_at))[0];
+  const onItsWay = scheduled
+    ? ({ group: 'scheduled', label: 'Programado', tone: 'info', icon: 'pub-scheduled', where: { platform: scheduled.platform, publishAt: scheduled.publish_at } } as const)
+    : null;
   if (published || clip.status === 'published') {
     return {
       group: 'published',
@@ -677,15 +688,13 @@ export function describeClip(clip: Pick<Clip, 'status' | 'posts' | 'render_queue
       tone: 'ok',
       icon: 'pub-published',
       where: published ? { platform: published.platform, publishAt: published.publish_at } : null,
+      // Out in one network and still to go out in another: both are said.
+      // One that is going out right now («Publicar ahora», or its time came) is not «Programado» for a time already past.
+      ...(onItsWay ? { also: { ...onItsWay, sending: scheduled?.status !== 'SCHEDULED', ...(scheduled?.status !== 'SCHEDULED' ? { label: 'Publicando', icon: 'pub-processing' as const } : {}) } } : {}),
       ready,
     };
   }
-  const scheduled = posts
-    .filter((post) => post.status === 'SCHEDULED' || post.status === 'QUEUED' || post.status === 'PROCESSING')
-    .sort((a, b) => a.publish_at.localeCompare(b.publish_at))[0];
-  if (scheduled) {
-    return { group: 'scheduled', label: 'Programado', tone: 'info', icon: 'pub-scheduled', where: { platform: scheduled.platform, publishAt: scheduled.publish_at }, ready };
-  }
+  if (onItsWay) return { ...onItsWay, ready };
   return { group: 'ready', label: 'Listo', tone: 'ok', where: null, ready };
 }
 
@@ -693,8 +702,13 @@ export type ClipFilter = 'all' | ClipGroup;
 
 export function clipCounts(clips: ReadonlyArray<Pick<Clip, 'status' | 'posts' | 'render_queued'>>, projectStatus?: Project['status']): Record<ClipFilter, number> {
   const counts: Record<ClipFilter, number> = { all: clips.length, ready: 0, published: 0, scheduled: 0, rendering: 0, failed: 0, draft: 0 };
-  for (const clip of clips) counts[describeClip(clip, projectStatus).group] += 1;
+  for (const clip of clips) for (const group of clipGroups(describeClip(clip, projectStatus))) counts[group] += 1;
   return counts;
+}
+
+/** The filters a clip shows under: its state, and «Programados» too when it is published and has another publication on its way. */
+export function clipGroups(display: Pick<ClipDisplay, 'group' | 'also'>): ClipGroup[] {
+  return display.also ? [display.group, display.also.group] : [display.group];
 }
 
 export function clipDuration(clip: Pick<Clip, 'start_time' | 'end_time'>): number {

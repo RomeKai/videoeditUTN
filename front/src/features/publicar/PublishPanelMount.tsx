@@ -3,6 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Platform } from '@/api/contracts/common';
+import type { ScheduledPost } from '@/api/contracts/social';
 import { ApiError } from '@/api/errors';
 import { getActiveWorkspaceId } from '@/api/session';
 import { useActiveWorkspaceId, usePostActions } from '@/api/hooks';
@@ -75,27 +76,46 @@ function useDraftSweeper(openClipIds: string[]): void {
       // answer): if nobody claims them by then, they go in the next pass.
       if (retryAt !== null) again = window.setTimeout(() => void sweep(), Math.max(1000, retryAt - Date.now()));
       let discarded = 0;
+      // The drafts each clip has today, asked once per clip. A remembered draft that is not among them is
+      // gone already (a panel discarded it and the page went away before the answer, or it went out):
+      // asking for it by id would be a 404 in the console for something nobody has to know (rehearsal 8).
+      const listed = new Map<string, Map<string, ScheduledPost> | null>();
+      const draftsOf = async (clip: string): Promise<Map<string, ScheduledPost> | null> => {
+        if (!listed.has(clip)) {
+          try {
+            const page = await actions.list({ status: 'DRAFT', clip, page_size: 100 });
+            // More drafts than a page holds: a draft that is not in it may still exist.
+            listed.set(clip, page.next ? null : new Map(page.results.map((post) => [post.id, post])));
+          } catch {
+            // Not known this time: its drafts stay remembered for the next sweep.
+            listed.set(clip, null);
+          }
+        }
+        return listed.get(clip) ?? null;
+      };
       for (const entry of orphans) {
         // A panel may have taken it back while this was running.
         if (!isStillOrphan(entry, open.current)) continue;
         // The requests carry the active workspace, and the API only knows a draft in its own: after a
-        // switch the answer would be a 404 that says nothing about the draft. It stays for its workspace's next sweep.
+        // switch the list would be another workspace's and say nothing about the draft. It stays for its workspace's next sweep.
         const elsewhere = () => cancelled || getActiveWorkspaceId() !== entry.workspace;
         if (elsewhere()) return;
+        const drafts = await draftsOf(entry.clip);
+        if (elsewhere()) return;
+        if (!drafts) continue;
+        // Asked again after the wait, right before throwing it away: the panel of its clip may have just opened.
+        if (!isStillOrphan(entry, open.current)) continue;
+        const post = drafts.get(entry.id);
         try {
-          const post = await actions.get(entry.id);
-          if (elsewhere()) return;
-          // Asked again after the wait, right before throwing it away: the panel of its clip may have just opened.
-          if (!isStillOrphan(entry, open.current)) continue;
-          // Only a draft nobody touched is thrown away: one that went out, or that a person edited, is theirs.
-          if (isUntouchedDraft(post)) {
+          // Only a draft nobody touched is thrown away: one that went out (it is not a draft any more), or
+          // that a person edited, is theirs.
+          if (post && isUntouchedDraft(post)) {
             await actions.discard(entry.id, entry.workspace);
             discarded += 1;
           }
           forgetDraft(entry.id);
         } catch (error) {
-          // Each request read the workspace as it left, so a 404 was answered by the draft's own workspace:
-          // it is gone already, nothing to clean up. Anything else is tried again next time.
+          // Gone between the list and the discard: nothing to clean up. Anything else is tried again next time.
           if (error instanceof ApiError && (error.status === 404 || error.status === 409)) forgetDraft(entry.id);
         }
       }

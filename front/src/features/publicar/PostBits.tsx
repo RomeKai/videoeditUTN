@@ -43,10 +43,10 @@ export function StatusBadge({ status, size, unconfirmed = false }: { status: Pos
 }
 
 /** Only the state's icon, in its color (calendar cards: the label is in the card's accessible name). */
-export function StatusGlyph({ status, className }: { status: PostStatus; className?: string }) {
+export function StatusGlyph({ status, className, unconfirmed = false }: { status: PostStatus; className?: string; /** A failure that may be out (`mayBeOut`): the warning color of «Sin confirmar», not the red of «Error». */ unconfirmed?: boolean }) {
   const meta = POST_STATUS[status];
   return (
-    <span className={cx(styles.pst, TONE_CLASS[meta.tone], className)} aria-hidden="true">
+    <span className={cx(styles.pst, TONE_CLASS[unconfirmed ? 'warn' : meta.tone], className)} data-unconfirmed={unconfirmed || undefined} aria-hidden="true">
       <Icon name={statusIcon(status)} size={12} />
     </span>
   );
@@ -67,7 +67,7 @@ export function GroupNets({ posts, plain = false }: { posts: ScheduledPost[]; pl
           <span className={plain ? styles.mnet : undefined}>
             <Icon name={NETWORKS[post.platform].icon} size={12} />
           </span>
-          <StatusGlyph status={post.status} />
+          <StatusGlyph status={post.status} unconfirmed={mayBeOut(post)} />
         </span>
       ))}
     </span>

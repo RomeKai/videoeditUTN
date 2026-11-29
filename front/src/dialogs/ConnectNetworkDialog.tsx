@@ -104,6 +104,8 @@ export function ConnectNetworkDialog({ platform, onClose }: ConnectNetworkDialog
   const queryClient = useQueryClient();
   const [waiting, setWaiting] = useState(false);
   const popup = useRef<Window | null>(null);
+  /** The window this dialog opened empty and whose address has not arrived yet. */
+  const blank = useRef<Window | null>(null);
   // The browser did not let the network's window open: its address, to offer it as a plain link.
   const [blockedUrl, setBlockedUrl] = useState<string | null>(null);
   const account = accounts.data?.find((item) => item.platform === platform);
@@ -130,6 +132,16 @@ export function ConnectNetworkDialog({ platform, onClose }: ConnectNetworkDialog
     };
   }, [queryClient, waiting, connected]);
 
+  // The dialog goes away (its screen unmounts, or the parent closes it) while the URL is on its way: the
+  // answer has nowhere to arrive, so the window opened empty for it is not left behind.
+  useEffect(
+    () => () => {
+      if (blank.current && !blank.current.closed) blank.current.close();
+      blank.current = null;
+    },
+    [platform],
+  );
+
   const close = () => {
     // Cancelling also closes the network's window: nothing is left half way.
     if (!connected && popup.current && !popup.current.closed) popup.current.close();
@@ -146,13 +158,18 @@ export function ConnectNetworkDialog({ platform, onClose }: ConnectNetworkDialog
    * No `return_url`: the provider's «Close» then closes this window, and the check above sees it.
    */
   const start = (network: Platform) => {
+    // «Abrir de nuevo» with the network's window still open: the same name gives that same window back,
+    // with the person half way through authorizing. It is not this click's to close.
+    const inUse = popup.current && !popup.current.closed ? popup.current : null;
     const opened = window.open('', 'onecreator-conectar', 'width=520,height=680');
     popup.current = opened;
+    blank.current = opened && opened !== inUse ? opened : null;
     setBlockedUrl(null);
     connect.mutate(
       { platform: network },
       {
         onSuccess: ({ connect_url }) => {
+          blank.current = null;
           if (opened && !opened.closed) opened.location.href = connect_url;
           // Blocked (or closed while the URL was on its way): no window to finish in, so the dialog gives the link.
           else {
@@ -162,6 +179,9 @@ export function ConnectNetworkDialog({ platform, onClose }: ConnectNetworkDialog
           setWaiting(true);
         },
         onError: () => {
+          blank.current = null;
+          // The window that was already open keeps the network's page: the person can finish there.
+          if (opened && opened === inUse) return;
           // Nothing to show in it: an empty window is not left behind.
           if (opened && !opened.closed) opened.close();
           popup.current = null;
