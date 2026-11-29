@@ -241,6 +241,7 @@ Errores al subir el archivo. `InvalidUploadError.code` llega en la respuesta 400
 
 Otras respuestas:
 
+- **Una escritura sin respuesta de la API:** crear un proyecto, aprobar, renderizar, reintentar o cambiar de plan pueden haberse hecho aunque la respuesta no llegue. Pasa cuando vence el tiempo de espera, o cuando un proxy contesta 502, 503 o 504 en lugar de la API (la respuesta no trae `error`, `detail` ni `code`). La web no dice "probá de nuevo": dice "No recibimos la respuesta. Puede que se haya hecho igual: revisá antes de probar de nuevo." y vuelve a leer lo que está en pantalla. Al crear un proyecto dice "No recibimos la respuesta. Puede que el proyecto se haya creado: revisá tus proyectos antes de probar de nuevo." Un 502 o 503 que sí contesta la API (con `error` o `code`) es una negativa: no se hizo nada. El 503 de mantenimiento (solo `detail`) lleva a la página de mantenimiento y tampoco hizo nada.
 - **402 Pago requerido:** abre el diálogo de [saldo insuficiente](#d2-saldo-insuficiente).
 - **403 por plan:** abre el diálogo de [límite del plan](#d3-límite-del-plan).
 
@@ -563,7 +564,12 @@ Otras respuestas:
   - Si salió, el link al post.
   - Acciones: Editar y Reprogramar (solo antes de `QUEUED`), Cancelar, Reintentar (si falló).
 - **Arrastrar en el calendario** para reprogramar.
-- **Estados:** vacío ("Todavía no programaste nada" con el botón **Ir a mis clips**).
+- **Una falla que pudo haber salido** (la red no respondió a tiempo, `outcome_unknown`, o dice que ya tiene una publicación igual, `duplicate_content`):
+  - El aviso de arriba dice "«Clip»: no sabemos si salió en TikTok", no "no salió".
+  - En la lista, el detalle y el calendario su estado es **Sin confirmar**, no "Error".
+  - **Reintentar** pregunta antes, en el aviso, en la fila y en el detalle: "¿Reintentar esta publicación?" con "Puede que ya haya salido. Revisá TikTok antes: reintentar la publica de nuevo." y los botones **Volver** y **Reintentar igual**. Lo mismo para una publicación trabada en "Publicando".
+  - **Cancelar** no dice que "no va a salir": dice "No sabemos si «Clip» salió en TikTok. Cancelarla la saca de OneCreator, pero no la borra de la red: fijate allá y, si salió, borrala desde TikTok."
+- **Estados:** vacío ("Todavía no programaste nada" con el botón **Ir a mis clips**). Una página de la lista que ya no existe (`?pagina=` pasada del final) vuelve a la anterior, o a la primera si no se sabe cuántas hay.
 - **Móvil:** solo la lista, agrupada por día.
 - **API:**
   - ✅ `GET /api/v1/scheduled-posts/` (paginado, con filtros y `status_counts`) y `GET /api/v1/scheduled-posts/:id/`.
@@ -730,6 +736,7 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 #### D4. Borrar proyecto
 - **Qué muestra:** "Se borran el video, los clips y las publicaciones programadas. No se puede deshacer."
 - **Si hay publicaciones programadas:** las lista.
+- **Si una publicación de uno de sus clips se está subiendo** (409 `post_processing`): no se borra y el diálogo muestra el mensaje del servidor, como al borrar un clip ("Una publicación de este proyecto se está subiendo: esperá a que termine para borrarlo.").
 - **No se devuelve nada de lo ya cobrado.**
 
 #### D5. Contenido bloqueado
@@ -738,6 +745,8 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 
 #### D6. Conectar red social
 - **Qué muestra:** explica qué permisos pide la red y abre la ventana de la red. «Cancelar» cierra también esa ventana.
+- **La ventana se abre en el clic,** vacía, y recibe la dirección de la red cuando el backend la da. Si el pedido falla, se cierra.
+- **Si el navegador la bloquea:** dice "Tu navegador bloqueó la ventana." con el link **Abrir TikTok en otra pestaña**, y "Cuando termines de autorizar en TikTok, volvé acá. Esta pantalla se actualiza sola." Sigue consultando las cuentas igual.
 - **Al volver:** muestra la cuenta conectada (deja de consultar las cuentas apenas aparece).
 - **Sin el plan:** si el plan no incluye conectar redes, muestra el candado con el plan que lo incluye y no abre la red.
 - **Errores con su mensaje:** el email sin verificar, y los que resuelve soporte (el tope de perfiles y un perfil a medio crear), muestran el mensaje del backend.
@@ -755,6 +764,7 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 - **Qué hace:** pide la contraseña sin perder la pantalla actual.
 - **Sin el perfil cargado** (el navegador tenía guardada una sesión que ya no sirve): pide también el email, ya escrito con el de esa cuenta si el navegador lo recuerda.
 - **No se abre** sobre Iniciar sesión ni sobre las páginas públicas. Ahí esa pestaña deja de usar la sesión vieja y el login avisa «Tu sesión venció. Iniciá sesión de nuevo.», con el email ya escrito. En una primera visita, sin sesión guardada, no aparece nada de esto.
+- **Después de cerrar sesión no se abre:** un pedido que estaba en camino y recibe su 401 cuando la sesión ya se cerró (por ejemplo, tras «Cerrar sesión en todos los dispositivos») no abre este diálogo sobre el login.
 - **Varias pestañas:** la pestaña del login no borra la sesión guardada, así que otra pestaña con este diálogo abierto conserva su pantalla. Si la sesión desaparece del navegador (se cerró en otra pestaña), el diálogo se cierra y la app va al login.
 - **El email recordado:** el navegador guarda de quién es la sesión (`oc.auth.email`) cuando carga el perfil y lo borra al cerrar sesión. En una computadora compartida, si la persona nunca cerró sesión, su email aparece escrito en el login o en este diálogo cada vez que alguien entra, hasta que alguien inicie o cierre sesión.
 

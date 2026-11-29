@@ -269,7 +269,10 @@ describe('D1 · Proyecto', () => {
   });
 
   it('borrar: el diálogo avisa que no se devuelve nada y vuelve a Proyectos', async () => {
-    const { user, id } = open('Vlog Mendoza', '');
+    // (The publication of the scenario that is going out has finished: with one uploading, deleting answers 409.)
+    const { user, id } = open('Vlog Mendoza', '', undefined, undefined, (project, db) => {
+      for (const post of db.posts) if (post.clip.project_id === project.id && post.status === 'PROCESSING') post.status = 'PUBLISHED';
+    });
     await user.click(await screen.findByRole('button', { name: /Más acciones: renombrar/ }));
     await user.click(screen.getByRole('menuitem', { name: 'Borrar' }));
     const dialog = await screen.findByRole('alertdialog');

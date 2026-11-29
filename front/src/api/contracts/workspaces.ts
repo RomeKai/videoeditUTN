@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { defineEndpoint } from '../endpoint';
 import { TokenPair } from './auth';
-import { Id, IsoDateTime, MemberRole, NoContent, Role, UserRef } from './common';
+import { Id, IsoDateTime, MemberRole, NoContent, Role, StoredEmail, UserRef } from './common';
 
 export const Workspace = z.object({
   id: Id,
@@ -30,7 +30,7 @@ export const Member = z.object({
    * address never says whose account it is. It arrives once the invitation is accepted.
    */
   user: UserRef.nullable(),
-  email: z.string().email(),
+  email: StoredEmail,
   /** `owner` for Workspace.owner; otherwise WorkspaceMember.role. */
   role: Role,
   status: MemberStatus,
@@ -83,7 +83,7 @@ export const InvitationPreview = z.object({
   /** The inviter's name, never their email: "Alguien del equipo" when the account has no name or is gone. */
   inviter_name: z.string(),
   role: MemberRole,
-  email: z.string().email(),
+  email: StoredEmail,
   status: InvitationStatus,
   /** True: the email already has an account, so the screen asks to sign in instead of creating one. */
   has_account: z.boolean(),

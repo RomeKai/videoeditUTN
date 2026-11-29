@@ -20,12 +20,14 @@ import {
   needsReconnect,
   parseDayKey,
   parseHashtags,
+  retryMayDuplicate,
   shortDay,
   startOfWeek,
   textLength,
   textOrigin,
   weekRangeLabel,
 } from './posts';
+import { groupLabel } from './PostBits';
 
 const at = (year: number, month: number, day: number, hour = 0, minute = 0) => new Date(year, month - 1, day, hour, minute);
 
@@ -166,6 +168,25 @@ describe('publicaciones con error', () => {
     for (const code of ['outcome_unknown', 'duplicate_content']) expect(mayBeOut(post({ id: '1', status: 'FAILED', error_code: code })), code).toBe(true);
     for (const code of ['provider_rejected', 'account_not_connected', 'publish_failed', null]) expect(mayBeOut(post({ id: '1', status: 'FAILED', error_code: code })), String(code)).toBe(false);
     expect(mayBeOut(post({ id: '1', status: 'PUBLISHED', error_code: 'outcome_unknown' }))).toBe(false);
+  });
+
+  it('reintentar puede publicar dos veces lo que tal vez ya salió: una falla incierta o una trabada «Publicando»', () => {
+    const now = at(2026, 11, 25, 12).getTime();
+    const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+    expect(retryMayDuplicate(post({ id: '1', status: 'FAILED', error_code: 'outcome_unknown' }), now)).toBe(true);
+    expect(retryMayDuplicate(post({ id: '1', status: 'FAILED', error_code: 'duplicate_content' }), now)).toBe(true);
+    expect(retryMayDuplicate(post({ id: '1', status: 'PROCESSING', updated_at: ago(20) }), now)).toBe(true);
+    // It did not go out: retrying is the way forward, with no question.
+    expect(retryMayDuplicate(post({ id: '1', status: 'FAILED', error_code: 'provider_rejected' }), now)).toBe(false);
+    expect(retryMayDuplicate(post({ id: '1', status: 'PROCESSING', updated_at: ago(2) }), now)).toBe(false);
+  });
+
+  it('la ficha del calendario nombra «Sin confirmar» la falla incierta, no «Error»', () => {
+    const unknown = groupPosts([post({ id: '1', status: 'FAILED', error_code: 'outcome_unknown' })])[0];
+    const rejected = groupPosts([post({ id: '2', status: 'FAILED', error_code: 'provider_rejected' })])[0];
+    if (!unknown || !rejected) throw new Error('faltan las fichas');
+    expect(groupLabel(unknown)).toContain('TikTok: Sin confirmar');
+    expect(groupLabel(rejected)).toContain('TikTok: Error');
   });
 
   it('la cuenta de una publicación: la conectada; sin cuenta, una publicada no dice «Sin cuenta»', () => {
