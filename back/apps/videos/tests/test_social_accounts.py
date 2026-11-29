@@ -101,6 +101,17 @@ class ListTests(SocialAccountsHarness, TestCase):
             row["platform"]: row["limits"]["max_duration_seconds"] for row in response.json()
         }, {"TIKTOK": 600, "INSTAGRAM_REELS": 900, "YOUTUBE_SHORTS": 180})
 
+    def test_formats_by_network(self):
+        # TikTok and Reels take the three formats of the app; a horizontal video is not a Short.
+        response = self.call("get", LIST)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual({row["platform"]: row["limits"]["aspect_ratios"] for row in response.json()}, {
+            "TIKTOK": ["9:16", "1:1", "16:9"],
+            "INSTAGRAM_REELS": ["9:16", "1:1", "16:9"],
+            "YOUTUBE_SHORTS": ["9:16", "1:1"],
+        })
+
     def test_without_a_profile_every_network_is_disconnected_and_nobody_is_asked(self):
         with patch(f"{PROVIDER}.accounts") as accounts:
             response = self.call("get", LIST)
@@ -111,7 +122,7 @@ class ListTests(SocialAccountsHarness, TestCase):
             ("TIKTOK", "disconnected", None), ("INSTAGRAM_REELS", "disconnected", None), ("YOUTUBE_SHORTS", "disconnected", None),
         ])
         self.assertEqual(body[2]["limits"], {
-            "caption_max_chars": 5000, "hashtags_max": 15, "max_duration_seconds": 180, "aspect_ratios": ["9:16"],
+            "caption_max_chars": 5000, "hashtags_max": 15, "max_duration_seconds": 180, "aspect_ratios": ["9:16", "1:1"],
         })
         self.assertIsNone(body[0]["tiktok"])
 

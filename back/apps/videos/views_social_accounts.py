@@ -37,8 +37,15 @@ from .views import NO_WORKSPACE_ERROR, _active_workspace
 logger = logging.getLogger(__name__)
 
 NETWORK = scheduled_posts.NETWORK
-# The format every network wants for these clips (the longest video each takes is MAX_DURATION_SECONDS).
-ASPECT_RATIOS = ['9:16']
+# The clip formats each network takes, of the three the app renders (the longest video each takes
+# is MAX_DURATION_SECONDS). 9:16 goes first: it is the one every network recommends. TikTok and
+# Instagram Reels also take square and horizontal videos (Instagram's API, from 0.01:1 to 10:1);
+# YouTube only reads a vertical or square video as a Short: a horizontal one is a regular video.
+ASPECT_RATIOS = {
+    ScheduledPost.Platform.TIKTOK: ['9:16', '1:1', '16:9'],
+    ScheduledPost.Platform.INSTAGRAM_REELS: ['9:16', '1:1', '16:9'],
+    ScheduledPost.Platform.YOUTUBE_SHORTS: ['9:16', '1:1'],
+}
 # TikTok's creator options (who may watch, comments, duets, stitches) come from TikTok's
 # creator_info: Upload-Post gives them (Account.tiktok), Ayrshare does not. Without them: the
 # privacy levels any account takes (FOLLOWER_OF_CREATOR needs a private account) and nothing off.
@@ -69,7 +76,7 @@ def account_body(account):
             'caption_max_chars': caption_limit(platform),
             'hashtags_max': scheduled_posts.HASHTAGS_MAX[platform],
             'max_duration_seconds': MAX_DURATION_SECONDS[platform],
-            'aspect_ratios': list(ASPECT_RATIOS),
+            'aspect_ratios': list(ASPECT_RATIOS[platform]),
         },
         'tiktok': _tiktok_creator(account) if platform == ScheduledPost.Platform.TIKTOK and linked else None,
     }
