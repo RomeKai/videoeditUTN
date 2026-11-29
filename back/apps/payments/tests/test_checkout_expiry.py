@@ -13,16 +13,17 @@ from unittest import mock
 
 import pytest
 from django.core.exceptions import ValidationError
-from django.db import connection
+from django.db import connection, transaction
 from django.test import override_settings
 from django.utils import timezone
 
 from apps.payments.models import Payment
 from apps.payments.services import payments as payments_service
 from apps.payments.services.payment_providers import SimulatedProvider
-from apps.payments.services.payments import _replay, payment_pending_message, settle_payment
+from apps.payments.services.payments import CHECKOUT_FAILED, _replay, payment_pending_message, settle_payment
 from apps.payments.tasks import apply_due_plan_changes as beat_task
 from apps.users.models import Workspace, WorkspaceMember
+from apps.users.seats import check_seat_for_accept
 
 from .billing_helpers import FRONT, SIMULATED, client_for, join, make_user, owner_with_workspace, set_plan
 
@@ -144,6 +145,166 @@ def test_after_the_expiry_invitations_use_the_current_plans_seats_again(owner, s
     join(reload(workspace), newcomer, status=WorkspaceMember.Status.PENDING)
     assert WorkspaceMember.objects.filter(workspace=workspace).count() == 6
     assert reload(workspace).subscription_plan == seeded_plans['Pro']
+
+
+@override_settings(**SIMULATED, PAYMENTS_CHECKOUT_TTL_SECONDS=DAY)
+@pytest.mark.parametrize('state, waits', [
+    ('open', True),
+    ('opening', True),
+    # The beat task has not run yet in these two.
+    ('expired', False),
+    ('lost', False),
+])
+def test_a_plan_payment_caps_the_seats_exactly_while_planes_shows_it(
+    owner, seeded_plans, state, waits, django_capture_on_commit_callbacks,
+):
+    """
+    One rule (subscriptions.waiting_plan_payment). Before, a checkout that
+    expired kept the 5 seats of Creador until the beat ran: Miembros said
+    «pending_payment Creador» and inviting pointed to a «Seguir con Pro»
+    that Planes no longer offered.
+    """
+    user, workspace = owner
+    set_plan(workspace, seeded_plans['Pro'], renews_at=timezone.now() + timedelta(days=10))
+    for name in ('m0', 'm1', 'm2', 'm3'):
+        join(reload(workspace), make_user(name))  # 5 seats; Creador has 5, Pro 10
+    payment = open_plan_checkout(user, seeded_plans['Creador'])
+    now = timezone.now()
+    started = {
+        'open': now - timedelta(hours=1),
+        'opening': now - timedelta(seconds=10),
+        'expired': now - timedelta(hours=25),
+        # Its provider call started over twice PAYMENTS_PROVIDER_TIMEOUT_SECONDS ago and never stored a checkout.
+        'lost': now - timedelta(minutes=5),
+    }[state]
+    url = payment.checkout_url if state in ('open', 'expired') else ''
+    Payment.objects.filter(pk=payment.pk).update(checkout_url=url, checkout_started_at=started)
+    api = client_for(user)
+
+    shown = api.get('/api/v1/subscription/').json()['pending_payment']
+    members = api.get(f'/api/v1/workspaces/{workspace.pk}/members/').json()
+
+    assert members['seats_used'] == 5
+    if waits:
+        assert shown['id'] == str(payment.pk)
+        assert (members['max_members'], members['limited_by']['reason'], members['limited_by']['plan_name']) == (
+            5, 'pending_payment', 'Creador',
+        )
+        with pytest.raises(ValidationError, match='«Seguir con Pro» en Planes'):
+            join(reload(workspace), make_user('n0'), status=WorkspaceMember.Status.PENDING)
+        return
+    assert shown is None
+    assert (members['max_members'], members['limited_by']) == (10, None)
+    # Planes and Miembros only read: the payment still waits for the beat task.
+    payment.refresh_from_db()
+    assert payment.status == 'pending'
+
+    # Giving a seat rejects it first, as the beat task would, and closes its checkout once that commits.
+    with mock.patch.object(SimulatedProvider, 'cancel_checkout') as cancel:
+        with django_capture_on_commit_callbacks(execute=True):
+            join(reload(workspace), make_user('n0'), status=WorkspaceMember.Status.PENDING)
+            assert cancel.call_count == 0
+        assert cancel.call_count == 1
+    payment.refresh_from_db()
+    assert (payment.status, payment.failure_reason) == ('rejected', {'expired': EXPIRED, 'lost': CHECKOUT_FAILED}[state])
+    assert reload(workspace).subscription_plan == seeded_plans['Pro']
+    assert WorkspaceMember.objects.filter(workspace=workspace).count() == 6
+
+
+@override_settings(**SIMULATED, PAYMENTS_CHECKOUT_TTL_SECONDS=DAY)
+def test_paying_an_expired_checkout_after_its_seats_were_given_is_a_late_payment(
+    owner, seeded_plans, caplog, django_capture_on_commit_callbacks,
+):
+    """
+    Before the beat task runs: Pro (10 seats) with 5 taken pays Creador (5),
+    its checkout expires, 5 more are invited and join, and then someone pays
+    the old checkout. Before, Creador applied with 10 active members out of
+    5, past the SeatsExceeded that change_plan answers. Now the invitation
+    rejects the payment first: paying it is late and the plan stays Pro.
+    """
+    caplog.set_level('INFO')
+    user, workspace = owner
+    set_plan(workspace, seeded_plans['Pro'], renews_at=timezone.now() + timedelta(days=10))
+    for name in ('m0', 'm1', 'm2', 'm3'):
+        join(reload(workspace), make_user(name))
+    payment = open_plan_checkout(user, seeded_plans['Creador'])
+    opened_ago(payment, 25)
+    api = client_for(user)
+
+    with mock.patch.object(SimulatedProvider, 'cancel_checkout') as cancel:
+        with django_capture_on_commit_callbacks(execute=True):
+            invited = api.post(
+                f'/api/v1/workspaces/{workspace.pk}/invitations/',
+                {'emails': [f'n{i}@example.com' for i in range(5)], 'role': 'editor'}, format='json',
+            )
+    assert invited.status_code == 201, invited.json()
+    assert cancel.call_count == 1
+    payment.refresh_from_db()
+    assert (payment.status, payment.failure_reason) == ('rejected', EXPIRED)
+    assert f'subscription.lapsed_payment_rejected workspace={workspace.pk} payment={payment.pk}' in caplog.text
+    # They accept: seats.check_seat_for_accept with the workspace locked, as the accept endpoint does.
+    for i, member in enumerate(WorkspaceMember.objects.filter(workspace=workspace, status=WorkspaceMember.Status.PENDING)):
+        member.user = make_user(f'n{i}')
+        check_seat_for_accept(reload(workspace), member)
+        member.status = WorkspaceMember.Status.ACTIVE
+        member.save(update_fields=['user', 'status'])
+
+    paid = api.post(f'{PURCHASES}{payment.pk}/simulate/', {'approved': True}, format='json')
+
+    assert paid.json()['status'] == 'rejected'
+    assert f'payment.late_paid payment={payment.pk}' in caplog.text
+    workspace = reload(workspace)
+    assert workspace.subscription_plan == seeded_plans['Pro']
+    assert WorkspaceMember.objects.filter(workspace=workspace, status=WorkspaceMember.Status.ACTIVE).count() == 10
+    assert 'subscription.over_member_limit' not in caplog.text
+
+
+@override_settings(**SIMULATED, PAYMENTS_CHECKOUT_TTL_SECONDS=DAY)
+def test_accepting_an_invitation_rejects_an_expired_plan_payment_too(owner, seeded_plans):
+    """The invitation was made while the checkout was open; it is accepted after it expired."""
+    user, workspace = owner
+    set_plan(workspace, seeded_plans['Pro'], renews_at=timezone.now() + timedelta(days=10))
+    for name in ('m0', 'm1', 'm2'):
+        join(reload(workspace), make_user(name))
+    payment = open_plan_checkout(user, seeded_plans['Creador'])
+    invited = join(reload(workspace), make_user('n0'), status=WorkspaceMember.Status.PENDING)  # 5 seats: fits Creador
+    opened_ago(payment, 25)
+
+    with mock.patch.object(SimulatedProvider, 'cancel_checkout'):
+        check_seat_for_accept(reload(workspace), invited)
+
+    payment.refresh_from_db()
+    assert (payment.status, payment.failure_reason) == ('rejected', EXPIRED)
+    _, changed = settle_payment(payment.pk, approved=True)
+    assert changed is False
+    assert reload(workspace).subscription_plan == seeded_plans['Pro']
+
+
+@override_settings(**SIMULATED, PAYMENTS_CHECKOUT_TTL_SECONDS=DAY)
+def test_a_seat_refused_in_a_transaction_that_rolls_back_leaves_the_payment_to_the_beat(
+    owner, seeded_plans, django_capture_on_commit_callbacks,
+):
+    """The pre_save signal inside the caller's transaction: refused, it rolls back the rejection too, and closes nothing."""
+    user, workspace = owner
+    set_plan(workspace, seeded_plans['Pro'], renews_at=timezone.now() + timedelta(days=10))
+    for i in range(9):
+        join(reload(workspace), make_user(f'm{i}'))  # Pro's 10 seats, all taken
+    payment = open_plan_checkout(user, seeded_plans['Estudio'])
+    opened_ago(payment, 25)
+
+    with mock.patch.object(SimulatedProvider, 'cancel_checkout') as cancel:
+        with django_capture_on_commit_callbacks(execute=True):
+            with pytest.raises(ValidationError, match="Tu plan 'Pro' solo permite 10 miembros"):
+                with transaction.atomic():
+                    join(reload(workspace), make_user('n0'), status=WorkspaceMember.Status.PENDING)
+
+    assert cancel.call_count == 0
+    payment.refresh_from_db()
+    assert payment.status == 'pending'
+    with mock.patch.object(SimulatedProvider, 'cancel_checkout'):
+        beat_task()
+    payment.refresh_from_db()
+    assert (payment.status, payment.failure_reason) == ('rejected', EXPIRED)
 
 
 @override_settings(**SIMULATED, PAYMENTS_CHECKOUT_TTL_SECONDS=DAY)

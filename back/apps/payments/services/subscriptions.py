@@ -18,10 +18,13 @@ pricing page nor the price relative to the current plan:
   pending invitations, apps.users.seats) than the new plan has. While a
   downgrade waits, check_seat_limit already counts its seats.
 - Choosing the current plan cancels the scheduled downgrade and the plan
-  payment waiting for its checkout. A checkout nobody pays is rejected once
-  PAYMENTS_CHECKOUT_TTL_SECONDS pass (payments.expire_checkouts), so it
-  stops capping the seats; choosing that same plan again past it opens a
-  new checkout instead of handing out the expired one.
+  payment waiting for its checkout. A checkout nobody pays stops capping
+  the seats once PAYMENTS_CHECKOUT_TTL_SECONDS pass, as Planes stops
+  showing it (waiting_plan_payment, one rule for both), and the beat task
+  rejects it (payments.expire_checkouts); giving a seat rejects it first
+  (reject_lapsed_plan_payment), so paying it late never applies a plan the
+  members no longer fit. Choosing that same plan again past it opens a new
+  checkout instead of handing out the expired one.
 - «Seguir con …» in Planes only ever cancels (cancel_pending_change): it
   names what the screen showed (the current plan, the plan payment, the
   scheduled downgrade) and changes nothing when the workspace moved on
@@ -54,8 +57,8 @@ from apps.users.seats import seats_used
 from ..models import Payment, SubscriptionPlan
 from .payment_providers import require_payment_provider
 from .payments import (
-    CHECKOUT_EXPIRED, checkout_expires_at, checkout_is_expired, checkout_is_stale, close_checkout, fail_stale_checkout,
-    lock_workspace, open_checkout, settle_payment,
+    CHECKOUT_EXPIRED, checkout_expires_at, checkout_is_expired, checkout_is_stale, close_checkout, expire_checkout,
+    fail_stale_checkout, lock_workspace, open_checkout, settle_payment,
 )
 from .plan_periods import PLAN_FIELDS, is_paid, paid_period_end, price_of, switch_plan
 from .plans import get_default_plan_id
@@ -164,24 +167,66 @@ def subscription_payload(workspace, now=None):
     }
 
 
-def pending_plan_payment(workspace, now=None):
+def waiting_plan_payment(workspace, now=None):
     """
-    The plan payment the workspace is waiting for, so Planes can say so and
-    offer to keep the current plan (cancel_pending_change with its id): {id, plan_id,
-    plan_name, expires_at}, or None. Read without a lock, for display only.
-    ``expires_at`` is when its checkout stops being handed out, or None while
-    the checkout is still opening. Left out: a payment whose checkout expired
-    (nothing hands it out again) and an attempt whose provider call was lost
-    (keeping the plan would find nothing to cancel: the next request or the
-    beat task rejects it). Its checkout URL is left out too: every role reads
-    the subscription.
+    The plan payment the workspace is still waiting for, with its plan, or
+    None. Read without a lock. Left out (_shown): a payment whose checkout
+    expired (nothing hands it out again) and an attempt whose provider call
+    was lost (keeping the plan would find nothing to cancel: the next
+    request or the beat task rejects it). One rule for Planes
+    (pending_plan_payment) and for the seats it caps (apps.users.seats.seat_limit),
+    so inviting is never refused for a payment Planes does not offer to cancel.
+    A payment left out still waits for the beat task, and a confirmation would
+    still apply its plan: where seats are given, reject_lapsed_plan_payment
+    rejects it first.
     """
     payment = (
         Payment.objects.filter(workspace=workspace, status=Payment.Status.PENDING, plan__isnull=False)
         .select_related('plan')
         .first()
     )
-    if payment is None or checkout_is_expired(payment, now) or checkout_is_stale(payment, now):
+    if payment is None or not _shown(payment, now):
+        return None
+    return payment
+
+
+def reject_lapsed_plan_payment(workspace, now=None):
+    """
+    Where seats are given (apps.users.seats.check_seat_limit and
+    check_seat_for_accept): the pending plan payment that waiting_plan_payment
+    leaves out, because its checkout expired or its provider call was lost,
+    is rejected now, as the beat task would (expire_checkout,
+    fail_stale_checkout: the workspace row first, then the payment's, decided
+    again locked). Its seats stopped counting, so a confirmation that arrives
+    later must not apply a plan with fewer seats than were given meanwhile:
+    it is a late payment (``payment.late_paid``). The checkout is closed once
+    the caller's transaction commits; if it rolls back, the payment is still
+    pending and the beat task decides it. Returns the payment rejected, or None.
+    """
+    payment = Payment.objects.filter(workspace=workspace, status=Payment.Status.PENDING, plan__isnull=False).first()
+    if payment is None or _shown(payment, now):
+        return None
+    if checkout_is_expired(payment, now):
+        settled, rejected = expire_checkout(payment, now, close_on_commit=True)
+    else:
+        settled, rejected = fail_stale_checkout(payment, now, close_on_commit=True)
+    if rejected:
+        logger.info('subscription.lapsed_payment_rejected workspace=%s payment=%s', workspace.pk, settled.pk)
+        return settled
+    return None
+
+
+def pending_plan_payment(workspace, now=None):
+    """
+    The plan payment the workspace is waiting for (waiting_plan_payment), so
+    Planes can say so and offer to keep the current plan (cancel_pending_change
+    with its id): {id, plan_id, plan_name, expires_at}, or None. For display
+    only. ``expires_at`` is when its checkout stops being handed out, or None
+    while the checkout is still opening. Its checkout URL is left out: every
+    role reads the subscription.
+    """
+    payment = waiting_plan_payment(workspace, now)
+    if payment is None:
         return None
     return {
         'id': payment.pk,
@@ -322,7 +367,7 @@ def change_plan(workspace_id, plan_id, *, user, return_url, now=None):
 
 
 def _shown(payment, now):
-    """Whether GET /subscription/ shows this plan payment (pending_plan_payment): its checkout neither expired nor lost."""
+    """Whether this plan payment still waits (waiting_plan_payment): its checkout neither expired nor lost."""
     return not checkout_is_expired(payment, now) and not checkout_is_stale(payment, now)
 
 
