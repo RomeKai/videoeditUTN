@@ -43,6 +43,7 @@ import {
   buildSubmission,
   checkNetwork,
   findClashes,
+  hasAiText,
   joinNetworks,
   outcomeSummary,
   pairKey,
@@ -191,7 +192,19 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
     if (texts[pairKey(clipId, platform)]) return draft?.generated_caption ? 'edited' : 'manual';
     return draft?.generated_caption && draft.caption === draft.generated_caption ? 'ai' : 'manual';
   };
-  const setText = (clipId: string, platform: Platform, value: TextValue) => setTexts((current) => ({ ...current, [pairKey(clipId, platform)]: value }));
+  const setText = (clipId: string, platform: Platform, value: TextValue) => {
+    const key = pairKey(clipId, platform);
+    const draft = draftOf(clipId, platform);
+    // Typed and erased while the AI text is on its way: nothing is the person's, so the pair goes back to
+    // waiting for it. An empty text of their own would send the post out empty, or with a text nobody saw.
+    const backToWaiting = !value.caption && value.hashtags.length === 0 && Boolean(draft) && seoPending(draft as ScheduledPost) && !hasAiText(draft as ScheduledPost);
+    setTexts((current) => {
+      if (!backToWaiting) return { ...current, [key]: value };
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  };
 
   const checks = selected.map((platform) => checkNetwork({ platform, account: accountOf(accounts, platform), clips, textOf: (clipId) => textOf(clipId, platform), tiktok }));
   const checkOf = (platform: Platform): NetworkCheck | undefined => checks.find((check) => check.platform === platform);

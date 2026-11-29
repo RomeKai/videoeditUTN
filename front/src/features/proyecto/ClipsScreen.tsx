@@ -226,7 +226,7 @@ function ClipTile({ clip, project, actions, display, touch, selecting, picked, o
           <p className={styles.where}>
             <NetworkChip platform={display.also.where.platform} size="sm" short />
             <span aria-hidden="true">·</span>
-            <span className="num">Sale el {shortDateTime(display.also.where.publishAt)}</span>
+            {display.also.sending ? <span>Publicando</span> : <span className="num">Sale el {shortDateTime(display.also.where.publishAt)}</span>}
           </p>
         ) : null}
       </ClipCard>

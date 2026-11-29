@@ -387,6 +387,15 @@ describe('clips', () => {
     });
     expect(clipGroups(describeClip(both))).toEqual(['published', 'scheduled']);
     expect(clipCounts([both, clip('completed')])).toMatchObject({ all: 2, published: 1, scheduled: 1, ready: 1 });
+    expect(describeClip(both).also?.sending).toBe(false);
+    // «Publicar ahora» in the other network: it is going out, not «Programado» for a time already past.
+    for (const status of ['QUEUED', 'PROCESSING'] as const) {
+      const sending = clip('published', [
+        { id: 'a', platform: 'YOUTUBE_SHORTS', status: 'PUBLISHED', publish_at: '2026-11-29T13:40:00Z' },
+        { id: 'b', platform: 'INSTAGRAM_REELS', status, publish_at: '2026-11-29T13:41:00Z' },
+      ]);
+      expect(describeClip(sending).also).toMatchObject({ group: 'scheduled', label: 'Publicando', sending: true });
+    }
     // Only published, or only scheduled: one mark, as before.
     expect(describeClip(clip('published', [post('PUBLISHED', '2026-11-23T22:30:00Z')])).also).toBeUndefined();
     expect(describeClip(clip('completed', [post('SCHEDULED', '2026-11-26T21:00:00Z')])).also).toBeUndefined();

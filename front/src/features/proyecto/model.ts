@@ -652,7 +652,7 @@ export interface ClipDisplay {
    * A published clip that also has a publication on its way in another network: its second mark
    * («Publicado» and «Programado»), and it counts in both filters (rehearsal 8, finding 9).
    */
-  also?: { group: 'scheduled'; label: string; tone: StatusTone; icon: IconName; where: { platform: Platform; publishAt: string } };
+  also?: { group: 'scheduled'; label: string; tone: StatusTone; icon: IconName; where: { platform: Platform; publishAt: string }; /** Already going out (queued or publishing): its time is past, it is not «Sale el…». */ sending: boolean };
   /** The rendered file exists: it can be downloaded and published. */
   ready: boolean;
 }
@@ -689,7 +689,8 @@ export function describeClip(clip: Pick<Clip, 'status' | 'posts' | 'render_queue
       icon: 'pub-published',
       where: published ? { platform: published.platform, publishAt: published.publish_at } : null,
       // Out in one network and still to go out in another: both are said.
-      ...(onItsWay ? { also: onItsWay } : {}),
+      // One that is going out right now («Publicar ahora», or its time came) is not «Programado» for a time already past.
+      ...(onItsWay ? { also: { ...onItsWay, sending: scheduled?.status !== 'SCHEDULED', ...(scheduled?.status !== 'SCHEDULED' ? { label: 'Publicando', icon: 'pub-processing' as const } : {}) } } : {}),
       ready,
     };
   }

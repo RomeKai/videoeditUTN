@@ -862,8 +862,8 @@ describe('un 502, 503 o 504 de un proxy en una escritura', () => {
     expect(errorMessage(error, 'No pudimos cargar esto.')).toBe('No pudimos cargar esto.');
   });
 
-  it('un POST de solo lectura (`readOnly`: un estimado, reconocer un link, pedir la URL de conexión) no cambió nada: ni «puede que se haya hecho» ni leer todo de nuevo', async () => {
-    const askThing = defineEndpoint({ ...createThing, id: 'test.askThing', readOnly: true });
+  it('un POST que se puede repetir (`safeToRepeat`: un estimado, reconocer un link, pedir la URL de conexión) no deja nada para revisar: ni «puede que se haya hecho» ni leer todo de nuevo', async () => {
+    const askThing = defineEndpoint({ ...createThing, id: 'test.askThing', safeToRepeat: true });
     setTokens({ access: 'acceso-1', refresh: 'refresh-1' });
     for (const status of [502, 504]) {
       server.use(http.post(`${API_URL}/api/v1/things/`, () => new HttpResponse(GATEWAY_HTML, { status, headers: { 'Content-Type': 'text/html' } })));
@@ -880,14 +880,14 @@ describe('un 502, 503 o 504 de un proxy en una escritura', () => {
     }
     // The same answer to the write next to it is still an outcome nobody knows.
     expect((await answered('POST', 504, GATEWAY_HTML)).error.outcomeUnknown).toBe(true);
-    // And a read-only POST that timed out is a plain network error.
+    // And one that timed out is a plain network error.
     expect(new NetworkError('test.askThing', new RequestTimeoutError(1000), 'POST', true).outcomeUnknown).toBe(false);
     expect(new NetworkError('test.createThing', new RequestTimeoutError(1000), 'POST').outcomeUnknown).toBe(true);
   });
 
-  it('los tres POST que no cambian nada lo dicen en el contrato', () => {
-    expect([probeLink.readOnly, connectSocialAccount.readOnly, estimateCost.readOnly]).toEqual([true, true, true]);
-    expect(createProject.readOnly).toBeUndefined();
+  it('los tres POST que se pueden repetir lo dicen en el contrato', () => {
+    expect([probeLink.safeToRepeat, connectSocialAccount.safeToRepeat, estimateCost.safeToRepeat]).toEqual([true, true, true]);
+    expect(createProject.safeToRepeat).toBeUndefined();
   });
 
   it('un 502 o un 503 que dice la API (`error` y `code`) es una negativa: no se hizo', async () => {

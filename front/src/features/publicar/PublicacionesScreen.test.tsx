@@ -376,12 +376,32 @@ describe('E2 · Publicaciones · lista', () => {
     if (!published || published.platform !== 'TIKTOK') throw new Error('falta una publicada en TikTok');
     editDb((data) => {
       const post = data.posts.find((item) => item.id === published.id);
-      if (post) Object.assign(post, { post_url: null, tiktok: { privacy_level: privacy, allow_comment: false, allow_duet: false, allow_stitch: false, brand_organic: false, branded_content: false } });
+      if (post) Object.assign(post, { post_url: null, publish_at: new Date(Date.now() - 3_600_000).toISOString(), tiktok: { privacy_level: privacy, allow_comment: false, allow_duet: false, allow_stitch: false, brand_organic: false, branded_content: false } });
     });
     fireEvent.click(within(await rowOf(published.clip.title, 'TikTok')).getByRole('button', { name: published.clip.title }));
     const detail = await screen.findByRole('dialog', { name: 'Detalle de la publicación' });
     expect(await within(detail).findByText(text)).toBeInTheDocument();
     expect(within(detail).queryByRole('link', { name: 'Ver publicación' })).toBeNull();
+  });
+
+  it('pasadas las 48 h en que se busca el link, una publicada sin link no promete que va a aparecer; la privada de TikTok lo sigue explicando', async () => {
+    const view = await open();
+    const published = postWith('PUBLISHED');
+    if (!published || published.platform !== 'TIKTOK') throw new Error('falta una publicada en TikTok');
+    const set = (privacy: 'SELF_ONLY' | 'PUBLIC_TO_EVERYONE') =>
+      editDb((data) => {
+        const post = data.posts.find((item) => item.id === published.id);
+        if (post) Object.assign(post, { post_url: null, publish_at: new Date(Date.now() - 49 * 3_600_000).toISOString(), tiktok: { privacy_level: privacy, allow_comment: false, allow_duet: false, allow_stitch: false, brand_organic: false, branded_content: false } });
+      });
+    set('PUBLIC_TO_EVERYONE');
+    await view.queryClient.invalidateQueries();
+    fireEvent.click(within(await rowOf(published.clip.title, 'TikTok')).getByRole('button', { name: published.clip.title }));
+    const detail = await screen.findByRole('dialog', { name: 'Detalle de la publicación' });
+    expect(await within(detail).findByText('Todos')).toBeInTheDocument();
+    expect(within(detail).queryByText('El link aparece cuando la red lo confirma.')).toBeNull();
+    set('SELF_ONLY');
+    await view.queryClient.invalidateQueries();
+    expect(await within(detail).findByText('TikTok no da el link de un video privado: buscalo en tu perfil, en los videos privados.')).toBeInTheDocument();
   });
 
   it('el detalle de una publicación de otra red no habla de la privacidad de TikTok', async () => {
@@ -413,10 +433,17 @@ describe('E2 · Publicaciones · lista', () => {
     fireEvent.change(within(form).getByLabelText('Caption'), { target: { value: 'Algo que escribí y no me gustó' } });
 
     fireEvent.click(await within(form).findByRole('button', { name: 'Regenerar' }));
+    // Something typed and not saved would be replaced: it asks first, and «Volver» changes nothing.
+    const ask = await screen.findByRole('alertdialog', { name: '¿Regenerar el texto?' });
+    fireEvent.click(within(ask).getByRole('button', { name: 'Volver' }));
+    expect(within(form).getByLabelText('Caption')).toHaveValue('Algo que escribí y no me gustó');
+    expect(db().posts.find((post) => post.id === scheduled.id)?.seo_status).toBe('ready');
+    fireEvent.click(within(form).getByRole('button', { name: 'Regenerar' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: '¿Regenerar el texto?' })).getByRole('button', { name: 'Regenerar' }));
     expect(await within(form).findByText('Generando texto…')).toBeInTheDocument();
     await waitFor(() => expect(db().posts.find((post) => post.id === scheduled.id)?.seo_status).toBe('pending'));
     // The text of before stays in the box until the new one arrives; what was typed is gone, as in the panel.
-    expect(within(form).getByLabelText('Caption')).toHaveValue('Texto de la IA');
+    await waitFor(() => expect(within(form).getByLabelText('Caption')).toHaveValue('Texto de la IA'));
 
     // The mocked generation takes two seconds: this makes them pass.
     editDb((data) => {
@@ -439,6 +466,29 @@ describe('E2 · Publicaciones · lista', () => {
       expect(body).not.toHaveProperty('hashtags');
     }
     expect(db().posts.find((post) => post.id === scheduled.id)?.caption).toBe(fresh?.caption);
+  });
+
+  it('un «Regenerar» que el servidor rechaza (429) no se lleva lo que la persona había escrito (revisión de #222)', async () => {
+    await open();
+    const scheduled = postWith('SCHEDULED');
+    if (!scheduled) throw new Error('falta una programada');
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === scheduled.id);
+      Object.assign(post ?? {}, { caption: 'Texto de la IA', hashtags: ['ia'], generated_caption: 'Texto de la IA', generated_hashtags: ['ia'], seo_status: 'ready' });
+    });
+    server.use(http.post('http://localhost:8000/api/v1/scheduled-posts/:id/regenerate-seo/', () => HttpResponse.json({ error: 'Ya pediste muchos textos con IA en esta hora. Probá más tarde.', code: 'seo_rate_limited' }, { status: 429 })));
+    fireEvent.click(within(await rowOf(scheduled.clip.title, 'TikTok')).getByRole('button', { name: /^Reprogramar/ }));
+    const form = await within(await screen.findByRole('dialog', { name: 'Detalle de la publicación' })).findByRole('form', { name: 'Editar la publicación' });
+    await waitFor(() => expect(within(form).getByLabelText('Caption')).toHaveValue('Texto de la IA'));
+    fireEvent.change(within(form).getByLabelText('Caption'), { target: { value: 'Lo que escribí y quiero conservar' } });
+    fireEvent.change(within(form).getByLabelText('Hashtags'), { target: { value: '#mio' } });
+    fireEvent.click(await within(form).findByRole('button', { name: 'Regenerar' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: '¿Regenerar el texto?' })).getByRole('button', { name: 'Regenerar' }));
+    // The refusal is said, and the form is as the person left it.
+    await waitFor(() => expect(screen.getAllByRole('status').some((item) => /muchos textos|No pudimos generar el texto de nuevo/.test(item.textContent ?? '')) || screen.queryByText(/muchos textos|No pudimos generar el texto de nuevo/) !== null).toBe(true));
+    expect(within(form).getByLabelText('Caption')).toHaveValue('Lo que escribí y quiero conservar');
+    expect(within(form).getByLabelText('Hashtags')).toHaveValue('#mio');
+    expect(await within(form).findByRole('button', { name: 'Regenerar' })).toBeEnabled();
   });
 
   it('un texto que llega con el formulario abierto entra en lo que la persona no tocó; lo que cambió queda suyo', async () => {

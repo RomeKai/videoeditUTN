@@ -208,8 +208,8 @@ export const listSocialAccounts = defineEndpoint({
 export const connectSocialAccount = defineEndpoint({
   id: 'social.connect',
   method: 'POST',
-  // It only hands out a URL (and makes sure the workspace has its profile at the provider): asking again is the same.
-  readOnly: true,
+  // The first time it creates the workspace's profile at the provider; asking again only hands out a URL.
+  safeToRepeat: true,
   path: '/api/v1/social-accounts/connect/',
   summary: 'Devuelve la URL de la red (vía Ayrshare) para autorizar la cuenta en una ventana aparte.',
   request: z.object({ platform: Platform, return_url: z.string().url().optional() }),

@@ -5,7 +5,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { ApiError } from '@/api/errors';
 import type { ScheduledPost, SocialAccount } from '@/api/contracts/social';
 import { seoPending, useProject, useRegeneratePostSeo, useUpdatePost } from '@/api/hooks';
-import { useBillingDialogs } from '@/dialogs';
+import { ConfirmDialog, useBillingDialogs } from '@/dialogs';
 import { errorMessage } from '@/lib/error-messages';
 import { formatDateTime, formatNumber, formatTimeZone } from '@/lib/format';
 import { usePlan } from '@/shell/session';
@@ -36,6 +36,9 @@ import {
   timeKey,
   timeZoneLabel,
 } from './posts';
+
+/** How long the backend keeps looking for the link of a published post. */
+const LINK_WAIT_MS = 48 * 3_600_000;
 
 const ACCOUNT_STATUS = {
   connected: { label: 'Conectada', tone: 'ok' },
@@ -75,14 +78,22 @@ function EditForm({ post, account, onDone }: { post: ScheduledPost; account?: So
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [post.caption, serverTags]);
 
+  // What is typed and not saved: «Regenerar» would replace it, so it asks first.
+  const dirty = caption !== opened.caption || parseHashtags(tags).join(' ') !== opened.hashtags.join(' ');
+  const [askRegenerate, setAskRegenerate] = useState(false);
   const onRegenerate = () => {
-    // The new text replaces what is in the boxes, including what was typed (as in the panel): they go back
-    // to the text of the post, and the one that arrives takes its place.
-    setCaption(opened.caption);
-    setTags(formatHashtags(opened.hashtags));
-    setErrors({});
+    setAskRegenerate(false);
     regenerate.mutate(post.id, {
-      onSuccess: (saved) => setAsked(saved.updated_at),
+      // Only once the request is taken: if it is refused (429, the plan, the network) what was typed stays.
+      // Then the new text replaces what is in the boxes, including what was typed (as in the panel): they go
+      // back to the text of the post, and the one that arrives takes its place.
+      onSuccess: (saved) => {
+        setCaption(saved.caption);
+        setTags(formatHashtags(saved.hashtags));
+        setOpened({ caption: saved.caption, hashtags: saved.hashtags, overAi: hasAiText(saved) });
+        setErrors({});
+        setAsked(saved.updated_at);
+      },
       onError: (error) => {
         if (billing.handleError(error)) return;
         if (error instanceof ApiError && error.isConflict) {
@@ -178,7 +189,7 @@ function EditForm({ post, account, onDone }: { post: ScheduledPost; account?: So
               Generando texto…
             </span>
           ) : canRegenerate ? (
-            <Button variant="ghost" size="sm" iconLeft="retry" onClick={onRegenerate} disabled={update.isPending}>
+            <Button variant="ghost" size="sm" iconLeft="retry" onClick={() => (dirty ? setAskRegenerate(true) : onRegenerate())} disabled={update.isPending}>
               Regenerar
             </Button>
           ) : undefined
@@ -206,6 +217,16 @@ function EditForm({ post, account, onDone }: { post: ScheduledPost; account?: So
           Cancelar
         </Button>
       </div>
+      <ConfirmDialog
+        open={askRegenerate}
+        onClose={() => setAskRegenerate(false)}
+        onConfirm={onRegenerate}
+        icon="warning"
+        title="¿Regenerar el texto?"
+        description="El texto nuevo reemplaza el caption y los hashtags que escribiste y todavía no guardaste."
+        confirmLabel="Regenerar"
+        cancelLabel="Volver"
+      />
     </form>
   );
 }
@@ -257,6 +278,13 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
   const accountStatus = account ? ACCOUNT_STATUS[account.status] : null;
   // What the person chose in the panel for TikTok (the post carries it: ScheduledPostSerializer.tiktok).
   const tiktok = post.platform === 'TIKTOK' && post.tiktok ? tiktokSummary(post.tiktok) : null;
+  // The link of a published post is looked for during 48 h (the backend's sweep): after that, none is promised.
+  const noLinkNote =
+    post.platform === 'TIKTOK' && post.tiktok?.privacy_level === 'SELF_ONLY'
+      ? 'TikTok no da el link de un video privado: buscalo en tu perfil, en los videos privados.'
+      : Date.now() - Date.parse(post.publish_at) < LINK_WAIT_MS
+        ? 'El link aparece cuando la red lo confirma.'
+        : null;
 
   return (
     <div className={cx(inDrawer && styles.inDrawer)}>
@@ -439,13 +467,7 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
           </div>
           {/* Published and no link yet: the network confirms it later (a sweep fills `post_url`, up to 48 h), and
               TikTok never gives the link of a private video (it stays «pending» there until its author makes it public). */}
-          {post.status === 'PUBLISHED' && !post.post_url ? (
-            <p className="t-small subtle">
-              {post.platform === 'TIKTOK' && post.tiktok?.privacy_level === 'SELF_ONLY'
-                ? 'TikTok no da el link de un video privado: buscalo en tu perfil, en los videos privados.'
-                : 'El link aparece cuando la red lo confirma.'}
-            </p>
-          ) : null}
+          {post.status === 'PUBLISHED' && !post.post_url && noLinkNote ? <p className="t-small subtle">{noLinkNote}</p> : null}
           {failed && reconnect ? (
             <p className="t-small subtle">
               Reintentar se habilita cuando reconectes la cuenta de {noun}. Editar y Reprogramar ya no están:{' '}

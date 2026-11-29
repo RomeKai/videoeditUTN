@@ -679,6 +679,10 @@ function tickPosts(db: MockDb, now: number): void {
     }
     if (!post._sim) continue;
     const elapsed = now - post._sim.startedAt;
+    if (post.seo_status === 'pending' && elapsed > 2_000 && (post.status === 'QUEUED' || post.status === 'PROCESSING' || post.status === 'PUBLISHED')) {
+      // The AI never touches a post that is queued, publishing or out (`_SEO_FROZEN_STATUSES`): the request just ends.
+      post.seo_status = post.generated_caption ? 'ready' : 'none';
+    }
     if (post.seo_status === 'pending' && elapsed > 2_000) {
       post.seo_status = 'ready';
       const regen = post._sim.regen ?? 0;

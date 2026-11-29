@@ -144,6 +144,60 @@ describe('E1 · Publicar', () => {
     expect(out[0]?.hashtags).toEqual([]);
   });
 
+  it.each([
+    ['antes de que el texto de la IA llegue', false],
+    ['cuando el texto ya llegó al servidor y el panel todavía no lo leyó', true],
+  ])('un caption escrito mientras se genera, programado %s, sale sin los hashtags de la IA que la pantalla nunca mostró (revisión de #222)', async (_when, landed) => {
+    const { panel, onClose } = await openPanel([CLIPS.third], undefined, ['TIKTOK']);
+    expect(await within(panel).findByText('Generando texto…')).toBeInTheDocument();
+    await waitFor(() => expect(postsOf(CLIPS.third, 'DRAFT')).toHaveLength(1));
+    const [draft] = postsOf(CLIPS.third, 'DRAFT');
+    fireEvent.change(within(panel).getByLabelText('Caption'), { target: { value: 'Mi texto' } });
+    fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
+    fireEvent.click(whenButton('Programar'));
+    if (landed) finishSeo();
+    const sent: Array<Record<string, unknown>> = [];
+    const listener = ({ request }: { request: Request }) => {
+      if (request.method === 'PATCH') void request.clone().json().then((body: Record<string, unknown>) => sent.push(body));
+    };
+    server.events.on('request:start', listener);
+    fireEvent.click(publishButton('Programar'));
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
+    server.events.removeListener('request:start', listener);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ caption: 'Mi texto', hashtags: [], replaces_ai_text: true });
+    // The AI text lands (or had landed): the post keeps what the screen showed.
+    finishSeo();
+    const out = db().posts.find((post) => post.id === draft?.id);
+    expect([out?.status, out?.caption, out?.hashtags]).toEqual(['SCHEDULED', 'Mi texto', []]);
+  });
+
+  it('escribir y borrar mientras se genera vuelve a esperar el texto de la IA: no queda un texto propio vacío (revisión de #222)', async () => {
+    const { panel, onClose, client } = await openPanel([CLIPS.third], undefined, ['TIKTOK']);
+    expect(await within(panel).findByText('Generando texto…')).toBeInTheDocument();
+    await waitFor(() => expect(postsOf(CLIPS.third, 'DRAFT')).toHaveLength(1));
+    const [draft] = postsOf(CLIPS.third, 'DRAFT');
+    fireEvent.change(within(panel).getByLabelText('Caption'), { target: { value: 'x' } });
+    expect(within(panel).queryByText('Generando texto…')).toBeNull();
+    fireEvent.change(within(panel).getByLabelText('Caption'), { target: { value: '' } });
+    expect(within(panel).getByText('Generando texto…')).toBeInTheDocument();
+    expect(within(panel).getByText(/Podés escribir el tuyo ahora/)).toBeInTheDocument();
+
+    // The text lands: the box shows it as the AI's, not an empty «Editado por vos».
+    finishSeo();
+    await client.invalidateQueries();
+    expect(await within(panel).findByText('Sugerido por IA')).toBeInTheDocument();
+    expect((within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value).toMatch(/^Lo mejor de «/);
+    expect(within(panel).queryByText('Editado por vos')).toBeNull();
+
+    fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
+    const out = db().posts.find((post) => post.id === draft?.id);
+    expect(out?.caption).toMatch(/^Lo mejor de «/);
+    expect(out?.hashtags.length).toBeGreaterThan(0);
+  });
+
   it('con varios clips, la fila que se está generando ya ofrece «Escribir»', async () => {
     const { panel } = await openPanel([CLIPS.third, CLIPS.second], undefined, ['TIKTOK']);
     const list = await within(panel).findByRole('list', { name: 'Caption y hashtags de cada clip' });

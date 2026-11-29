@@ -291,7 +291,7 @@ export const estimateCost = defineEndpoint({
   id: 'billing.estimate',
   method: 'POST',
   // A calculation: it reserves nothing.
-  readOnly: true,
+  safeToRepeat: true,
   path: '/api/v1/pricing/estimate/',
   summary: 'Estimado del backend para una configuración: costo, descuento, saldo después y tiempo estimado.',
   request: EstimateRequest,
