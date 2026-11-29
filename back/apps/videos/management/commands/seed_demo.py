@@ -57,16 +57,28 @@ The example projects (``--with-projects``)
     instance after approving the review one in a rehearsal).
 
 The example notifications (``--with-projects``)
-    So the bell is not empty: four notifications of the demo user in the demo
+    So the bell is not empty: three notifications of the demo user in the demo
     workspace, with the texts the real events write (apps/notifications/services.py):
     the review project is ready (unread), the clips project finished its render
-    (read), a project that failed with nothing charged (unread: nothing was
-    reserved for an example, so it names no refund, and it leads to no project)
-    and the demo balance credited (read, with the amount of the seed's own
-    deposit). Idempotent: one that is already there (same kind and title) is
-    kept as it is, read or not, and only linked again to its project after
-    ``--reset-projects``. Never more than the bell keeps (``KEPT_PER_USER``):
-    with the bell full of real ones, nothing is added.
+    (read) and the demo balance credited (read, with the amount of the seed's own
+    deposit). Each one leads to something that exists. Idempotent: one that is
+    already there (same kind and title) is kept as it is, read or not, and only
+    linked again to its project after ``--reset-projects``. Never more than the
+    bell keeps (``KEPT_PER_USER``): with the bell full of real ones, nothing is
+    added.
+
+    An older version also wrote «[DEMO] Ejemplo que falló…», about a project
+    that never existed: it confused whoever presented. Every run deletes it.
+
+A clean account (``--clear-examples``)
+    For a demo that shows only real projects: deletes the two example projects
+    with their files and the example notifications (the ones above, by kind and
+    title, and the old failed one), and creates none. Everything else is the
+    default seed: the account, the plan, the balance and the brand kit. Real
+    projects and the notifications of real events are not touched. Idempotent.
+    Not with ``--with-projects`` or ``--reset-projects``. Without the examples
+    «Nuevo proyecto» has no history to estimate the time from until a real
+    project reaches the review. ``--with-projects`` brings the examples back.
 """
 
 import os
@@ -166,7 +178,8 @@ FIXTURES = {
     'review': '[DEMO] Ejemplo para revisar (datos de prueba)',
     'clips': '[DEMO] Ejemplo con clips listos (datos de prueba)',
 }
-# The project of the example "failed" notification: only a title, there is no such project.
+# The project of the "failed" notification an older version wrote: only a title, there never was
+# such a project. Kept to find that notification and delete it.
 FAILED_EXAMPLE_TITLE = '[DEMO] Ejemplo que falló (datos de prueba)'
 
 
@@ -271,6 +284,13 @@ class Command(BaseCommand):
             '--reset-projects', action='store_true',
             help='Borra los proyectos de ejemplo y los vuelve a crear. Implica --with-projects.',
         )
+        parser.add_argument(
+            '--clear-examples', action='store_true',
+            help=(
+                'Cuenta limpia: borra los proyectos de ejemplo [DEMO] y las notificaciones de ejemplo, y no crea '
+                'ninguno. No toca los proyectos reales. No va junto con --with-projects ni --reset-projects.'
+            ),
+        )
 
     def handle(self, *args, **options):
         if not settings.DEBUG and not options['force']:
@@ -279,6 +299,11 @@ class Command(BaseCommand):
                 'Si de verdad es un entorno de demo, pasá --force.'
             )
         with_projects = options['with_projects'] or options['reset_projects']
+        clear_examples = options['clear_examples']
+        if clear_examples and with_projects:
+            raise CommandError(
+                '--clear-examples deja la cuenta sin ejemplos: no va junto con --with-projects ni --reset-projects.'
+            )
         if with_projects and getattr(settings, 'USE_R2', False):
             raise CommandError(
                 'Los proyectos de ejemplo guardan sus archivos en el disco (MEDIA_ROOT): '
@@ -305,6 +330,15 @@ class Command(BaseCommand):
                 project_lines.append(f"  proyecto de ejemplo «{slug}»: {project.pk} ({'creado' if created else 'ya estaba'})")
             added = self._notifications(workspace, user)
             project_lines.append(f"  notificaciones de ejemplo: {added} nuevas")
+        elif clear_examples:
+            # Before the projects: their notifications are found by the project they lead to.
+            notices = self._delete_example_notifications(workspace, user)
+            projects = self._fixtures(workspace).count()
+            self._delete_fixtures(workspace)
+            self._forget_estimate()
+            project_lines.append(f"  ejemplos borrados: {projects} proyectos y {notices} notificaciones")
+        # What an older version wrote about a project that never existed.
+        self._old_failed_example(workspace, user).delete()
 
         wallet = Wallet.objects.get(workspace=workspace)
         write = self.stdout.write
@@ -346,9 +380,10 @@ class Command(BaseCommand):
             )
             return user, 'creado', True
         state = 'ya estaba'
-        if not user.is_active:
-            user.is_active = True
-            user.save(update_fields=['is_active'])
+        # Verified, as it was created: connecting a network asks for it (social.accounts.check_can_connect).
+        if not user.is_active or not user.is_email_verified:
+            user.is_active = user.is_email_verified = True
+            user.save(update_fields=['is_active', 'is_email_verified'])
         if (user.first_name, user.last_name) == OLD_DEMO_USER_NAME:
             # The name an earlier version of this command gave it: a name someone edited is kept.
             user.first_name, user.last_name = DEMO_USER_NAME
@@ -471,9 +506,6 @@ class Command(BaseCommand):
             ))
         if clips is not None and clips.status == VideoProject.Status.COMPLETED:
             wanted.append((Kind.RENDER_FINISHED, notifications.render_finished_message(clips), clips, 26 * hour, 2 * hour))
-        wanted.append((
-            Kind.PROJECT_FAILED, notifications.project_failed_message(FAILED_EXAMPLE_TITLE, 0), None, 5 * hour, None,
-        ))
         if review is not None and review.status == VideoProject.Status.AWAITING_APPROVAL:
             wanted.append((Kind.PROJECT_READY, notifications.project_ready_message(review), review, hour / 5, None))
 
@@ -499,6 +531,42 @@ class Command(BaseCommand):
                 )
             written += 1
         return written
+
+    @staticmethod
+    def _old_failed_example(workspace, user):
+        """The «[DEMO] Ejemplo que falló…» notification of an older version: it led to no project."""
+        title, _ = notifications.project_failed_message(FAILED_EXAMPLE_TITLE, 0)
+        return Notification.objects.filter(
+            user=user, workspace=workspace, kind=Notification.Kind.PROJECT_FAILED, title=title, project__isnull=True,
+        )
+
+    def _delete_example_notifications(self, workspace, user):
+        """
+        Deletes the notifications about the examples: the ones that lead to an
+        example project (what ``_notifications`` wrote, and what a rehearsal
+        added by approving or rendering one), the ready and render ones titled
+        like an example (their project may be gone already), and the credit of
+        the seed's own deposit, by its text. Returns how many.
+        """
+        Kind = Notification.Kind
+        mine = Notification.objects.filter(user=user, workspace=workspace)
+        doomed = set(mine.filter(project__in=self._fixtures(workspace)).values_list('pk', flat=True))
+        for kind in (Kind.PROJECT_READY, Kind.RENDER_FINISHED):
+            for title in FIXTURES.values():
+                doomed.update(mine.filter(kind=kind, title__startswith=title).values_list('pk', flat=True))
+        deposit = (
+            Transaction.objects.filter(wallet__workspace=workspace, description=DEPOSIT_DESCRIPTION)
+            .order_by('created_at', 'pk').first()
+        )
+        if deposit is not None and deposit.amount == deposit.amount.to_integral_value():
+            title, body = notifications.payment_message(True, tokens=int(deposit.amount))
+            doomed.update(
+                mine.filter(kind=Kind.PAYMENT_APPROVED, title=title, body=body, project__isnull=True, post__isnull=True)
+                .values_list('pk', flat=True)
+            )
+        doomed.update(self._old_failed_example(workspace, user).values_list('pk', flat=True))
+        mine.filter(pk__in=doomed).delete()
+        return len(doomed)
 
     # --- the example projects ------------------------------------------------
 
