@@ -22,6 +22,7 @@ Este documento cubre cómo se renderiza un clip: el recorte al formato y la reso
 | `ManualCamera`, `preset_region`, `manual_box`, `fit_size`, `place` | [layouts/camera.py](../../back/apps/videos/services/layouts/camera.py) | Qué región de la fuente muestra la cámara en `split` y `versus`. Python puro. |
 | `BlurredLayout` | [layouts/blur_pip.py](../../back/apps/videos/services/layouts/blur_pip.py) | Fondo desenfocado y primer plano nítido. |
 | `VersusLayout`, `versus_size`, `versus_boxes`, `pane_size`, `ActiveSpeakerLayout` | [layouts/pro.py](../../back/apps/videos/services/layouts/pro.py) | Dos mitades, y cámara que sigue a quien habla. |
+| `AutoLayout`, `ScreenFaceLayout`, `detect_scenes`, `classify_scene`, `choose_layout`, `auto_layout_enabled` | [services/layout_auto/](../../back/apps/videos/services/layout_auto/__init__.py) | Layout `auto`: parte el clip en escenas, las clasifica en la máquina y arma cada una con un layout existente ([diseño automático por escena](#flujo-diseño-automático-por-escena-layout-auto)). |
 | `get_face_detector`, `_SharedDetector`, `FaceTracker` | [services/face_tracker.py](../../back/apps/videos/services/face_tracker.py) | Detector MediaPipe compartido por proceso, muestreo del clip, camino de encuadre. |
 | `Detection`, `FaceTrack`, `IoUTracker`, `FaceTracks`, `sampling_fps` | [services/face_tracking.py](../../back/apps/videos/services/face_tracking.py) | Asociación de caras en el tiempo con ids estables y elección de la cara a encuadrar. Python puro. |
 | `EMASmoothing`, `interpolate_gaps`, `TrackingPath` | [services/tracking_utils.py](../../back/apps/videos/services/tracking_utils.py) | Suavizado sin retraso, relleno de huecos e interpolación por frame. |
@@ -258,6 +259,7 @@ Es el render de las aprobaciones anteriores a los clips por segmento: una sola e
 | `split` | `GamingLayout` | Con `use_facetracking`, solo en la región elegida y sin cámara manual | Cámara arriba (35 % del alto) según la [cámara](#cámara-región-y-encuadre-manual); gameplay abajo (65 %) según `gameplay_position`. |
 | `versus` | `VersusLayout` | No | Mitad izquierda arriba y mitad derecha abajo, cada una recortada al aspecto de su panel con al menos el 60 % de su alto. La cámara manual encuadra las dos. |
 | `active` | `ActiveSpeakerLayout` | Siempre | Sigue a quien habla. Sin caras, o ante cualquier error, recorte centrado. |
+| `auto` | `AutoLayout` | Siempre | Un layout por escena. Solo con `AI_AUTO_LAYOUT_ENABLED` ([diseño automático por escena](#flujo-diseño-automático-por-escena-layout-auto)). |
 
 - `BaseLayout.tracking_fps` devuelve `sampling_fps(editing_style)`: cada layout que sigue caras muestrea según el estilo de edición (ver la tabla de muestreo más abajo).
 - `ActiveSpeakerLayout` no mira `use_facetracking`: siempre llama a `FaceTracker().track_faces`, porque sin caras no sabe quién habla. En C1, con el layout "Quien habla" el switch "Seguir caras" se muestra prendido y deshabilitado. La vista previa (`render_preview`) pasa `static=True` a `compose_clip`: ningún layout sigue caras ni hablante, y `active` usa directamente `_centered`. El render final no cambia. Si no hay tracks o el camino queda vacío, usa `_centered`. Cualquier excepción registra `layout.active_speaker_failed` y también cae en `_centered`. El encuadre usa todo el alto de la fuente con el aspecto destino y mueve la x con `path.get_at(t)`; registra `layout.active_speaker`.
@@ -307,6 +309,64 @@ flowchart TD
 | 1:1 (paneles de 1080 × 540) | 648 de alto (60 %), desde y = 108 | 800 × 540, con negro a los costados |
 | 16:9 (paneles de 1920 × 540) | 648 de alto (60 %), desde y = 108 | 800 × 540, con negro a los costados |
 - `camera_selection_position` y `gameplay_position` no se usan en `versus`: siempre hay dos personas, una por mitad.
+
+## Flujo: diseño automático por escena (layout `auto`)
+
+Una charla o un tutorial 16:9 alterna entre una persona a cámara, dos personas y pantallas (diapositivas, código). Con un solo layout para todo el clip, seguir la cara recorta las diapositivas y el fondo desenfocado desperdicia las partes habladas. El layout `auto` («Automático (IA)» en la web) parte cada clip en escenas y arma cada una con el layout que le conviene. Todo el análisis corre en el worker de render: **no llama a ningún proveedor de IA** ni gasta cuota de LLM.
+
+Es optativo y nunca es el default. Lo habilita `AI_AUTO_LAYOUT_ENABLED` (default `False`):
+
+- Apagado, `GET /api/v1/pricing/` devuelve `auto_layout_enabled: false`, la web no muestra la opción y `VideoProjectSerializer` rechaza `render_layout='auto'` (y el alias `layout`) con 400 y código `auto_layout_disabled`, al crear, en el PATCH y en `rerender`.
+- Un proyecto que ya tiene `auto` lo conserva si después se apaga: se sigue renderizando así y puede cambiar a otro layout, pero no volver a `auto`.
+- Prompt-to-Edit no lo elige: `auto` no está en `LayoutValue`.
+
+Se cobra como cualquier layout y `rendered_style` y `style_outdated` lo tratan como un valor más de `render_layout`. El código está en `services/layout_auto/`; el render solo lo conoce por `LAYOUT_REGISTRY['auto']`, así que el render de clips, la vista previa y el paper edit lo usan sin cambios.
+
+```mermaid
+flowchart TD
+    A["AutoLayout.apply(clip)"] --> B["detect_scenes: cortes y fundidos, mínimo 2 s"]
+    B --> C["classify_scene: caras y pantalla, 5 cuadros por escena"]
+    C --> D["plan_scenes: un layout por escena, vecinas iguales unidas"]
+    D --> E["compose: cada tramo con su layout, concatenados"]
+    E --> F["Audio del clip entero y subtítulos sobre el resultado"]
+    A -- "el análisis falla" --> G["blurred para todo el clip"]
+```
+
+1. **Escenas** (`scenes.py`). `detect_scenes` muestrea el clip a `SAMPLE_FPS` (4 por segundo) y compara una firma de cada cuadro (gris, 64 x 36) con la anterior. Una diferencia media de `HARD_CUT_THRESHOLD` (0,10) o más es un corte: una persona hablando da entre 0,005 y 0,03, y pasar de una cara a una diapositiva, 0,5. Un fundido no tiene un cuadro donde todo cambia: se detecta comparando con la muestra de `SOFT_WINDOW_SECONDS` (1 s) atrás, con `SOFT_CUT_THRESHOLD` (0,18). El instante de un corte se afina por bisección hasta un cuadro (`refine_cut`), así ningún cuadro de la escena nueva sale con el layout de la anterior. `split_scenes` descarta un corte a menos de `MIN_SCENE_SECONDS` (2 s) del anterior, del comienzo o del final: ninguna escena dura menos y el diseño no parpadea. Un clip de menos de 4 s es una sola escena.
+2. **Caras** (`classify.detect_faces`). Usa el detector de MediaPipe del seguimiento de caras (`FaceTracker.detect`), sobre `FRAMES_PER_SCENE` (5) cuadros de cada escena. El detector achica lo que recibe a un cuadrado chico: sobre el cuadro 16:9 entero una cara sale deformada y con puntaje bajo (0,5), y la de una cámara web en una esquina no se ve. Por eso mira ventanas cuadradas que se pisan (`face_windows`): primero del alto del cuadro y, solo si no hay ninguna cara, de la mitad. Cuenta una cara desde `MIN_FACE_SCORE` (0,6; las reales dan 0,85 o más) y `MIN_FACE_HEIGHT_RATIO` (4 % del alto). La escena tiene la mediana de caras de sus cuadros.
+3. **Pantalla** (`classify.screen_features`). Dos medidas del cuadro en gris a 320 px de ancho, fuera de las personas (cada cara con su cabeza y hombros se excluye, `person_box`):
+   - `flat_ratio`: parte de los bloques de 8 x 8 px casi uniformes (desvío menor que `FLAT_BLOCK_STD`, 3). Una diapositiva o un editor tienen fondos lisos grandes.
+   - `edge_ratio`: parte de los píxeles con un salto de brillo de `SHARP_EDGE_DELTA` (40) o más respecto del vecino. El texto y las líneas son bordes finos de mucho contraste.
+
+   Es pantalla con `flat_ratio` ≥ `SCREEN_MIN_FLAT_RATIO` (0,40) y `edge_ratio` ≥ `SCREEN_MIN_EDGE_RATIO` (0,010), en más de la mitad de los cuadros. Con una cara grande (`LARGE_FACE_HEIGHT_RATIO`, 15 % del alto: la persona es el plano) hace falta la densidad de bordes de un texto (`SCREEN_MIN_EDGE_RATIO_LARGE_FACE`, 0,08): una pared lisa con un estante también da fondo liso y algunos bordes. Valores medidos en la fuente de prueba (1280 x 720): diapositiva con título y cinco líneas, `flat` 0,59 a 0,65 y `edge` 0,12 a 0,15; persona con fondo liso y objetos, 0,75 y 0,04; dos personas con banderas detrás, 0,08 y 0,20.
+4. **Elección** (`choose.choose_layout`):
+
+   | Caras | Pantalla | Layout de la escena |
+   |-------|----------|---------------------|
+   | 0 | sí o no | `blurred` (`BlurredLayout`): el cuadro entero al ancho sobre fondo desenfocado. Nada se recorta. |
+   | 1 | no | `fill` (`FillLayout`) con seguimiento de cara. |
+   | 2 o más, una en cada mitad del cuadro | no | `versus` (`VersusLayout`): la mitad izquierda arriba y la derecha abajo. |
+   | 2 o más, del mismo lado | no | `fill` con seguimiento: sigue a la cara principal. |
+   | 1 o más | sí | `screen_face` (`ScreenFaceLayout`): el contenido entero arriba y la cara abajo. |
+
+   Dos escenas vecinas con el mismo layout se unen (`plan_scenes`): el seguimiento de cara es uno solo. Dos `screen_face` se unen solo si la cara está en el mismo lugar.
+5. **`screen_face`** es la única composición propia, hecha con piezas existentes. `pip` y `reaction` recortan el contenido al aspecto de su panel, y en 9:16 una diapositiva pierde los costados. Acá el contenido ocupa el 55 % de arriba con `BlurredLayout` (entero, al ancho) y la cara el 45 % de abajo (`SCREEN_FACE_CAMERA_SHARE`) con la cámara de `split` (`camera_size`, `tracked_box`). La cámara busca la cara solo en un cuadrado de 5 caras de lado alrededor de la que encontró la clasificación (`face_region`): ahí el detector ve una cámara web chica, y si no la ve, el recorte queda fijo en ese lugar.
+6. **Armado** (`AutoLayout.compose`). Cada escena se arma con su layout sobre su tramo de la fuente (`clip.subclipped`) y los tramos se concatenan. Los tramos cubren el clip entero sin huecos. El audio es el del clip original, sin cortes. Los subtítulos los pone `compose_clip` después, sobre el clip armado, con las mismas garantías de `fit_subtitle`. Con una sola escena no hay concatenación.
+
+`AutoLayout` no lee `use_facetracking` (como `active`): seguir la cara es parte del diseño, y la web muestra el switch «Seguir caras» prendido y deshabilitado. Tampoco lee la cámara manual, `camera_selection_position` ni `gameplay_position`. Con `static=True` (la vista previa) las escenas se eligen igual y cada layout usa su recorte fijo. Registra `layout.auto scenes=<n> plan=<layout>:<inicio>-<fin>,...` (solo números y nombres de layout).
+
+**Costo de tiempo.** El análisis suma unos 0,3 s por segundo de clip en una máquina de 4 CPU (20 s de clip con 4 escenas: 6 s). Lo más caro es la segunda pasada de ventanas chicas en las escenas sin caras.
+
+**Límites conocidos.**
+
+- El detector es el de corto alcance de MediaPipe: una cara de perfil, tapada o muy lejos no se cuenta. La escena queda sin caras y sale con `blurred`: se ve entera, pero sin acercar a la persona.
+- Una persona grande delante de una pantalla con poco texto (cara de 15 % del alto o más y `edge_ratio` menor que 0,08) cuenta como una persona sola: `fill` sigue la cara y recorta la pantalla.
+- Una persona chica en un cuarto de paredes lisas con objetos puede contar como pantalla: sale con `screen_face`, que no recorta nada.
+- `versus` no sigue caras: muestra cada mitad de la fuente. Dos personas que no están una en cada mitad salen con `fill`.
+- Un cambio de escena a menos de 2 s de otro se ignora: ese tramo corto sale con el layout de la escena vecina.
+- Una foto de una cara dentro de una diapositiva cuenta como cara.
+- El plan no se guarda: cada render lo calcula de nuevo. Dos renders del mismo clip dan el mismo plan.
+- Si el análisis falla (`layout.auto_failed`), el clip entero sale con `blurred`. El render no falla.
 
 ## Flujo: face tracking v2
 
@@ -550,6 +610,7 @@ Borrar un proyecto no borra los archivos de sus clips ni sus miniaturas: hoy sol
 | `RENDER_STUCK_AFTER_SECONDS` | el hard limit mayor (`RENDER_SEGMENTS_TIME_LIMIT` o `RENDER_CLIP_TIME_LIMIT`) + `900` | Tiempo sin inicio, aprobación ni re-encolado tras el cual `recover_stuck_renders` da por trabado un paper edit o un render clip por clip. Nunca menos que eso: un valor menor del entorno se ignora. |
 | `CELERY_BEAT_SCHEDULE` | `recover-stuck-renders` cada 15 min | Corre `recover_stuck_renders` si hay un proceso beat. Sin beat, el comando desde cron. |
 | `PIPELINE_LOCK_TTL` | `300` | TTL del lock del proyecto que toma el paper edit, renovado por heartbeat: cuánto espera la re-entrega de un worker muerto. |
+| `AI_AUTO_LAYOUT_ENABLED` | `False` | Habilita el layout `auto` (diseño automático por escena). Apagado, `/pricing/` devuelve `auto_layout_enabled: false`, la web no lo ofrece y la API lo rechaza (400 `auto_layout_disabled`). |
 | `TRANSCRIPTION_BACKEND` | `'groq'` | Backend de esa transcripción cuando V2 está habilitado. |
 | `FONTS_DIR` | `<BASE_DIR>/assets/fonts` | Fuente `Montserrat-Bold.ttf` de los subtítulos. |
 | `MEDIA_ROOT` | `<BASE_DIR>/media` | Archivos temporales del render. |

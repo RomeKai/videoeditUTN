@@ -118,6 +118,8 @@ export const PRICING = {
   upload_extensions: ['.mp4', '.mov', '.avi'],
   selection_criteria_max_chars: 300,
   prompt_max_chars: 1000,
+  // The mock backend has «Diseño automático por escena» on, so the option can be tried; a test turns it off.
+  auto_layout_enabled: true as boolean,
 } as const;
 
 export const TOKEN_PACKAGES = {

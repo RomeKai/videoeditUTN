@@ -6,6 +6,7 @@ from rest_framework import serializers
 from rest_framework.fields import empty
 from rest_framework.exceptions import APIException
 from .models import VideoProject, VideoClip, ClipLayer, BrandKit, normalize_color
+from .services.layout_auto import AUTO_LAYOUT, AUTO_LAYOUT_DISABLED, auto_layout_enabled
 from .services.ai.selection_criteria import (
     MAX_SELECTION_CRITERIA_CHARS,
     normalize_selection_criteria,
@@ -516,6 +517,18 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {'layout': f"Layout inválido. Opciones: {', '.join(VideoProject.Layout.values)}."}
             )
+        if value == AUTO_LAYOUT and not auto_layout_enabled():
+            raise serializers.ValidationError({'layout': AUTO_LAYOUT_DISABLED}, code='auto_layout_disabled')
+        return value
+
+    def validate_render_layout(self, value):
+        # «Diseño automático por escena» is opt-in per deployment (AI_AUTO_LAYOUT_ENABLED).
+        # A project that already has it keeps it: sending the same value changes nothing.
+        if (
+            value == AUTO_LAYOUT and not auto_layout_enabled()
+            and getattr(self.instance, 'render_layout', None) != AUTO_LAYOUT
+        ):
+            raise serializers.ValidationError(AUTO_LAYOUT_DISABLED, code='auto_layout_disabled')
         return value
 
     def validate_video_url(self, value):

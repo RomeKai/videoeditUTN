@@ -1,8 +1,10 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { API_URL } from '@/api/config';
 import { server } from '@/api/mocks/server';
-import { USER_IDS } from '@/api/mocks/seed';
+import { PRICING, USER_IDS } from '@/api/mocks/seed';
 import { loadDb } from '@/api/mocks/state';
 import { NewProjectScreen } from './NewProjectScreen';
 import { DEFAULT_CONFIG, saveLastConfig } from './new-project-config';
@@ -207,6 +209,35 @@ describe('C1 · Nuevo proyecto', () => {
       await user.selectOptions(kit, name);
       expect(within(side).getByTestId('cost-total')).toHaveTextContent('1.944');
     }
+  });
+
+  it('layout: «Automático (IA)» aparece si /pricing/ dice que está habilitado, y siempre sigue caras', async () => {
+    const user = await open('estudio-norte');
+    await user.click(screen.getByRole('button', { name: /^Estilo/ }));
+    const auto = screen.getByRole('radio', { name: 'Automático (IA)' });
+    expect(auto).not.toBeChecked(); // nunca es el layout por defecto
+
+    await user.click(auto);
+    expect(screen.getByText(/cada escena con el layout que le conviene/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Avanzado/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Inteligencia/ }));
+    const faces = screen.getByRole('switch', { name: 'Seguir caras' });
+    expect(faces).toBeChecked();
+    expect(faces).toBeDisabled();
+  });
+
+  it.each([
+    ['apagado', { ...PRICING, auto_layout_enabled: false }],
+    ['un backend anterior al campo', (({ auto_layout_enabled: _omitted, ...rest }) => rest)(PRICING)],
+  ])('layout: sin «Automático (IA)» en /pricing/ (%s) no se ofrece ni queda elegido', async (_case, pricing) => {
+    server.use(http.get(`${API_URL}/api/v1/pricing/`, () => HttpResponse.json(pricing)));
+    // Una configuración recordada con `auto` (de cuando estaba habilitado) vuelve a «Llenar».
+    saveLastConfig(USER_IDS.lucia, { ...DEFAULT_CONFIG, render_layout: 'auto' });
+    const user = await open('estudio-norte');
+    await user.click(screen.getByRole('button', { name: /^Estilo/ }));
+    expect(screen.getByRole('radio', { name: 'Versus' })).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Automático (IA)' })).not.toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Llenar' })).toBeChecked();
   });
 
   it('layout: el bloque Avanzado aparece solo con Dividido o Versus', async () => {

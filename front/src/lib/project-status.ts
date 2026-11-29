@@ -250,6 +250,7 @@ export const LABELS = {
     cinematic: 'Cinemático',
     podcast: 'Podcast',
     trending: 'Trending',
+    auto: 'Automático (IA)',
   },
   intelligence_level: { fast: 'Rápido', smart: 'Inteligente' },
   subtitle_size: { small: 'Chico', medium: 'Mediano', large: 'Grande' },

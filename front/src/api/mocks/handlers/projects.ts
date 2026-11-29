@@ -191,6 +191,8 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
 
   const speakerTracking = truthy(form.get('speaker_tracking'));
   const layout = (get('render_layout') ?? get('layout') ?? (speakerTracking ? 'active' : 'fill')) as MockProject['render_layout'];
+  // VideoProjectSerializer.validate_render_layout: `auto` only with AI_AUTO_LAYOUT_ENABLED.
+  if (layout === 'auto' && !PRICING.auto_layout_enabled) throw badRequest({ render_layout: ['El diseño automático por escena no está habilitado.'] });
   const number = (key: string, fallback: number) => (get(key) === null ? fallback : Number(get(key)));
   const bool = (key: string, fallback: boolean) => (form.get(key) === null ? fallback : truthy(form.get(key)));
   const maxClips = get('max_clips');

@@ -57,6 +57,8 @@ export const Pricing = z.object({
   selection_criteria_max_chars: z.number().int().positive(),
   /** prompt_max_chars() */
   prompt_max_chars: z.number().int().positive(),
+  /** Setting AI_AUTO_LAYOUT_ENABLED: whether the layout `auto` («Automático (IA)») is offered. A backend older than the field does not offer it. */
+  auto_layout_enabled: z.boolean().default(false),
 });
 export type Pricing = z.infer<typeof Pricing>;
 

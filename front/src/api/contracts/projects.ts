@@ -50,7 +50,12 @@ export type IntelligenceLevel = z.infer<typeof IntelligenceLevel>;
 export const AspectRatio = z.enum(['9:16', '1:1', '16:9']);
 export type AspectRatio = z.infer<typeof AspectRatio>;
 
-export const Layout = z.enum(['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending']);
+/**
+ * `auto` is «Diseño automático por escena» (back/apps/videos/services/layout_auto): each scene of a clip gets its own
+ * layout. Only with `auto_layout_enabled` in /pricing/ (setting AI_AUTO_LAYOUT_ENABLED); without it the creation, the
+ * PATCH and the rerender answer 400 on `render_layout` (code `auto_layout_disabled`). A prompt never chooses it.
+ */
+export const Layout = z.enum(['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending', 'auto']);
 export type Layout = z.infer<typeof Layout>;
 
 export const Position = z.enum(['left', 'center', 'right']);

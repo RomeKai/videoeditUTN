@@ -27,6 +27,7 @@ import {
   buildCreateBody,
   buildPromptBody,
   configFromProject,
+  offeredLayout,
   loadLastConfig,
   matchesPreset,
   presetValuesOf,
@@ -262,6 +263,7 @@ export function NewProjectScreen() {
   const defaultKit = brandKits.find((item) => item.is_default) ?? null;
   const kit = config.brand_kit === undefined ? defaultKit : (brandKits.find((item) => item.id === config.brand_kit) ?? null);
   const seoAllowed = plan ? plan.has_seo_optimization : true;
+  const autoLayout = pricing?.auto_layout_enabled ?? false;
   const effective = useMemo<ProjectConfig>(
     () => ({
       ...config,
@@ -269,8 +271,10 @@ export function NewProjectScreen() {
       render_resolution: isLink || !planAllowsResolution(plan, config.render_resolution) ? '720p' : config.render_resolution,
       use_seo: seoAllowed && config.use_seo,
       brand_kit: kit?.id ?? null,
+      // «Automático (IA)» only where the backend offers it: a copied or remembered configuration falls back to the default.
+      render_layout: offeredLayout(config.render_layout, autoLayout),
     }),
-    [config, singleBlock, isLink, plan, seoAllowed, kit],
+    [config, singleBlock, isLink, plan, seoAllowed, kit, autoLayout],
   );
   const single = effective.project_type === 'single_edit';
 
@@ -781,6 +785,7 @@ export function NewProjectScreen() {
                 plans={plans}
                 seoCost={seoCost}
                 seoMarked={marked === 'seo'}
+                autoLayout={autoLayout}
               />
             </>
           )}

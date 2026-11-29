@@ -6,9 +6,13 @@ import {
   buildCreateBody,
   buildPromptBody,
   configFromProject,
+  followsFaces,
+  LAYOUTS,
   loadLastConfig,
   manualCameraActive,
   matchesPreset,
+  offeredLayout,
+  offeredLayouts,
   presetValuesOf,
   sanitizeConfig,
   saveLastConfig,
@@ -186,5 +190,22 @@ describe('opciones de los layouts nuevos', () => {
       expect(manualCameraActive(config({ render_layout, manual_camera: true, manual_camera_zoom: 1.2 }))).toBe(true);
     }
     expect(manualCameraActive(config({ render_layout: 'trending', manual_camera: true, manual_camera_zoom: 1.2 }))).toBe(false);
+  });
+
+  it('«Automático (IA)» se ofrece solo si el backend lo tiene prendido', () => {
+    expect(LAYOUTS).not.toContain('auto');
+    expect(offeredLayouts(false)).toEqual(LAYOUTS);
+    expect(offeredLayouts(true)).toEqual(['auto', ...LAYOUTS]);
+    // Una configuración copiada o recordada con `auto` vuelve al layout por defecto donde no se ofrece.
+    expect(offeredLayout('auto', false)).toBe('fill');
+    expect(offeredLayout('auto', true)).toBe('auto');
+    expect(offeredLayout('versus', false)).toBe('versus');
+    expect(DEFAULT_CONFIG.render_layout).not.toBe('auto');
+  });
+
+  it('«Automático (IA)» siempre sigue caras y no tiene cámara manual', () => {
+    expect(followsFaces(config({ render_layout: 'auto', use_facetracking: false }))).toBe(true);
+    expect(buildCreateBody(file, config({ render_layout: 'auto', use_facetracking: false })).use_facetracking).toBe(true);
+    expect(manualCameraActive(config({ render_layout: 'auto', manual_camera: true, manual_camera_zoom: 1.2 }))).toBe(false);
   });
 });

@@ -141,6 +141,8 @@ class VideoProject(models.Model):
         CINEMATIC = 'cinematic', 'Cinemático'
         PODCAST = 'podcast', 'Podcast (2 Personas)'
         TRENDING = 'trending', 'Trending'
+        # Diseño automático por escena (services/layout_auto). Solo con AI_AUTO_LAYOUT_ENABLED.
+        AUTO = 'auto', 'Automático (IA)'
 
     class PipCorner(models.TextChoices):
         BOTTOM_RIGHT = 'bottom-right', 'Abajo a la derecha'

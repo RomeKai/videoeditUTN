@@ -243,9 +243,13 @@ export function subtitlesSummary(config: ProjectConfig, brandColor?: string | nu
   ].join(' · ');
 }
 
-/** The layout "Quien habla" always follows faces to know who is speaking. */
+/** The layouts that always follow faces: "Quien habla" to know who is speaking, and "Automático (IA)" as part of its design. */
+export function alwaysFollowsFaces(layout: Layout): boolean {
+  return layout === 'active' || layout === 'auto';
+}
+
 export function followsFaces(config: Pick<ProjectConfig, 'render_layout' | 'use_facetracking'>): boolean {
-  return config.render_layout === 'active' || config.use_facetracking;
+  return alwaysFollowsFaces(config.render_layout) || config.use_facetracking;
 }
 
 /** Layouts with a camera pane: the manual camera applies to them. */
@@ -288,7 +292,21 @@ export const LAYOUT_HINTS: Record<Layout, string> = {
   cinematic: 'Cinemático: una franja 2.35:1 con bandas negras, como en el cine.',
   podcast: 'Podcast: dos personas, una en cada mitad, y cada una seguida por separado.',
   trending: 'Trending: el video con un borde de gradiente que gira y un texto arriba.',
+  auto: 'Automático (IA): cada escena con el layout que le conviene. Una persona llena el cuadro, dos van una en cada mitad y las pantallas se ven enteras.',
 };
+
+/** The layouts of the picker, in its order. `auto` is not here: it is offered only when the backend says so. */
+export const LAYOUTS: Layout[] = ['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending'];
+
+/** The layouts a screen may offer: `auto` first, and only with `auto_layout_enabled` of /pricing/. */
+export function offeredLayouts(autoLayoutEnabled: boolean): Layout[] {
+  return autoLayoutEnabled ? ['auto', ...LAYOUTS] : LAYOUTS;
+}
+
+/** The layout of a configuration where `auto` may not be offered (a copied project, the remembered one): then `fill`, the default. */
+export function offeredLayout(layout: Layout, autoLayoutEnabled: boolean): Layout {
+  return layout === 'auto' && !autoLayoutEnabled ? 'fill' : layout;
+}
 
 /** Configuration of an existing project, for "Crear de nuevo" and "Duplicar configuración". */
 export function configFromProject(project: Project): ProjectConfig {

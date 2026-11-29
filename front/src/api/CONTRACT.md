@@ -1657,6 +1657,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `upload_extensions` | string[] |
 | `selection_criteria_max_chars` | number |
 | `prompt_max_chars` | number |
+| `auto_layout_enabled` (opcional) | boolean |
 
 **PurchaseStatus:** "pending" \| "approved" \| "rejected"
 
@@ -2063,7 +2064,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 
 **IntelligenceLevel:** "fast" \| "smart"
 
-**Layout:** "fill" \| "fit" \| "blurred" \| "split" \| "pip" \| "versus" \| "active" \| "reaction" \| "cinematic" \| "podcast" \| "trending"
+**Layout:** "fill" \| "fit" \| "blurred" \| "split" \| "pip" \| "versus" \| "active" \| "reaction" \| "cinematic" \| "podcast" \| "trending" \| "auto"
 
 **LinkProbe**
 
