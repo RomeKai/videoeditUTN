@@ -1,8 +1,9 @@
 """
 How much a request may weigh, by route.
 
-- The video of a project (create, from-prompt; a PUT or PATCH never replaces it,
-  but its route keeps the same cap): ``MAX_UPLOAD_BYTES`` (2 GB unless the environment says otherwise).
+- The video of a project (create, from-prompt): ``MAX_UPLOAD_BYTES`` (2 GB
+  unless the environment says otherwise). A PUT or PATCH of the project never
+  takes a file, so it is any other request.
   ``GET /api/v1/pricing/`` gives it to the browser (``upload_max_size_bytes``),
   which checks the file before sending it.
 - The files of a brand kit (create, PUT, PATCH): each one its own cap
@@ -22,7 +23,7 @@ never reads more than the Content-Length says, and nothing without one. The
 file itself is checked again where it is validated, before anything is done
 with it: ``VideoProjectSerializer.validate_source_file`` on create (the same 413,
 before ffprobe, the storage and the reservation; an update that sends a file is a 400
-before that) and ``BrandKitSerializer`` (a 400 on
+on the field, or the 413 ``request_too_large`` of any other request over 5 MB) and ``BrandKitSerializer`` (a 400 on
 the field). The proxy in front lets through the same by route (the demo's
 ``docker/demo/nginx.conf``).
 """
@@ -55,7 +56,7 @@ BRAND_KIT_FILE_MAX_BYTES = {
 
 # (url name, method) of the routes that take a file.
 VIDEO_UPLOAD_ROUTES = frozenset({
-    ('project-list', 'POST'), ('project-from-prompt', 'POST'), ('project-detail', 'PUT'), ('project-detail', 'PATCH'),
+    ('project-list', 'POST'), ('project-from-prompt', 'POST'),
 })
 BRAND_KIT_ROUTES = frozenset({('brandkit-list', 'POST'), ('brandkit-detail', 'PUT'), ('brandkit-detail', 'PATCH')})
 
