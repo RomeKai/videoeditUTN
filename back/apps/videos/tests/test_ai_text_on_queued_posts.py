@@ -343,8 +343,35 @@ class TypedWhileTheTextIsGeneratedTests(QueuedPostHarness, TestCase):
         with patch.object(dispatch_scheduled_posts_batch, "apply_async"):
             self.save(caption="", replaces_ai_text=True, publish_at=None)
 
-        self.assertFalse(self.post.caption_cleared)
+        self.assertEqual((self.post.caption_cleared, self.post.hashtags_cleared), (False, False))
         self.assertEqual(self.dispatch(), Status.SCHEDULED)
+        self.assertEqual(self.run_task(), "SEO Success")
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+        self.assertEqual(self.publish(), compose_caption(CAPTION, TAGS))
+
+    def test_a_caption_marked_removed_before_does_not_let_it_out_empty(self):
+        """Review of #223: the caption was marked removed by an earlier save (with hashtags of the
+        person's); emptying the hashtags then, with or without the caption in the PATCH, left the
+        mark and the post went out with `''`."""
+        for name, body in (
+            ("both parts", {"caption": "", "hashtags": [], "replaces_ai_text": True}),
+            ("only the hashtags", {"hashtags": [], "replaces_ai_text": True}),
+            ("only the hashtags, no flag", {"hashtags": []}),
+        ):
+            with self.subTest(name):
+                self.set_post(
+                    status=Status.DRAFT, seo_requested_at=timezone.now(), caption="", hashtags=[],
+                    caption_cleared=False, hashtags_cleared=False, text_edited_at=None,
+                )
+                self.save(caption="", hashtags=["mio"], replaces_ai_text=True)
+                self.assertTrue(self.post.caption_cleared)
+
+                with patch.object(dispatch_scheduled_posts_batch, "apply_async"):
+                    shown = self.save(publish_at=None, **body)
+
+                self.assertEqual((shown["status"], shown["seo_status"]), ("SCHEDULED", "pending"))
+                self.assertEqual((self.post.caption_cleared, self.post.hashtags_cleared), (False, False))
+                self.assertEqual(self.dispatch(), Status.SCHEDULED)
 
     def test_without_the_flag_an_empty_part_still_means_the_ais(self):
         """A form opened while the text was generated (review of #214) must not erase it."""

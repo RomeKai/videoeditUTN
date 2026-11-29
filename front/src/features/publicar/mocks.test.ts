@@ -151,6 +151,24 @@ describe('contrato de publicar: borradores y texto con IA', () => {
     expect(landed.hashtags.length).toBeGreaterThan(0);
   });
 
+  it.each([
+    ['las dos partes', { caption: '', hashtags: [], replaces_ai_text: true }],
+    ['solo los hashtags', { hashtags: [] }],
+  ])('un caption marcado como quitado antes no deja salir vacío al vaciar %s: el post espera el texto de la IA, como el backend (revisión de #223)', async (_case, body) => {
+    const tiktok = { privacy_level: 'SELF_ONLY' as const, allow_comment: false, allow_duet: false, allow_stitch: false, brand_organic: false, branded_content: false };
+    const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'TIKTOK', draft: true } });
+    await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: '', hashtags: ['mio'], replaces_ai_text: true } });
+
+    const sent = await apiCall(social.updatePost, { params: { id: draft.id }, body: { ...body, publish_at: null, tiktok } });
+    expect([sent.seo_status, sent.caption, sent.hashtags]).toEqual(['pending', '', []]);
+    advance(3000);
+
+    const landed = await apiCall(social.getPost, { params: { id: draft.id } });
+    expect(landed.caption).toBe(landed.generated_caption);
+    expect(landed.caption).not.toBe('');
+    expect(landed.hashtags.length).toBeGreaterThan(0);
+  });
+
   it('una pestaña con la web anterior (sin `replaces_ai_text`) no trae de vuelta lo que se quitó (re-revisión de #214)', async () => {
     const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'INSTAGRAM_REELS', draft: true } });
     advance(3000);

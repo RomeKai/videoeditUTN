@@ -79,6 +79,8 @@ describe('E1 · Publicar', () => {
     fireEvent.change(privacy, { target: { value: 'PUBLIC_TO_EVERYONE' } });
     expect(within(panel).getByRole('tab', { name: /TikTok/ })).toHaveTextContent('Listo');
     expect(publishButton()).toBeEnabled();
+    // The suggested text is on screen: what goes out is what the panel showed.
+    expect(await within(panel).findByText('Sugerido por IA')).toBeInTheDocument();
     fireEvent.click(publishButton());
 
     await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
@@ -144,45 +146,75 @@ describe('E1 · Publicar', () => {
     expect(out[0]?.hashtags).toEqual([]);
   });
 
-  it.each([
-    ['el borrador llega con el panel abierto: vuelve «Generando texto…»', false],
-    ['«Publicar» antes de que el borrador llegue', true],
-  ])('escribir y borrar antes de que exista el borrador no deja un texto propio vacío: %s (revisión de #222)', async (_case, submitFirst) => {
+  /** Holds the creation of the helper draft, then lets the mocked API answer. */
+  const holdDraftCreation = () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => (release = resolve));
-    let asked = false;
+    const state = { asked: false, release: () => release() };
     server.use(
-      // Holds the helper draft's creation, then lets the mocked API answer.
       http.post('http://localhost:8000/api/v1/scheduled-posts/', async ({ request }) => {
         if (!((await request.clone().json()) as { draft?: boolean }).draft) return undefined;
-        asked = true;
+        state.asked = true;
         await held;
         return undefined;
       }),
     );
-    const { panel, onClose } = await openPanel([CLIPS.third], undefined, ['TIKTOK']);
-    await waitFor(() => expect(asked).toBe(true));
-    fireEvent.change(within(panel).getByLabelText('Caption'), { target: { value: 'x' } });
-    fireEvent.change(within(panel).getByLabelText('Caption'), { target: { value: '' } });
-    fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
+    return state;
+  };
+  /** The bodies of the PATCHes sent from now on. */
+  const patches = () => {
     const sent: Array<Record<string, unknown>> = [];
     const listener = ({ request }: { request: Request }) => {
       if (request.method === 'PATCH') void request.clone().json().then((body: Record<string, unknown>) => sent.push(body));
     };
     server.events.on('request:start', listener);
-    if (submitFirst) {
-      fireEvent.click(publishButton());
-      release();
-    } else {
-      release();
-      // The draft arrives pending: the empty text is not the person's, so the panel waits for the AI's.
-      expect(await within(panel).findByText('Generando texto…')).toBeInTheDocument();
-      fireEvent.click(publishButton());
-    }
+    return { sent, stop: () => server.events.removeListener('request:start', listener) };
+  };
+  const typeAndErase = (panel: HTMLElement) => {
+    fireEvent.change(within(panel).getByLabelText('Caption'), { target: { value: 'x' } });
+    fireEvent.change(within(panel).getByLabelText('Caption'), { target: { value: '' } });
+  };
+
+  it('escribir y borrar antes de que exista el borrador no deja un texto propio vacío: vuelve «Generando texto…», el texto que llega se muestra y sale ese (revisiones de #222 y #223)', async () => {
+    const hold = holdDraftCreation();
+    const { panel, onClose, client } = await openPanel([CLIPS.third], undefined, ['TIKTOK']);
+    await waitFor(() => expect(hold.asked).toBe(true));
+    typeAndErase(panel);
+    fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
+    hold.release();
+    // The draft arrives pending: the empty text is not the person's, so the panel waits for the AI's.
+    expect(await within(panel).findByText('Generando texto…')).toBeInTheDocument();
+
+    // The text lands with the panel open: the box shows it as the AI's, never an empty «Editado por vos».
+    finishSeo();
+    await client.invalidateQueries();
+    expect(await within(panel).findByText('Sugerido por IA')).toBeInTheDocument();
+    expect((within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value).toMatch(/^Lo mejor de «/);
+    expect(within(panel).queryByText('Editado por vos')).toBeNull();
+
+    const { sent, stop } = patches();
+    fireEvent.click(publishButton());
     await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
-    server.events.removeListener('request:start', listener);
+    stop();
     expect(sent).toHaveLength(1);
-    // No empty text of their own goes with it: the backend waits for the AI text.
+    expect(String(sent[0]?.caption)).toMatch(/^Lo mejor de «/);
+    const out = db().posts.find((post) => post.video_clip === CLIPS.third && post.platform === 'TIKTOK');
+    expect(out?.caption).toMatch(/^Lo mejor de «/);
+    expect(out?.hashtags.length).toBeGreaterThan(0);
+  });
+
+  it('escribir y borrar y «Publicar» antes de que el borrador llegue: no manda un texto vacío, el backend espera el de la IA (revisión de #222)', async () => {
+    const hold = holdDraftCreation();
+    const { panel, onClose } = await openPanel([CLIPS.third], undefined, ['TIKTOK']);
+    await waitFor(() => expect(hold.asked).toBe(true));
+    typeAndErase(panel);
+    fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
+    const { sent, stop } = patches();
+    fireEvent.click(publishButton());
+    hold.release();
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
+    stop();
+    expect(sent).toHaveLength(1);
     expect(sent[0]).not.toHaveProperty('caption');
     expect(sent[0]).not.toHaveProperty('hashtags');
     expect(sent[0]).not.toHaveProperty('replaces_ai_text');
@@ -190,6 +222,56 @@ describe('E1 · Publicar', () => {
     const out = db().posts.find((post) => post.video_clip === CLIPS.third && post.platform === 'TIKTOK');
     expect(out?.caption).toMatch(/^Lo mejor de «/);
     expect(out?.hashtags.length).toBeGreaterThan(0);
+  });
+
+  it('con un texto de la IA para reusar, escribir y borrar antes de que el borrador llegue no lo tapa: se muestra y sale ese (revisión de #223)', async () => {
+    const hold = holdDraftCreation();
+    // A clip whose TikTok text already exists: its draft comes back with it at once.
+    const { panel, onClose } = await openPanel([CLIPS.first], undefined, ['TIKTOK']);
+    await waitFor(() => expect(hold.asked).toBe(true));
+    typeAndErase(panel);
+    fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
+    hold.release();
+    expect(await within(panel).findByText('Sugerido por IA')).toBeInTheDocument();
+    const shown = (within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value;
+    expect(shown).not.toBe('');
+    expect(within(panel).queryByText('Editado por vos')).toBeNull();
+
+    const { sent, stop } = patches();
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
+    stop();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.caption).toBe(shown);
+  });
+
+  it.each([
+    ['sin escribir nada', false],
+    ['después de escribir y borrar', true],
+  ])('«Publicar» %s antes de que llegue un borrador con texto reusado no manda un texto que la pantalla no mostró: lo muestra y pide tocar de nuevo (revisión de #223)', async (_case, erase) => {
+    const hold = holdDraftCreation();
+    const { panel, onClose } = await openPanel([CLIPS.first], undefined, ['TIKTOK']);
+    await waitFor(() => expect(hold.asked).toBe(true));
+    if (erase) typeAndErase(panel);
+    fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
+    expect((within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value).toBe('');
+    const { sent, stop } = patches();
+    fireEvent.click(publishButton());
+    hold.release();
+
+    expect(await screen.findByText('Llegó el texto sugerido: revisalo y tocá Publicar de nuevo.')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    expect(postsOf(CLIPS.first, 'DRAFT').filter((post) => post.platform === 'TIKTOK')).toHaveLength(1);
+    await waitFor(() => expect((within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value).not.toBe(''));
+    const shown = (within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value;
+
+    await waitFor(() => expect(publishButton()).toBeEnabled());
+    fireEvent.click(publishButton());
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
+    stop();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.caption).toBe(shown);
   });
 
   it.each([
@@ -348,6 +430,11 @@ describe('E1 · Publicar', () => {
     fireEvent.change(within(panel).getByLabelText('Quién puede ver estos videos'), { target: { value: 'PUBLIC_TO_EVERYONE' } });
     // What was scheduled before: the seed has posts at "now + N days", which fall at 18:00 too when the test runs at that hour.
     const before = new Set(db().posts.filter((post) => post.status === 'SCHEDULED').map((post) => post.id));
+    // The helper drafts are created one by one: each suggested text is on screen before sending.
+    await waitFor(() => expect(db().posts.filter((post) => post.status === 'DRAFT' && post.platform === 'TIKTOK')).toHaveLength(3));
+    for (const draft of db().posts.filter((post) => post.status === 'DRAFT' && post.platform === 'TIKTOK' && post.caption)) {
+      await waitFor(() => expect(panel).toHaveTextContent(draft.caption));
+    }
     fireEvent.click(publishButton('Programar'));
     await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
 

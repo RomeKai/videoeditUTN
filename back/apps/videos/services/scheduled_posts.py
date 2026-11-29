@@ -940,10 +940,7 @@ def update_post(workspace, post_id, data):
         # (`replaces_ai_text`) is theirs, and the text that lands later never fills it (review of
         # #222: a caption typed before the text landed went out with AI hashtags nobody saw).
         # With neither a text nor a request, `replaces_ai_text` is ignored, as before.
-        # Both parts empty while the text is on its way is not a text of the person's (typed and erased
-        # before the draft's text landed): nothing is marked, so the post keeps waiting for the AI text
-        # (waits_for_ai_text) instead of going out empty without `allow_empty_text` (review of #218).
-        on_its_way = seo_request_pending(post, now) and bool(caption or hashtags)
+        on_its_way = seo_request_pending(post, now)
         if 'caption' in data:
             post.caption = data['caption']
             over_ai_text = replaces and (bool(post.generated_caption) or on_its_way)
@@ -954,6 +951,13 @@ def update_post(workspace, post_id, data):
             over_ai_text = replaces and (bool(post.generated_hashtags) or on_its_way)
             post.hashtags_cleared = not post.hashtags and (over_ai_text or post.hashtags_cleared)
             fields += ['hashtags', 'hashtags_cleared']
+        if on_its_way and not (post.caption or post.hashtags or post.generated_caption or post.generated_hashtags):
+            # Nothing of the person's is left while the first text is on its way (typed and erased
+            # before it landed, in one PATCH or in two): no part is theirs, also one marked before.
+            # The post keeps waiting for the AI text (waits_for_ai_text) instead of going out empty
+            # without `allow_empty_text` (reviews of #218 and #223).
+            post.caption_cleared = post.hashtags_cleared = False
+            fields += ['caption_cleared', 'hashtags_cleared']
         edited = 'caption' in data or 'hashtags' in data
         if edited:
             # The user's text wins over a "Regenerar" asked for before it: the task keeps it
