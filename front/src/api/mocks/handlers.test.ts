@@ -1346,6 +1346,51 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     expect([after.editing_style, after.brand_kit, after.brand_kit_name]).toEqual(['hormozi', kit.id, kit.name]);
   });
 
+  it('el mismo color con otras mayúsculas no es un cambio de estilo, y un segundo click con kit es el 409 de cualquier render', async () => {
+    withoutPosts('Vlog Mendoza');
+    const project = projectByTitle('Vlog Mendoza');
+    const kit = otherKit(project);
+    const movements = loadDb().transactions.length;
+    for (const style of [{ trending_color: project.trending_color.toLowerCase() }, { subtitle_color: project.subtitle_color.toLowerCase() }]) {
+      const error = await fail(apiCall(projects.rerenderProject, { params: { id: project.id }, body: { brand_kit: kit.id, ...style } }));
+      expect([error.status, error.code]).toEqual([400, 'brand_kit_not_rendered']);
+    }
+    expect(loadDb().transactions).toHaveLength(movements);
+
+    // Another color is a change, stored in capitals.
+    const body = { brand_kit: kit.id, subtitle_color: '#00ff80' };
+    await apiCall(projects.rerenderProject, { params: { id: project.id }, body });
+    expect((await apiCall(projects.getProject, { params: { id: project.id } })).subtitle_color).toBe('#00FF80');
+    // The second click: the style is saved now, but it never reads «no cuesta tokens» while it renders.
+    const second = await fail(apiCall(projects.rerenderProject, { params: { id: project.id }, body }));
+    expect(second.status).toBe(409);
+    expect(loadDb().transactions).toHaveLength(movements + 1);
+  });
+
+  it('un clip cuyo render con otro estilo falla conserva su archivo y queda con style_outdated', async () => {
+    withoutPosts('Vlog Mendoza');
+    const project = projectByTitle('Vlog Mendoza');
+    const before = await apiCall(projects.getProject, { params: { id: project.id } });
+    expect([before.render_outdated, before.clips.some((clip) => clip.style_outdated)]).toEqual([false, false]);
+    const delivered = project.clips.filter((clip) => clip.status === 'completed' || clip.status === 'published');
+    const loser = delivered[0] as (typeof delivered)[number];
+
+    await apiCall(projects.rerenderProject, { params: { id: project.id }, body: { render_layout: project.render_layout === 'blurred' ? 'fit' : 'blurred' } });
+    edit('Vlog Mendoza', (item) => {
+      for (const clip of item.clips) if (clip.id === loser.id) clip._renderFails = true;
+    });
+    // Nothing is outdated while it renders.
+    expect((await apiCall(projects.getProject, { params: { id: project.id } })).render_outdated).toBe(false);
+    advance(SIM.claimMs + SIM.clipMs * (project.clips.length + 1));
+
+    const after = await apiCall(projects.getProject, { params: { id: project.id } });
+    expect(after.status).not.toBe('rendering');
+    expect(after.render_outdated).toBe(true);
+    expect(after.clips.filter((clip) => clip.style_outdated).map((clip) => clip.id)).toEqual([loser.id]);
+    const row = (await apiCall(projects.listProjects, { query: {} })).results.find((item) => item.id === project.id);
+    expect(row?.render_outdated).toBe(true);
+  });
+
   it('el PATCH del proyecto cambia el brand kit gratis, también mientras renderiza, y solo con un kit de su workspace', async () => {
     const project = projectByTitle('Charla en la UTN');
     const failed = project.clips.find((clip) => clip.status === 'failed');
