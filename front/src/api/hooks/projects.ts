@@ -178,6 +178,25 @@ export function useRerenderProject(id: string) {
   });
 }
 
+/**
+ * «Detener render»: the clips still in the queue are not rendered (their tokens come back); the ones
+ * already rendering finish and are charged. A 409 `not_rendering` means it had already ended: the
+ * project is refreshed all the same.
+ */
+export function useStopRender(id: string) {
+  const queryClient = useQueryClient();
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: keys.projects.all }),
+      queryClient.invalidateQueries({ queryKey: keys.billing.all }),
+    ]);
+  return useMutation({
+    mutationFn: () => apiCall(contract.stopProjectRender, { params: { id } }),
+    onSuccess: refresh,
+    onError: refresh,
+  });
+}
+
 export function useProjectActivity(id: string | null | undefined) {
   return useScopedQuery({
     queryKey: keys.projects.activity(id ?? ''),

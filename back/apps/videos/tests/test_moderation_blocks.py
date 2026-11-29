@@ -51,8 +51,10 @@ def client_with(*responses):
 
 
 def long_text(blocks, block_chars=10000):
-    word = "palabra "
-    return (word * (block_chars // len(word))) * blocks
+    # Every block is a different text: a block that passed is remembered by its
+    # hash, so an identical one would not be sent again.
+    words = [f"palabra{index} " for index in range(blocks)]
+    return "".join(word * (block_chars // len(word)) for word in words)
 
 
 class SplitIntoBlocksTests(SimpleTestCase):
@@ -121,8 +123,10 @@ class ModerationByBlocksTests(SimpleTestCase):
 @override_settings(OPENAI_API_KEY="test-key")
 class PerCategoryVerdictTests(SimpleTestCase):
     def check(self, response):
+        # A text of its own per check: one that passed is remembered by its hash.
+        self.checks = getattr(self, "checks", 0) + 1
         with patch(OPENAI_CLIENT, return_value=client_with(response)):
-            return AI_Security_Shield.check_content_safety("texto")
+            return AI_Security_Shield.check_content_safety(f"texto {self.checks}")
 
     def test_gaming_categories_are_measured_but_do_not_block(self):
         self.assertTrue(self.check(verdict(violence=True, harassment=True)))

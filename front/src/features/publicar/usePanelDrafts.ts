@@ -27,6 +27,11 @@ export interface PanelPair {
 export interface PanelDrafts {
   /** The drafts of every clip were read after the panel opened. */
   loaded: boolean;
+  /**
+   * A draft is being created, or one just created is not in this render yet. Its text (a reused AI text comes
+   * with the draft) is about to show: nothing goes out until it does, so what goes out is what the screen showed.
+   */
+  creating: boolean;
   /** Draft of the pair as rendered. */
   draftOf: (clipId: string, platform: Platform) => ScheduledPost | undefined;
   /** Draft of the pair as the cache has it right now (after `whenIdle()` it includes the ones just created). */
@@ -75,6 +80,8 @@ export function usePanelDrafts({ clipIds, wanted, enabled }: { clipIds: string[]
   const mine = useRef(new Map<string, { clip: string; workspace: string }>());
   const closed = useRef(false);
   const queue = useRef<Promise<void>>(Promise.resolve());
+  /** Pairs whose draft was asked for and did not come back yet. */
+  const [inFlight, setInFlight] = useState<ReadonlySet<PairKey>>(() => new Set());
   /** Counts the times the page came back from the back/forward cache: the drafts start over. */
   const [revived, setRevived] = useState(0);
 
@@ -158,22 +165,33 @@ export function usePanelDrafts({ clipIds, wanted, enabled }: { clipIds: string[]
       const key = pairKey(clipId, platform);
       if (requested.current.has(key) || read(clipId, platform)) continue;
       requested.current.add(key);
+      setInFlight((current) => new Set(current).add(key));
+      const landed = () =>
+        setInFlight((current) => {
+          const next = new Set(current);
+          next.delete(key);
+          return next;
+        });
       // One at a time: each draft is a write, and none is urgent.
       queue.current = queue.current.then(async () => {
         // The panel may have closed while the ones before were being created.
-        if (closed.current) return;
+        if (closed.current) return landed();
         let post: ScheduledPost;
         try {
           post = await actions.create({ video_clip: clipId, platform, draft: true });
         } catch {
           // Without a draft there is no suggestion: the user writes the text.
-          return;
+          return landed();
         }
         holdDraft({ id: post.id, clip: clipId, workspace: workspaceId });
         // It came back after the panel closed: nobody is going to use it.
-        if (closed.current) return discardOne(post.id, workspaceId);
+        if (closed.current) {
+          landed();
+          return discardOne(post.id, workspaceId);
+        }
         mine.current.set(post.id, { clip: clipId, workspace: workspaceId });
         put(post);
+        landed();
       });
     }
     // `wantedKey` stands for `wanted`.
@@ -207,9 +225,13 @@ export function usePanelDrafts({ clipIds, wanted, enabled }: { clipIds: string[]
     };
   }, [queryClient]);
 
+  // The cache gets a new draft before the render that shows it: until then it still counts as on its way.
+  const creating = inFlight.size > 0 || wanted.some(({ clipId, platform }) => read(clipId, platform)?.id !== draftOf(clipId, platform)?.id);
+
   return useMemo(
     () => ({
       loaded,
+      creating,
       draftOf,
       read,
       whenIdle: () => queue.current,
@@ -220,6 +242,6 @@ export function usePanelDrafts({ clipIds, wanted, enabled }: { clipIds: string[]
     }),
     // `draftOf` reads the query results of this render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [loaded, listed, queries.map((query) => query.dataUpdatedAt).join(','), read, put, drop, discardAll],
+    [loaded, creating, listed, queries.map((query) => query.dataUpdatedAt).join(','), read, put, drop, discardAll],
   );
 }

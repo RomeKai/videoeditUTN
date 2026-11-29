@@ -296,6 +296,18 @@ MODERATION_NON_BLOCKING_CATEGORIES = env.list(
     'MODERATION_NON_BLOCKING_CATEGORIES',
     default=['harassment', 'violence', 'self-harm', 'illicit'],
 )
+# Rate limit of the Moderation API. A 429 that is not `insufficient_quota` is waited out inside
+# the check (the provider's retry-after, 20 s without it, 60 s at most per wait) and the same
+# block retried, up to this many seconds of waiting per check; then it fails closed as before and
+# the task retries. Keep it well below PIPELINE_SOFT_TIME_LIMIT and the 600 s lock of the SEO
+# task. 0 = never wait.
+MODERATION_RATE_LIMIT_MAX_WAIT_SECONDS = env.float('MODERATION_RATE_LIMIT_MAX_WAIT_SECONDS', default=120.0)
+# Optional proactive pacing: at most this many moderation calls per minute across the workers
+# (counted in the cache). Empty or 0 = no pacing. A free-tier OpenAI key allows 3.
+MODERATION_MAX_RPM = int(env('MODERATION_MAX_RPM', default='') or 0)
+# A block that passed is remembered (keyed hash of text + model + policy, never the text) so a
+# retry checks only the blocks that are left. 0 = do not remember.
+MODERATION_PASSED_BLOCK_TTL_SECONDS = env.int('MODERATION_PASSED_BLOCK_TTL_SECONDS', default=3600)
 
 # AI Core V2 Model Configuration
 AI_DEFAULT_LLM_MODEL = env('AI_DEFAULT_LLM_MODEL', default='gemini/gemini-3.8-flash')

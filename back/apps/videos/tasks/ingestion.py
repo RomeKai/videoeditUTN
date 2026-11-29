@@ -1255,7 +1255,7 @@ CLIP_RENDER_SCOPE_KEY = 'clip_render_scope'
 RENDER_SCOPE_CLIP = 'clip'
 RENDER_SCOPE_PROJECT = 'project'
 # How each render closed, oldest first: ``{'reservation', 'scope', 'clips',
-# 'ready', 'failed', 'kept'}`` of the reservation that paid it, written by the
+# 'ready', 'failed', 'kept'}`` (plus ``'stopped'`` when someone stopped it) of the reservation that paid it, written by the
 # close of the fan-out (``_close_render_fan_out``) in the update that ends the
 # project. The clips it was for, how many ended delivered (``ready``, the
 # ones that kept the file they had included: ``kept``) and how many failed.
@@ -1269,6 +1269,16 @@ RENDER_OUTCOMES_KEPT = 50
 # that fails gives it back as it was (``_restore_rerendered_clips``). Dropped
 # once that render is settled and nothing is left to give back.
 CLIP_RENDER_PREVIOUS_KEY = 'clip_render_previous'
+# The renders someone stopped (views_clips.ProjectRenderStopView), oldest
+# first: ``{'reservation', 'clips', 'by', 'at'}``. The reservation that paid
+# the render, the clips that were still in the queue and were taken out of it
+# (FAILED before any worker claimed them: never rendered, never charged), who
+# stopped it and when. Written under the project row lock with the clips'
+# rows locked. The close of the fan-out counts them apart from the clips that
+# failed (``_render_outcome``: ``stopped``), so the activity and the bell say
+# the render was stopped, never that it failed. The newest RENDER_STOPS_KEPT stay.
+RENDER_STOPS_KEY = 'render_stops'
+RENDER_STOPS_KEPT = 50
 # pipeline_error_code of a failed project whose re-dispatch was refunded
 # because the broker did not take it (views_clips.ProjectRedispatchView): a
 # late copy of that message must not run what was given back.
@@ -1298,18 +1308,47 @@ def _clip_scope_render_reserved(metadata):
     return (metadata or {}).get(CLIP_RENDER_SCOPE_KEY) == RENDER_SCOPE_CLIP and _clip_render_reserved(metadata)
 
 
-def _render_outcome(project, metadata):
+def _render_stop(metadata, reservation_id):
+    """The entry of RENDER_STOPS_KEY of the render ``reservation_id`` paid, or None."""
+    stops = (metadata or {}).get(RENDER_STOPS_KEY)
+    for entry in stops if isinstance(stops, list) else []:
+        if isinstance(entry, dict) and str(entry.get('reservation')) == str(reservation_id):
+            return entry
+    return None
+
+
+def _stopped_clip_ids(metadata, reservation_id):
+    """The ids (str) of the clips a stop took out of the render ``reservation_id`` paid."""
+    clips = (_render_stop(metadata, reservation_id) or {}).get('clips')
+    return {str(clip_id) for clip_id in clips} if isinstance(clips, list) else set()
+
+
+def _metadata_with_render_stop(metadata, reservation_id, clip_ids, user_id, now=None):
     """
-    How the render that closes now ended, for RENDER_OUTCOMES_KEY: the entry
-    of the reservation still RESERVED that pays it (a render asked for later
-    first, then the approval, the auto-render and, for a whole video, its
-    creation), or None when none is. Read under the project row lock, before
-    the settle. A clip the render found delivered and that ended FAILED with
-    the file it had is counted as kept, not as failed: it is given back
-    (``_restore_rerendered_clips``). That restore runs in a transaction of its
-    own before the close, so another close (the pre-flight of a paid render,
-    the sweep) can end the project between the clip failing and its restore;
-    the outcome says where the clip ends, not where this close found it.
+    ``metadata`` with the clips ``clip_ids`` stopped in the render
+    ``reservation_id`` paid. A second stop of the same render adds its clips
+    to the first entry (who and when stay the first). Pure.
+    """
+    before = metadata.get(RENDER_STOPS_KEY)
+    stops = [entry for entry in (before if isinstance(before, list) else []) if isinstance(entry, dict)]
+    previous = next((entry for entry in stops if str(entry.get('reservation')) == str(reservation_id)), None)
+    known = list((previous or {}).get('clips') or [])
+    entry = {
+        'reservation': str(reservation_id),
+        'clips': [*known, *(str(pk) for pk in clip_ids if str(pk) not in known)],
+        'by': (previous or {}).get('by') or (str(user_id) if user_id is not None else None),
+        'at': (previous or {}).get('at') or (now or timezone.now()).isoformat(),
+    }
+    stops = [other for other in stops if other is not previous]
+    return {**metadata, RENDER_STOPS_KEY: [*stops, entry][-RENDER_STOPS_KEPT:]}
+
+
+def _open_render_reservation(project, metadata):
+    """
+    ``(reservation id, paid)`` of the reservation still RESERVED that pays the
+    render the project is in (a render asked for later first, then the
+    approval, the auto-render and, for a whole video, its creation: ``paid``
+    is None for that one), or None when none is. Read under the project row lock.
     """
     candidates = [(paid.reservation_key, paid) for paid in reversed(_paid_clip_renders(metadata))]
     if _is_whole_video(project):
@@ -1326,43 +1365,72 @@ def _render_outcome(project, metadata):
         ).values_list('pk', flat=True)
     } if ids else set()
     for key, paid in candidates:
-        reservation_id = str(metadata.get(key))
-        if reservation_id not in reserved:
-            continue
-        clips = VideoClip.objects.filter(project_id=project.pk)
-        paid_ids = metadata.get(paid.clip_ids_key) if paid is not None else None
-        if paid_ids is not None:
-            clips = clips.filter(pk__in=paid_ids)
-        previous = (metadata.get(CLIP_RENDER_PREVIOUS_KEY) or {}) if paid is CLIP_RENDER else {}
-        rows = list(clips.values_list('pk', 'status', 's3_object_key'))
-        done = (VideoClip.Status.COMPLETED, VideoClip.Status.PUBLISHED)
-
-        def had(pk, file_key):
-            """The clip has the file it had when this render found it delivered."""
-            before = previous.get(str(pk))
-            return (
-                isinstance(before, dict) and before.get('status') in done
-                and bool(before.get('key')) and file_key == before['key']
-            )
-
-        kept = sum(
-            1 for pk, status, file_key in rows
-            if had(pk, file_key) and status in (*done, VideoClip.Status.FAILED)
-        )
-        failed = sum(
-            1 for pk, status, file_key in rows if status == VideoClip.Status.FAILED and not had(pk, file_key)
-        )
-        fresh = sum(1 for pk, status, file_key in rows if status in done and not had(pk, file_key))
-        scope = metadata.get(CLIP_RENDER_SCOPE_KEY) if paid is CLIP_RENDER else None
-        return {
-            'reservation': reservation_id,
-            'scope': RENDER_SCOPE_CLIP if scope == RENDER_SCOPE_CLIP else RENDER_SCOPE_PROJECT,
-            'clips': len(rows),
-            'ready': fresh + kept,
-            'failed': failed,
-            'kept': kept,
-        }
+        if str(metadata.get(key)) in reserved:
+            return str(metadata.get(key)), paid
     return None
+
+
+def _render_outcome(project, metadata):
+    """
+    How the render that closes now ended, for RENDER_OUTCOMES_KEY: the entry
+    of the reservation still RESERVED that pays it (a render asked for later
+    first, then the approval, the auto-render and, for a whole video, its
+    creation), or None when none is. Read under the project row lock, before
+    the settle. A clip the render found delivered and that ended FAILED with
+    the file it had is counted as kept, not as failed: it is given back
+    (``_restore_rerendered_clips``). That restore runs in a transaction of its
+    own before the close, so another close (the pre-flight of a paid render,
+    the sweep) can end the project between the clip failing and its restore;
+    the outcome says where the clip ends, not where this close found it.
+    """
+    paying = _open_render_reservation(project, metadata)
+    if paying is None:
+        return None
+    reservation_id, paid = paying
+    clips = VideoClip.objects.filter(project_id=project.pk)
+    paid_ids = metadata.get(paid.clip_ids_key) if paid is not None else None
+    if paid_ids is not None:
+        clips = clips.filter(pk__in=paid_ids)
+    previous = (metadata.get(CLIP_RENDER_PREVIOUS_KEY) or {}) if paid is CLIP_RENDER else {}
+    rows = list(clips.values_list('pk', 'status', 's3_object_key'))
+    done = (VideoClip.Status.COMPLETED, VideoClip.Status.PUBLISHED)
+    stopped_ids = _stopped_clip_ids(metadata, reservation_id)
+
+    def had(pk, file_key):
+        """The clip has the file it had when this render found it delivered."""
+        before = previous.get(str(pk))
+        return (
+            isinstance(before, dict) and before.get('status') in done
+            and bool(before.get('key')) and file_key == before['key']
+        )
+
+    kept = sum(
+        1 for pk, status, file_key in rows
+        if had(pk, file_key) and status in (*done, VideoClip.Status.FAILED)
+    )
+    failed = sum(
+        1 for pk, status, file_key in rows
+        if status == VideoClip.Status.FAILED and not had(pk, file_key) and str(pk) not in stopped_ids
+    )
+    # Taken out of the queue by a stop (RENDER_STOPS_KEY): not rendered, with
+    # or without a file from before. Never one of the clips that failed.
+    stopped = sum(
+        1 for pk, status, file_key in rows
+        if str(pk) in stopped_ids and (status == VideoClip.Status.FAILED or had(pk, file_key))
+    )
+    fresh = sum(1 for pk, status, file_key in rows if status in done and not had(pk, file_key))
+    scope = metadata.get(CLIP_RENDER_SCOPE_KEY) if paid is CLIP_RENDER else None
+    outcome = {
+        'reservation': reservation_id,
+        'scope': RENDER_SCOPE_CLIP if scope == RENDER_SCOPE_CLIP else RENDER_SCOPE_PROJECT,
+        'clips': len(rows),
+        'ready': fresh + kept,
+        'failed': failed,
+        'kept': kept,
+    }
+    if stopped:
+        outcome['stopped'] = stopped  # only a render someone stopped has it
+    return outcome
 
 
 def _metadata_with_render_outcome(metadata, outcome):

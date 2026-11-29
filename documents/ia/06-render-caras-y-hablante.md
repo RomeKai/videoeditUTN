@@ -131,6 +131,7 @@ Con el proyecto terminado, el usuario puede pedir otro render. Lo paga aparte, c
 | `POST clips/:id/render/` | `ClipRenderView` | El clip con su recorte actual (D4) | `clip.edit` |
 | `POST clips/:id/retry/` | `ClipRetryView` | Un clip `failed` (D3) | `clip.edit` |
 | `POST projects/:id/rerender/` | `ProjectRerenderView` | Todos los clips con otro estilo: en un proyecto de clips, los entregados, los fallidos y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión); en un video completo, su único clip (D5). El brand kit solo no es un estilo: 400 ([brand kit](#el-brand-kit-no-se-renderiza)) | `project.review` |
+| `POST projects/:id/render/stop/` | `ProjectRenderStopView` | Nada: detiene el render en curso ([Detener un render](#detener-un-render)) | `project.review` |
 
 Los tres pasan por `_start_paid_render`, en una transacción con la fila del proyecto bloqueada:
 
@@ -191,6 +192,39 @@ Es `false` para cualquier otro estado (`rendering` ya lo dice el estado), para u
 - `uploaded`, `ingesting` o `rendering`: 409 `project_processing` mientras puede estar en curso.
 - Trabado del todo (`_stuck`: ningún worker tiene su lock y no pasó nada en `RENDER_STUCK_AFTER_SECONDS`: ni la creación, ni una reserva, ni un error, ni una espera de capacidad, ni un inicio de render o un re-encolado) y sin nada entregado bajo sus reservas abiertas (`_delivered_under`, las reglas de sus liquidaciones): devuelve esas reservas y lo borra en la misma transacción (`project.deleted_stuck`). Pasa con una ingesta cuyo mensaje se perdió, o un paper edit de antes que la recuperación ya solo reporta. Si algo se entregó, sigue el 409: la liquidación cobra esa parte.
 - Si no, no devuelve nada de lo cobrado.
+
+#### Detener un render
+
+`POST projects/:id/render/stop/` (`ProjectRenderStopView`, rol `project.review`, el mismo que aprueba y que renderiza todo de nuevo) detiene el render en el que está el proyecto: el de una aprobación, el automático o uno pedido después (también el de un video completo que se renderiza de nuevo). El primer render de un video completo no se detiene. La web lo ofrece con «Detener render» en el encabezado del proyecto mientras su estado es `rendering`, con un diálogo que dice qué pasa con los tokens antes de pedir nada.
+
+Con el lock de fila del proyecto y las filas de sus clips bloqueadas, en una sola transacción:
+
+1. **No está renderizando** (`status` distinto de `rendering` o etapa distinta de `render_dispatched`): 409 `{ error, code: "not_rendering" }`. Es lo que recibe un segundo click después de detenerlo todo.
+2. **Primer render de un video completo** (la reserva `RESERVED` que paga el render es la de creación, `metadata['reservation_id']`): 409 `{ error, code: "whole_video_first_render" }`, sin tocar nada. Esa reserva paga juntos el procesamiento (transcripción, moderación, adicionales) y el render, y es todo o nada con su único clip: detenerlo en cola la devolvería entera, y un reintento pagaría después solo el render. Su mensaje se renderiza y se cobra como siempre.
+3. **Clips en cola.** Los `DRAFT` sin dueño (`render_claim_token` vacío) que esperan un render que los paga (`render_queued_rule`, la misma regla de `render_queued`) pasan a `FAILED`. Es el estado que ninguna entrega reclama (`_claim_clip_for_render`): si su mensaje sigue en el broker, el worker lee la fila, no la reclama y no renderiza nada. No se revoca ningún mensaje (los ids de las tareas no se guardan): la corrección no depende de eso. Un sugerido de la revisión (un `DRAFT` que ningún render paga) no se toca.
+4. **Clips renderizando.** Los `RENDERING` no se tocan: terminan y se cobran como en cualquier render. Un render no se corta por la mitad.
+5. **Registro.** La parada queda en `metadata['render_stops']` (`RENDER_STOPS_KEY`): `{reservation, clips, by, at}`, la reserva que pagaba el render, los clips que sacó de la cola, quién y cuándo. Un segundo pedido sobre el mismo render suma sus clips a la misma entrada. Quedan las últimas 50.
+6. **Cierre.** Llama a `finalize_project_render` dentro de la misma transacción: si no queda nada renderizando, cierra el fan-out y liquida la reserva ahí mismo. Si quedan clips renderizando, lo cierra el último que termina, como siempre.
+
+**Carrera con un worker que justo empieza.** El claim y la parada escriben el clip con su fila bloqueada y solo desde `DRAFT`, así que gana uno solo. Si ganó el worker, la parada lo lee `RENDERING` y lo cuenta entre los que terminan (`finishing`): se renderiza y se cobra. Si ganó la parada, el claim no encuentra nada que reclamar y la tarea termina sin renderizar: no se cobra. Nunca las dos cosas.
+
+**Plata.** No hay un cobro ni una devolución nuevos. Cada render tiene una sola reserva, que se liquida una vez por los segundos entregados (`_settle_clip_render_reservation`; la creación de un video completo, `_settle_whole_video_reservation`), y solo si sigue `RESERVED`. Un clip detenido nunca se entrega, así que su parte vuelve en esa liquidación:
+
+- Sin nada renderizando, la reserva se liquida en el pedido: vuelve entera si no se entregó nada, o la parte de lo no entregado. La respuesta lo dice en `refunded`.
+- Con clips renderizando, sigue `RESERVED` hasta que termina el último. La respuesta trae `refund_pending`, un estimado: la parte de los segundos detenidos sobre los que la reserva cotizó. Si un clip de los que seguían falla, vuelve también su parte.
+- Un mensaje tardío de un clip detenido, una tarea que falla, otro cierre, `settle_stale_reservations` o un segundo pedido no mueven nada: la transacción ya no está `RESERVED` y el clip `FAILED` no se reclama.
+- Un video completo en su primer render no llega acá: lo paga su reserva de creación y no se detiene (409 `whole_video_first_render`). Uno que se renderiza de nuevo tiene su propia reserva (`CLIP_RENDER`) y se detiene como cualquier otro: vuelve esa reserva y queda el video que tenía.
+
+**Cómo queda cada clip.** Uno que ya tenía archivo (un «renderizar de nuevo») vuelve a `completed` o `published` con ese archivo (`_restore_rerendered_clips`, que corre en cada cierre). Uno que nunca se renderizó queda `failed` y se renderiza después con `clips/:id/retry/` o `rerender/`, pagando ese render. El proyecto termina con las reglas de siempre (`_close_render_fan_out`): `partial` si quedó algún clip sin entregar, `completed` si todos tienen archivo.
+
+**Qué se cuenta.** El cierre guarda en la entrada de `render_outcomes` cuántos clips detuvo la parada (`stopped`, solo en un render detenido) y no los cuenta entre los que fallaron (`failed`). Con eso:
+
+- **Actividad.** Un solo ítem `render_finished`, con quien lo detuvo como autor: «Render detenido: 3 clips sin renderizar. Te devolvimos 15 tokens.». Si los que ya renderizaban dejaron algo: «Render detenido: 2 clips sin renderizar y 1 clip listo. Te devolvimos 10 tokens.» En un video completo: «Render detenido: quedó el video anterior. Te devolvimos 15 tokens.», o «el video quedó sin renderizar» si no tenía uno (`project_activity.stopped_render_text`).
+- **Campana.** Un render detenido entero no avisa a nadie: no terminó ningún render, y quien lo detuvo leyó la respuesta. Si los clips que ya renderizaban dejaron algo, un `render_finished` con las mismas palabras de la actividad (`notify_render_stopped`), nunca «parte del render falló»: «terminó el render» si hay algún clip listo; «no se pudo renderizar» (con `reason` `RENDER_FAILED`) si lo único que dejaron fue un clip con error.
+
+**En la web.** El botón se muestra deshabilitado, con el motivo, cuando no puede detener nada: en el primer render de un video completo (`cost.state` `reserved`) y cuando no queda ningún clip en cola (`render_queued`). Mientras terminan los clips que seguían, «Reintentar» de un clip detenido también está deshabilitado («Esperá a que terminen los clips que se están renderizando»): el backend respondería 409 `project_rendering`.
+
+Respuesta 200: `{ message, stopped, finishing, refunded, refund_pending, project_status }`. Log: `render.stopped project_id stopped finishing`.
 
 #### El brand kit no se renderiza
 
@@ -545,6 +579,7 @@ Borrar un proyecto no borra los archivos de sus clips ni sus miniaturas: hoy sol
 | Cualquier error del layout `active` | `layout.active_speaker_failed` y recorte centrado. | `ActiveSpeakerLayout.apply` |
 | Subtítulos sin `transcript_data` | El clip sale sin subtítulos y se loguea `render.subtitles_skipped`. No se vuelve a transcribir: esa llamada iba al proveedor sin capacidad ni filas de uso. Todo proyecto del pipeline se transcribe antes de tener clips. | `RenderEngine.render_clip` |
 | Mensaje de `render_video_segments` para un proyecto aprobado clip por clip | No renderiza, no lo falla ni liquida su reserva (`reason=per_clip`): lo deciden sus clips. | `_render_final_edit`, `_fail_render`, `_settle_render_reservation` |
+| Mensaje de un clip que «Detener render» sacó de la cola | La parada lo dejó `FAILED` con su fila bloqueada: el claim no lo toma y la tarea termina sin renderizar ni cobrar. Si el worker lo reclamó antes, la parada lo deja terminar y se cobra. | `ProjectRenderStopView`, `_claim_clip_for_render` |
 | Clip fuera de `render_clip_ids`, o reserva de la aprobación ya liquidada | No se renderiza: el clip queda `FAILED` (`render.skipped_unpaid`). | `render_clip_task`, `_whole_video_render_allowed` |
 | Clip de una aprobación o un render automático que quedó `DRAFT` sin mensaje (también si su re-despacho se quedó sin reintentos, `pipeline.render_not_queued`), o `RENDERING` con un dueño muerto | Pasados `RENDER_STUCK_AFTER_SECONDS` sin que empiece un render del proyecto, `recover_stuck_renders` lo re-encola; uno `RENDERING`, con el header `render_takeover` fijado a su dueño. Uno que mata a su worker falla al pasar `RENDER_CLIP_MAX_STARTS`. Pasados 10 re-encolados sin que empiecen, los clips que nunca empezaron fallan, el proyecto cierra `partial` con `render_stuck` y la reserva se liquida por lo entregado. | `recover_stuck_renders_now`, `decide_clips` |
 | Paper edit sin segmentos o con segmentos inválidos | Proyecto `FAILED`, `pipeline_error_code` `no_approved_segments` o `invalid_approved_segments`, sin reintento. | `render_video_segments` |
@@ -571,6 +606,7 @@ Borrar un proyecto no borra los archivos de sus clips ni sus miniaturas: hoy sol
 - **`VideoProject`** (fan-out): `pipeline_stage` `RENDER_DISPATCHED` → `COMPLETED` o `PARTIAL`, y `status` igual.
 - **`VideoProject`** (aprobación): `approved_segments`, `pipeline_stage` `RENDER_DISPATCHED`, `status` `RENDERING` y, en `metadata`, `render_reservation_id`, `render_clip_ids`, `render_seconds` y `final_duration` (y sin las claves de un render automático liquidado).
 - **`VideoProject`** (render que pide el usuario): `pipeline_stage` de `COMPLETED`, `PARTIAL` o `FAILED` a `RENDER_DISPATCHED`, `status` `RENDERING`, el estilo en un `rerender` y, en `metadata`, `clip_render_reservation_id`, `clip_render_clip_ids`, `clip_render_seconds`, `clip_render_scope`, `clip_render_previous` (estado y archivo de los clips que ya estaban entregados) y `replaced_reservation_ids` (sin los contadores de re-encolados del render anterior). Un clip entregado cuyo render nuevo falla vuelve a `COMPLETED` o `PUBLISHED`.
+- **`VideoProject`** (render detenido): `metadata['render_stops']`, una entrada por render detenido (`reservation`, `clips`, `by`, `at`), y `stopped` en su entrada de `render_outcomes` cuando cierra. Los clips que estaban en cola pasan a `FAILED` ([Detener un render](#detener-un-render)).
 - **`VideoProject`** (render por clip): `metadata['render_clip_started_at']`, la hora del último claim de un clip (obligatoria: si no se puede escribir, el render no corre y reintenta), y los contadores de re-encolados de `recover_stuck_renders` (`render_recovery_requeues`, `render_recovery_requeues_total`, `render_recovery_requeued_at`).
 - **`VideoProject`** (paper edit de antes): `final_export_r2_key`, `status` (`COMPLETED` o `FAILED`), `pipeline_error_code` y `pipeline_error_at` en el fallo final (código de segmentos, `render_worker_lost`, `render_stuck` o la clase del error), `metadata['render_unfinished_starts']` (renders que empezaron y no terminaron), `metadata['render_started_at']` (hora del último inicio), `metadata['render_recovery_requeues']` (seguidos sin empezar), `metadata['render_recovery_requeues_total']` y `metadata['render_recovery_requeued_at']` (re-encolados de `recover_stuck_renders`) y un `VideoClip` nuevo "VIDEO FINAL EDITADO".
 - **R2**: el video de cada clip en `videos/<user_id>/<project_id>/`, el del paper edit en `videos/<user_id>/<project_id>/final/`. Con `USE_R2=False` se copian bajo `MEDIA_ROOT/videos/`.

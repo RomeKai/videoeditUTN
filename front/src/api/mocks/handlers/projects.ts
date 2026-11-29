@@ -8,7 +8,7 @@ import { priceOf, PRICING, stageStatusFor } from '../seed';
 import { planOf, serializeClip, serializeProject, serializeProjectRow } from '../serialize';
 import { startPaidRender } from '../render';
 import { keepRenderedStyle, normalizeColor, storedStyle, styleValue } from '../style';
-import { addActivity, InsufficientFunds, reserveAutoRender, reserveFunds, serveActivity, startRender } from '../sim';
+import { addActivity, InsufficientFunds, reserveAutoRender, reserveFunds, serveActivity, startRender, stopRender } from '../sim';
 import { linkProvider } from '@/features/proyectos/project-view';
 import { formatBytes } from '@/lib/format';
 import { projectStatusGroup } from '@/lib/project-status';
@@ -524,6 +524,34 @@ export const projectsHandlers = [
     if (kit !== undefined) setKit(project, kit);
     addActivity(db, project, 'tokens_reserved', 'Reserva por renderizar todo de nuevo', now, { actorId: user.id, amount: -transaction.amount, transactionId: transaction.id });
     return { data: { message: 'Render encolado.', final_cost: dec(transaction.amount), transaction_id: transaction.id }, status: 202 };
+  }),
+
+  // ProjectRenderStopView: queued clips leave the render and are never charged; the ones rendering finish and are charged.
+  route(contract.stopProjectRender, ({ db, workspace, params, user, now, require }) => {
+    require('project.review');
+    const project = own(db, params.id, workspace.id);
+    if (project.status !== 'rendering') throw conflict('El proyecto no se está renderizando.', 'not_rendering');
+    // The first render of a whole video is paid by its creation, all or nothing: it is not stopped.
+    if (project.project_type === 'single_edit' && !project._paidRender) {
+      throw conflict('El primer render del video completo no se puede detener: ya está pago con la creación del proyecto.', 'whole_video_first_render');
+    }
+    const result = stopRender(db, project, user.id, now);
+    let message = 'Render detenido.';
+    if (result.stopped === 0) {
+      message = result.finishing > 0 ? 'No había clips en cola para detener. Los que ya se están renderizando terminan y se cobran.' : 'No había clips en cola para detener.';
+    } else if (result.finishing > 0) {
+      message = 'Render detenido. Los clips que ya se estaban renderizando terminan y se cobran.';
+    }
+    return {
+      data: {
+        message,
+        stopped: result.stopped,
+        finishing: result.finishing,
+        refunded: dec(result.refunded),
+        refund_pending: dec(result.refundPending),
+        project_status: project.status,
+      },
+    };
   }),
 
   route(contract.getProjectActivity, ({ db, workspace, params }) => {
