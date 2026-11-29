@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ScheduledPost, SocialAccount } from '@/api/contracts/social';
+import { SOCIAL_LIMITS } from '@/api/mocks/seed';
 import {
   EMPTY_TIKTOK,
   buildSubmission,
@@ -79,6 +80,48 @@ describe('requisitos por red', () => {
     const check = checkNetwork({ platform: 'YOUTUBE_SHORTS', account: account('YOUTUBE_SHORTS', { max_duration_seconds: 180 }), clips: [clip('a', 180.4)], textOf: short, tiktok: EMPTY_TIKTOK });
     expect(check.failing?.key).toBe('duration');
     expect(check.failing?.missing).toBe('el clip dura 3:01 y YouTube acepta hasta 3:00');
+  });
+
+  describe('formato, con los límites que manda el backend', () => {
+    const TIKTOK_SET = { ...EMPTY_TIKTOK, privacy: 'SELF_ONLY' as const };
+    const inFormat = (platform: SocialAccount['platform'], ...ratios: string[]) =>
+      checkNetwork({
+        platform,
+        account: account(platform, SOCIAL_LIMITS[platform]),
+        clips: ratios.map((aspectRatio, index) => ({ ...clip(String.fromCharCode(97 + index)), aspectRatio })),
+        textOf: short,
+        tiktok: TIKTOK_SET,
+      });
+    const format = (check: ReturnType<typeof checkNetwork>) => check.requirements.find((item) => item.key === 'format');
+
+    it('TikTok e Instagram aceptan un clip horizontal o cuadrado, con una nota que no frena', () => {
+      for (const [platform, noun] of [['TIKTOK', 'TikTok'], ['INSTAGRAM_REELS', 'Instagram']] as const) {
+        const wide = inFormat(platform, '16:9');
+        expect(wide.ok).toBe(true);
+        expect(format(wide)?.met).toBe(`formato 16:9 (${noun} recomienda 9:16: en horizontal se ve con bandas)`);
+        const square = inFormat(platform, '1:1');
+        expect(square.ok).toBe(true);
+        expect(format(square)?.met).toBe(`formato 1:1 (${noun} recomienda 9:16)`);
+      }
+    });
+
+    it('en 9:16 no hay nota; con varios clips, la nota habla del que no es vertical', () => {
+      expect(format(inFormat('TIKTOK', '9:16'))?.met).toBe('formato 9:16');
+      expect(format(inFormat('TIKTOK', '9:16', '16:9'))?.met).toBe('formato 16:9 (TikTok recomienda 9:16: en horizontal se ve con bandas)');
+    });
+
+    it('YouTube Shorts acepta el cuadrado y sigue frenando el horizontal', () => {
+      expect(inFormat('YOUTUBE_SHORTS', '1:1').ok).toBe(true);
+      const wide = inFormat('YOUTUBE_SHORTS', '16:9');
+      expect(wide.failing?.key).toBe('format');
+      expect(wide.failing?.missing).toBe('el clip está en 16:9 y YouTube pide 9:16 o 1:1');
+      expect(wide.failing?.severe).toBe(true);
+    });
+
+    it('un formato que la red no lista sigue siendo un requisito', () => {
+      const check = inFormat('TIKTOK', '4:5');
+      expect(check.failing?.missing).toBe('el clip está en 4:5 y TikTok pide 9:16, 1:1 o 16:9');
+    });
   });
 
   it('con varios clips, el resumen habla de todos', () => {
