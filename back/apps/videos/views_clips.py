@@ -63,6 +63,7 @@ PROJECT_PROCESSING = "El proyecto se está procesando: esperá a que termine."
 CLIP_RENDERING = "El clip ya se está renderizando."
 RENDER_UNSETTLED = "El render anterior de este proyecto todavía se está liquidando. Probá de nuevo en unos minutos."
 INSUFFICIENT_FUNDS = "Saldo insuficiente para reservar los tokens."
+POST_UPLOADING = "Una publicación de un clip de este proyecto se está subiendo: esperá a que termine para borrarlo."
 
 # The fields of RerenderRequest (front/src/api/contracts/projects.ts): the
 # style, with the options of its layout (VideoProject.layout_options). The
@@ -204,6 +205,11 @@ def project_delete_decision(project):
     What VideoProjectViewSet.destroy may do, read under the project's row lock,
     as ``(refusal, refund_ids)``:
 
+    - A post of one of its clips is being uploaded (PROCESSING): 409
+      ``post_processing``, as ClipDetailView.delete for that clip. Its worker
+      reads the clip and the post while it sends; a stuck one is cancelled
+      first (cancel_post). The posts are locked, as the publishing task locks
+      its post, so one that starts uploading meanwhile is seen.
     - Nothing open (no creation or render reservation RESERVED, and it neither
       renders nor processes): ``(None, [])``, deleted.
     - Ended (completed, partial or failed) with a reservation still RESERVED:
@@ -219,6 +225,12 @@ def project_delete_decision(project):
     """
     from .tasks.ingestion import PAID_CLIP_RENDERS
 
+    posts = list(
+        ScheduledPost.objects.select_for_update(of=('self',)).filter(video_clip__project=project)
+        .order_by('pk').values_list('status', flat=True)
+    )
+    if ScheduledPost.Status.PROCESSING in posts:
+        return _error(409, POST_UPLOADING, 'post_processing'), []
     metadata = project.metadata or {}
     keys = ['reservation_id', *(paid.reservation_key for paid in PAID_CLIP_RENDERS)]
     linked = {key: str(metadata[key]) for key in keys if metadata.get(key)}
