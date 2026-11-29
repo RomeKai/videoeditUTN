@@ -369,15 +369,18 @@ export const socialHandlers = [
       // Emptying the text of a post that goes out, after its AI text failed.
       checkHasText(post, caption, hashtags, body.allow_empty_text);
     }
-    // Emptied while the post shows the AI's: the user removed it, and it goes out empty (rehearsal 8). Emptied before
-    // any AI text, the AI still fills it.
+    // Emptied over the AI text the screen showed (`replaces_ai_text`): the user removed it, and it goes out empty
+    // (rehearsal 8). Emptied without it, or before any AI text, it stays the AI's (and the AI still fills it).
+    const replaces = Boolean(body.replaces_ai_text);
     if (body.caption !== undefined) {
-      post.caption = body.caption;
-      post._cleared = { ...post._cleared, caption: !body.caption && Boolean(post.generated_caption) };
+      const cleared = replaces && !body.caption && Boolean(post.generated_caption);
+      post._cleared = { ...post._cleared, caption: cleared };
+      post.caption = body.caption || (cleared ? '' : (post.generated_caption ?? ''));
     }
     if (body.hashtags !== undefined) {
-      post.hashtags = hashtags;
-      post._cleared = { ...post._cleared, hashtags: hashtags.length === 0 && Boolean(post.generated_hashtags?.length) };
+      const cleared = replaces && hashtags.length === 0 && Boolean(post.generated_hashtags?.length);
+      post._cleared = { ...post._cleared, hashtags: cleared };
+      post.hashtags = hashtags.length > 0 || cleared ? hashtags : (post.generated_hashtags ?? []);
     }
     if ((body.caption !== undefined || body.hashtags !== undefined) && post._sim) {
       // The user's text wins over a "Regenerar" asked for before it (`text_edited_at`): the request stays on
@@ -420,7 +423,8 @@ export const socialHandlers = [
     }
     const project = db.projects.find((item) => item.id === post.clip.project_id);
     const plan = planOf(db, workspace.id);
-    const noText = !captionToPublish(post) && hashtagsToPublish(post).length === 0;
+    // A text the user emptied over the AI's did come: going out without it was their choice (review of #214).
+    const noText = !captionToPublish(post) && hashtagsToPublish(post).length === 0 && !post._cleared?.caption && !post._cleared?.hashtags;
     if (post.status === 'FAILED' && noText && project?.metadata.use_seo && (!plan || plan.has_seo_optimization) && post.seo_status !== 'pending') {
       // retry_post: a post of a project with the AI text that would go out with no text (its AI text never came).
       // Back to a draft that says so: the user writes it, regenerates it or confirms (`allow_empty_text`).

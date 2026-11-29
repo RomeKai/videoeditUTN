@@ -267,18 +267,25 @@ def waits_for_ai_text(post, now=None):
     A caption the user saved with the request or after it (create_posts stamps `text_edited_at`
     with the request; a PATCH after it) does not wait: the AI can only add the hashtags, and the post
     goes out with what it has when the dispatcher queues it. Once QUEUED that text is final, so what
-    goes out is what the API showed for the queued post.
+    goes out is what the API showed for the queued post. A caption the user emptied over the AI's
+    (`caption_cleared`) is theirs too: the AI's never takes its place.
     """
     if not seo_request_pending(post, now):
         return False
     edited = post.text_edited_at
-    return not post.caption or edited is None or edited < post.seo_requested_at
+    return not has_own_caption(post) or edited is None or edited < post.seo_requested_at
+
+
+def has_own_caption(post):
+    """The caption that goes out is the user's: written, or emptied over the AI's (`caption_cleared`)."""
+    return bool(post.caption) or post.caption_cleared
 
 
 def waiting_for_ai_text(now):
     """waits_for_ai_text as a filter, for the dispatcher's queries."""
     return Q(seo_requested_at__gt=now - seo_request_window()) & (
-        Q(caption='') | Q(text_edited_at__isnull=True) | Q(text_edited_at__lt=F('seo_requested_at'))
+        Q(caption='', caption_cleared=False) | Q(text_edited_at__isnull=True)
+        | Q(text_edited_at__lt=F('seo_requested_at'))
     )
 
 
@@ -733,7 +740,7 @@ def dispatch_after_ai_text(post_id):
     """
     post = (
         ScheduledPost.objects.filter(pk=post_id)
-        .only('status', 'publish_at', 'caption', 'seo_requested_at', 'text_edited_at').first()
+        .only('status', 'publish_at', 'caption', 'caption_cleared', 'seo_requested_at', 'text_edited_at').first()
     )
     if post is not None:
         dispatch_if_due([post], timezone.now())
@@ -885,16 +892,19 @@ def update_post(workspace, post_id, data):
         caption = data.get('caption', post.caption_to_publish())
         hashtags = data.get('hashtags', post.hashtags_to_publish())
         check_text(post.platform, caption, hashtags)
-        # A part emptied while the post shows the AI's was removed by the user: it goes out empty
-        # (caption_to_publish, hashtags_to_publish). Emptied before any AI text, it stays "the AI's"
-        # (the AI can still add it). Rehearsal 8: all the AI hashtags removed in the panel went out.
+        # A part emptied over the AI text the client showed (`replaces_ai_text`) was removed by the
+        # user: it goes out empty (caption_to_publish, hashtags_to_publish). Rehearsal 8: all the AI
+        # hashtags removed in the panel went out. Without it (a form opened while the text was on its
+        # way, or an older web app) an empty part stays "the AI's", as before: a text that landed while
+        # the form was open is never removed by a form that did not show it.
+        replaces = data.get('replaces_ai_text', False)
         if 'caption' in data:
             post.caption = data['caption']
-            post.caption_cleared = not post.caption and bool(post.generated_caption)
+            post.caption_cleared = replaces and not post.caption and bool(post.generated_caption)
             fields += ['caption', 'caption_cleared']
         if 'hashtags' in data:
             post.hashtags = data['hashtags']
-            post.hashtags_cleared = not post.hashtags and bool(post.generated_hashtags)
+            post.hashtags_cleared = replaces and not post.hashtags and bool(post.generated_hashtags)
             fields += ['hashtags', 'hashtags_cleared']
         edited = 'caption' in data or 'hashtags' in data
         if edited:
@@ -936,7 +946,7 @@ def update_post(workspace, post_id, data):
             # Emptying the text of a post that goes out, after its AI text failed.
             _check_has_text(post, data.get('allow_empty_text', False), now)
         if (
-            post.caption and goes_out_now(post, now) and seo_request_pending(post, now)
+            has_own_caption(post) and goes_out_now(post, now) and seo_request_pending(post, now)
             and (edited or not waits_for_ai_text(post, now))
         ):
             # It goes out now with a caption of its own (saved after the request, so it does not wait):
@@ -984,11 +994,12 @@ def _retried_without_text(post, now):
     """
     A failed post that a retry would send with no text, in a project with the AI text, and with no
     text on its way: its AI text never came. A project without it promised none (it goes out as
-    before), and a text on its way is waited for (waits_for_ai_text).
+    before), and a text on its way is waited for (waits_for_ai_text). A text the user emptied over
+    the AI's (`caption_cleared`, `hashtags_cleared`) did come: going out without it was their choice.
     """
     from apps.videos.signals import seo_requested
 
-    if has_text(post) or seo_request_pending(post, now):
+    if has_text(post) or seo_request_pending(post, now) or post.caption_cleared or post.hashtags_cleared:
         return False
     return seo_requested(VideoProject.objects.select_related('workspace__subscription_plan').get(pk=post.video_clip.project_id))
 

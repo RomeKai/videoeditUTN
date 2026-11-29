@@ -282,6 +282,42 @@ describe('E2 · Publicaciones · lista', () => {
     expect(saved?.status).toBe('SCHEDULED');
   });
 
+  it('reprogramar sin tocar el texto no lo manda: el de la IA que llega con el formulario abierto no se borra (revisión de #214)', async () => {
+    const scheduled = postWith('SCHEDULED');
+    if (!scheduled) throw new Error('falta una programada');
+    // It shows «Generando texto…»: the form opens with no caption and no hashtags.
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === scheduled.id);
+      Object.assign(post ?? {}, { caption: '', hashtags: [], generated_caption: null, generated_hashtags: null, seo_status: 'pending' });
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    const listener = ({ request }: { request: Request }) => {
+      if (request.method === 'PATCH') void request.clone().json().then((body: Record<string, unknown>) => sent.push(body));
+    };
+    server.events.on('request:start', listener);
+    await open();
+    fireEvent.click(within(await rowOf(scheduled.clip.title, 'TikTok')).getByRole('button', { name: /^Reprogramar/ }));
+    const form = await within(await screen.findByRole('dialog', { name: 'Detalle de la publicación' })).findByRole('form', { name: 'Editar la publicación' });
+    // The AI text lands while the form is open.
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === scheduled.id);
+      Object.assign(post ?? {}, { caption: 'Texto de la IA', hashtags: ['ia'], generated_caption: 'Texto de la IA', generated_hashtags: ['ia'], seo_status: 'ready' });
+    });
+
+    const next = new Date();
+    next.setDate(next.getDate() + 5);
+    fireEvent.change(within(form).getByLabelText('Fecha'), { target: { value: dayKey(next) } });
+    fireEvent.change(within(form).getByLabelText('Hora'), { target: { value: '10:30' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByText(/^Reprogramada para el/)).toBeInTheDocument();
+    server.events.removeListener('request:start', listener);
+    expect(sent).toHaveLength(1);
+    expect(Object.keys(sent[0] ?? {})).toEqual(['publish_at']);
+    const saved = db().posts.find((post) => post.id === scheduled.id);
+    expect([saved?.caption, saved?.hashtags]).toEqual(['Texto de la IA', ['ia']]);
+  });
+
   it('el detalle de una publicada tiene el link al post y no deja editar', async () => {
     await open();
     const published = postWith('PUBLISHED');

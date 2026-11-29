@@ -189,6 +189,26 @@ describe('lo que se envía', () => {
     expect(creates).toEqual([{ video_clip: 'b', platform: 'INSTAGRAM_REELS', publish_at: start.toISOString() }]);
   });
 
+  it('el texto escrito sobre el de la IA lo dice (`replaces_ai_text`): sin hashtags es sin hashtags (ensayo 8)', () => {
+    const withAi = { ...draft, generated_caption: 'Texto de la IA', generated_hashtags: ['ia'] } as ScheduledPost;
+    const { updates } = buildSubmission({
+      ...base,
+      textOf: () => text('Solo mi texto', []),
+      pairs: [
+        { clipId: 'a', platform: 'INSTAGRAM_REELS' },
+        { clipId: 'b', platform: 'INSTAGRAM_REELS' },
+      ],
+      dates: scheduleFor(['a', 'b'], 'now', null, 'together'),
+      hasText: () => true,
+      draftOf: (clipId) => (clipId === 'a' ? withAi : { ...draft, id: 'draft-2', video_clip: 'b' }),
+    });
+    expect(updates.map((item) => item.request)).toEqual([
+      { id: 'draft-1', publish_at: null, caption: 'Solo mi texto', hashtags: [], replaces_ai_text: true },
+      // No AI text yet: an empty part stays the AI's, and the text that lands fills it.
+      { id: 'draft-2', publish_at: null, caption: 'Solo mi texto', hashtags: [] },
+    ]);
+  });
+
   it('`allow_empty_text` va solo en lo que la persona aceptó publicar sin texto', () => {
     const { updates, creates } = buildSubmission({
       ...base,

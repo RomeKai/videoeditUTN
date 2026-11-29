@@ -229,6 +229,10 @@ export interface SubmissionInput {
   allowEmptyText?: (clipId: string, platform: Platform) => boolean;
 }
 
+/** The post already has the AI's text (a caption or hashtags): what the person sees was written over it. */
+export const hasAiText = (post: Pick<ScheduledPost, 'generated_caption' | 'generated_hashtags'>): boolean =>
+  Boolean(post.generated_caption) || Boolean(post.generated_hashtags?.length);
+
 export function buildSubmission({ pairs, dates, textOf, hasText, draftOf, tiktok, allowEmptyText }: SubmissionInput): Submission {
   const creates: CreatePostInput[] = [];
   const updates: Submission['updates'] = [];
@@ -241,7 +245,10 @@ export function buildSubmission({ pairs, dates, textOf, hasText, draftOf, tiktok
       ...(allowEmptyText?.(clipId, platform) ? { allow_empty_text: true } : {}),
     };
     const draft = draftOf(clipId, platform);
-    if (draft) updates.push({ clipId, platform, draft, request: { id: draft.id, publish_at: publishAt, ...text, ...extra } });
+    // The panel showed this text over the draft's AI text: an empty caption or hashtags removes the AI's
+    // (the backend's `caption_cleared`, `hashtags_cleared`) instead of falling back to it (rehearsal 8).
+    const overAi = 'caption' in text && draft && hasAiText(draft) ? { replaces_ai_text: true } : {};
+    if (draft) updates.push({ clipId, platform, draft, request: { id: draft.id, publish_at: publishAt, ...text, ...overAi, ...extra } });
     else creates.push({ video_clip: clipId, platform, publish_at: publishAt, ...text, ...extra });
   }
   return { creates, updates };

@@ -3,8 +3,10 @@ Rehearsal 8 (ensayo8/p15.js): in a project with SEO the AI text arrived, the per
 caption and removed all 7 hashtag chips. The panel showed «0 de 15 hashtags» and only their text, and
 the provider got their caption plus the 7 AI hashtags: an empty list fell back to `generated_hashtags`.
 
-A part the user empties over the AI's (`caption_cleared`, `hashtags_cleared`) now goes out empty, as
-the API shows it. Emptied before any AI text it still means "the AI's", as before.
+A part the user empties over the AI text the client showed (`replaces_ai_text`: the panel and the
+E2 form send it) now goes out empty, as the API shows it (`caption_cleared`, `hashtags_cleared`).
+Emptied without it (before any AI text, a form opened while the text was on its way, an older web
+app) it still means "the AI's", as before.
 """
 from datetime import timedelta
 from unittest.mock import patch
@@ -14,7 +16,7 @@ from django.utils import timezone
 
 from apps.integrations.tests.helpers import PUBLISHED
 from apps.videos.models import ScheduledPost
-from apps.videos.services.scheduled_posts import HAS_TEXT, has_text
+from apps.videos.services.scheduled_posts import HAS_TEXT, has_text, waiting_for_ai_text, waits_for_ai_text
 from apps.videos.services.seo_engine import compose_caption
 from apps.videos.tasks import dispatch_scheduled_posts_batch, upload_to_social_network
 from apps.videos.tests.test_scheduled_posts_write import PostsWriteHarness, detail
@@ -27,9 +29,7 @@ AI_TAGS = ["ahorrar", "dinero", "finanzas", "finanzaspersonales", "consejos", "e
 MINE = "[E8-C] Solo mi texto. Nada de la IA."
 
 
-class ClearedTextGoesOutAsShownTests(PostsWriteHarness):
-    """The panel's flow: its draft got the AI text, the person edits it and publishes now (one PATCH)."""
-
+class ClearedTextHarness(PostsWriteHarness):
     def setUp(self):
         super().setUp()
         self.project, self.clip = self.make_clip(self.home, "Ahorro", seo=True)
@@ -45,7 +45,7 @@ class ClearedTextGoesOutAsShownTests(PostsWriteHarness):
         )
 
     def publish_now(self, post, **text):
-        response = self.patch_post(post, publish_at=None, **text)
+        response = self.patch_post(post, publish_at=None, replaces_ai_text=True, **text)
         self.assertEqual(response.status_code, 200, response.content)
         dispatch_scheduled_posts_batch()
         post.refresh_from_db()
@@ -55,6 +55,19 @@ class ClearedTextGoesOutAsShownTests(PostsWriteHarness):
         self.assertEqual(post.status, Status.PUBLISHED)
         self.send_post.assert_called_once()
         return response.json(), self.send_post.call_args.args[1].text
+
+    def publish_now_without_flag(self, post, **text):
+        response = self.patch_post(post, publish_at=None, **text)
+        self.assertEqual(response.status_code, 200, response.content)
+        dispatch_scheduled_posts_batch()
+        upload_to_social_network.apply(args=[str(post.pk)])
+        post.refresh_from_db()
+        self.assertEqual(post.status, Status.PUBLISHED)
+        return response.json(), self.send_post.call_args.args[1].text
+
+
+class ClearedTextGoesOutAsShownTests(ClearedTextHarness):
+    """The panel's flow: its draft got the AI text, the person edits it and publishes now (one PATCH)."""
 
     def test_removing_every_ai_hashtag_sends_none(self):
         shown, sent = self.publish_now(self.ai_draft(), caption=MINE, hashtags=[])
@@ -89,7 +102,9 @@ class ClearedTextGoesOutAsShownTests(PostsWriteHarness):
         post = self.make_post(platform=Platform.YOUTUBE_SHORTS, status=Status.DRAFT)
         ScheduledPost.objects.filter(pk=post.pk).update(seo_requested_at=timezone.now() - timedelta(seconds=5))
 
-        response = self.patch_post(post, caption=MINE, hashtags=[], publish_at=self.later.isoformat())
+        response = self.patch_post(
+            post, caption=MINE, hashtags=[], publish_at=self.later.isoformat(), replaces_ai_text=True,
+        )
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()["hashtags"], [])
         ScheduledPost.objects.filter(pk=post.pk).update(
@@ -101,13 +116,103 @@ class ClearedTextGoesOutAsShownTests(PostsWriteHarness):
 
     def test_writing_hashtags_again_after_removing_them_sends_those(self):
         post = self.ai_draft()
-        self.assertEqual(self.patch_post(post, hashtags=[]).json()["hashtags"], [])
+        self.assertEqual(self.patch_post(post, hashtags=[], replaces_ai_text=True).json()["hashtags"], [])
 
         shown, sent = self.publish_now(post, caption=MINE, hashtags=["nuevo"])
 
         self.assertEqual(shown["hashtags"], ["nuevo"])
         self.assertEqual(sent, compose_caption(MINE, ["nuevo"]))
 
+
+    def test_without_replaces_ai_text_an_empty_part_is_still_the_ais(self):
+        # An older web app sends the empty values it showed, with no flag: it goes out as on dev.
+        shown, sent = self.publish_now_without_flag(self.ai_draft(), caption=MINE, hashtags=[])
+
+        self.assertEqual(shown["hashtags"], AI_TAGS)
+        self.assertEqual(sent, compose_caption(MINE, AI_TAGS))
+
+
+class EditFormRaceTests(ClearedTextHarness):
+    """
+    Review of #214: E2 «Editar y reprogramar» opened while the post showed «Generando texto…» (caption
+    "" and no hashtags), the AI text landed with the form open, and the person only moved the time.
+    The form sends the caption and hashtags it opened with: they must not remove a text it never showed.
+    """
+
+    def test_reschedule_only_while_the_ai_text_was_generating_sends_the_ai_text(self):
+        post = self.make_post(platform=Platform.YOUTUBE_SHORTS, status=Status.SCHEDULED)
+        ScheduledPost.objects.filter(pk=post.pk).update(seo_requested_at=timezone.now() - timedelta(seconds=5))
+        opened = self.client.get(detail(post), **self.ws).json()
+        self.assertEqual((opened["caption"], opened["hashtags"], opened["seo_status"]), ("", [], "pending"))
+        ScheduledPost.objects.filter(pk=post.pk).update(
+            generated_caption=AI_CAPTION, generated_hashtags=AI_TAGS, seo_requested_at=None,
+        )
+
+        moved = (self.later + timedelta(hours=1)).isoformat()
+        response = self.patch_post(post, caption=opened["caption"], hashtags=opened["hashtags"], publish_at=moved)
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual((response.json()["caption"], response.json()["hashtags"]), (AI_CAPTION, AI_TAGS))
+        ScheduledPost.objects.filter(pk=post.pk).update(publish_at=timezone.now() - timedelta(seconds=1))
+        dispatch_scheduled_posts_batch()
+        upload_to_social_network.apply(args=[str(post.pk)])
+        post.refresh_from_db()
+        self.assertEqual(post.status, Status.PUBLISHED)
+        self.assertEqual(self.send_post.call_args.args[1].text, compose_caption(AI_CAPTION, AI_TAGS))
+
+
+class RetryAfterClearingTests(ClearedTextHarness):
+    """Review of #214: a retry of a post the user sent with no text must not ask for the text again."""
+
+    def test_a_retry_sends_it_again_as_the_user_left_it(self):
+        post = self.ai_draft()
+        self.publish_now(post, caption="", hashtags=[])
+        ScheduledPost.objects.filter(pk=post.pk).update(status=Status.FAILED, error_log="provider_rejected")
+
+        response = self.post_action(post, "retry")
+
+        self.assertEqual(response.status_code, 200, response.content)
+        post.refresh_from_db()
+        # Not a DRAFT with `seo_text_missing` and `seo_status: "ready"`, which the panel could never send.
+        self.assertEqual((post.status, post.error_log), (Status.SCHEDULED, None))
+        self.assertEqual((response.json()["caption"], response.json()["hashtags"]), ("", []))
+
+
+class ClearedCaptionDoesNotWaitTests(ClearedTextHarness):
+    """
+    Review of #214: after a «Regenerar», the person empties the caption, writes hashtags and publishes
+    now. The regenerated caption would be ignored, so the post must not wait for it.
+    """
+
+    def test_it_goes_out_now_and_ends_the_request(self):
+        post = self.ai_draft()
+        ScheduledPost.objects.filter(pk=post.pk).update(seo_requested_at=timezone.now() - timedelta(seconds=5))
+
+        response = self.patch_post(post, caption="", hashtags=["mio"], publish_at=None, replaces_ai_text=True)
+
+        self.assertEqual(response.status_code, 200, response.content)
+        post.refresh_from_db()
+        self.assertTrue(post.caption_cleared)
+        self.assertIsNone(post.seo_requested_at)
+        dispatch_scheduled_posts_batch()
+        post.refresh_from_db()
+        self.assertEqual(post.status, Status.QUEUED)
+
+    def test_the_rule_and_the_dispatcher_filter_agree(self):
+        now = timezone.now()
+        post = self.ai_draft()
+        ScheduledPost.objects.filter(pk=post.pk).update(
+            caption="", caption_cleared=True, hashtags=["mio"],
+            seo_requested_at=now - timedelta(seconds=5), text_edited_at=now,
+        )
+        post.refresh_from_db()
+
+        self.assertFalse(waits_for_ai_text(post, now))
+        self.assertFalse(ScheduledPost.objects.filter(waiting_for_ai_text(now), pk=post.pk).exists())
+        ScheduledPost.objects.filter(pk=post.pk).update(caption_cleared=False)
+        post.refresh_from_db()
+        self.assertTrue(waits_for_ai_text(post, now))
+        self.assertTrue(ScheduledPost.objects.filter(waiting_for_ai_text(now), pk=post.pk).exists())
 
 class RegenerarAfterClearingTests(SeoTaskHarness, TestCase):
     def setUp(self):
