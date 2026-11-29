@@ -1,5 +1,6 @@
 """
-Attempt limits of the endpoints that check a password: the login, the token
+Attempt limits of the endpoints that check a password: the login (and the
+admin's, with the same counters: apps.users.admin.AdminLoginForm), the token
 refresh and the account endpoints that ask for `current_password`. Also of the
 account endpoints of apps.users.views_auth (sign-up, resend the verification,
 password reset, logout): they say whether an email has an account (sign-up)
@@ -26,22 +27,24 @@ from rest_framework.throttling import BaseThrottle, ScopedRateThrottle
 from apps.users.emails import InvalidEmailDomain, normalize_email
 
 
+def too_many_attempts_detail(wait=None):
+    """The sentence of a refused attempt, in Spanish, with the wait (seconds) rounded up."""
+    wait = math.ceil(wait) if wait else None
+    if wait and wait < 120:
+        return f'Demasiados intentos. Probá de nuevo en {wait} segundo{"" if wait == 1 else "s"}.'
+    if wait:
+        return f'Demasiados intentos. Probá de nuevo en {math.ceil(wait / 60)} minutos.'
+    return 'Demasiados intentos. Probá de nuevo más tarde.'
+
+
 class TooManyAttempts(Throttled):
     """429 with a sentence in Spanish: the web app shows it as it comes (`errorMessage`)."""
 
     def __init__(self, wait=None):
-        wait = math.ceil(wait) if wait else None
-        if wait and wait < 120:
-            detail = f'Demasiados intentos. Probá de nuevo en {wait} segundo{"" if wait == 1 else "s"}.'
-        elif wait:
-            minutes = math.ceil(wait / 60)
-            detail = f'Demasiados intentos. Probá de nuevo en {minutes} minutos.'
-        else:
-            detail = 'Demasiados intentos. Probá de nuevo más tarde.'
-        super().__init__(detail=detail)
+        super().__init__(detail=too_many_attempts_detail(wait))
         # Throttled only appends the English "Expected available in..." when it gets the wait,
         # so it is set afterwards: the exception handler still sends Retry-After.
-        self.wait = wait
+        self.wait = math.ceil(wait) if wait else None
 
 
 class SpanishThrottleMixin:
