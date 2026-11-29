@@ -586,9 +586,9 @@ function refundedRenderText(project: MockProject, paid: PaidRender, description:
 }
 
 /** What `render_finished` says of a render someone stopped (project_activity.py · `stopped_render_text`). */
-function stoppedRenderText(project: MockProject, stopped: number, fresh: number, errors: number, returned: number): string {
+function stoppedRenderText(project: MockProject, stopped: number, fresh: number, errors: number, returned: number, kept = 0): string {
   const refund = returned > 0 ? ` Te devolvimos ${formatTokens(round2(returned))}.` : '';
-  if (project.project_type === 'single_edit') return `Render detenido: el video quedó sin renderizar.${refund}`;
+  if (project.project_type === 'single_edit') return `Render detenido: ${kept > 0 ? 'quedó el video anterior' : 'el video quedó sin renderizar'}.${refund}`;
   const parts = [plural(stopped, 'clip sin renderizar', 'clips sin renderizar')];
   if (fresh > 0) parts.push(plural(fresh, 'clip listo', 'clips listos'));
   if (errors > 0) parts.push(`${errors} con error`);
@@ -608,7 +608,10 @@ export function stopRender(db: MockDb, project: MockProject, userId: string, now
   const queued = project.clips.filter((clip) => clip.status === 'draft' && clip.render_queued === true);
   const finishing = project.clips.filter((clip) => clip.status === 'rendering').length;
   for (const clip of queued) {
-    clip.status = 'failed';
+    // A clip that had a file goes back to it right away (`_restore_rerendered_clips` runs in the stop's close).
+    const before = paid?.previous[clip.id];
+    clip.status = before ? before.status : 'failed';
+    if (before) clip.s3_object_key = before.key;
     clip.error_code = null;
     delete clip.render_queued;
   }
@@ -642,6 +645,8 @@ function finishPaidRender(db: MockDb, project: MockProject, paid: PaidRender, no
     const seconds = Math.max(0, clip.end_time - clip.start_time);
     reserved += seconds;
     const before = paid.previous[clip.id];
+    // A clip a stop took out of the queue was not rendered: the file it has is the one it had.
+    if (paid.stopped?.clipIds.includes(clip.id)) continue;
     if (clip.status === 'completed') {
       delivered += seconds;
       // A published clip is still published: only its file changed.
@@ -673,7 +678,8 @@ function finishPaidRender(db: MockDb, project: MockProject, paid: PaidRender, no
     const stoppedIds = new Set(paid.stopped.clipIds);
     const fresh = clips.filter((clip) => !stoppedIds.has(clip.id) && (clip.status === 'completed' || clip.status === 'published')).length;
     const errors = clips.filter((clip) => !stoppedIds.has(clip.id) && clip.status === 'failed').length;
-    const text = stoppedRenderText(project, stoppedIds.size, fresh, errors, returned);
+    const kept = [...stoppedIds].filter((id) => paid.previous[id]).length;
+    const text = stoppedRenderText(project, stoppedIds.size, fresh, errors, returned, kept);
     addActivity(db, project, 'render_finished', text, now, { actorId: paid.stopped.by });
     if (amount - returned > 0) addActivity(db, project, 'tokens_charged', renderChargeLabel(description), now, { amount: -round2(amount - returned), transactionId: paid.reservation });
     if (returned > 0) addActivity(db, project, 'tokens_refunded', 'Devolución por lo que no se generó', now, { amount: round2(returned), transactionId: paid.reservation });

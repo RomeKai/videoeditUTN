@@ -531,6 +531,10 @@ export const projectsHandlers = [
     require('project.review');
     const project = own(db, params.id, workspace.id);
     if (project.status !== 'rendering') throw conflict('El proyecto no se está renderizando.', 'not_rendering');
+    // The first render of a whole video is paid by its creation, all or nothing: it is not stopped.
+    if (project.project_type === 'single_edit' && !project._paidRender) {
+      throw conflict('El primer render del video completo no se puede detener: ya está pago con la creación del proyecto.', 'whole_video_first_render');
+    }
     const result = stopRender(db, project, user.id, now);
     let message = 'Render detenido.';
     if (result.stopped === 0) {

@@ -135,6 +135,10 @@ describe('mocks · detener render (ProjectRenderStopView)', () => {
     const result = await stop(project.id);
 
     expect(result).toMatchObject({ stopped: 3, finishing: 3, refunded: 0, project_status: 'rendering' });
+    // As the backend, right after the stop: the stopped clips that had a file are back to it; the one that never rendered is in error.
+    const midway = await apiCall(projects.getProject, { params: { id: project.id } });
+    expect(midway.clips.map((clip) => clip.status)).toEqual(['rendering', 'rendering', 'rendering', 'completed', 'completed', 'failed']);
+    expect(midway.clips.slice(3, 5).map((clip) => clip.s3_object_key)).toEqual(project.clips.slice(3, 5).map((clip) => clip.s3_object_key));
     expect(result.refund_pending).toBeCloseTo(paid.final_cost * (1 - share), 1);
     expect(transaction(paid.transaction_id)).toMatchObject({ status: 'RESERVED' });
     expect(await stop(project.id)).toMatchObject({ stopped: 0, finishing: 3, refunded: 0, refund_pending: 0 });
@@ -169,6 +173,40 @@ describe('mocks · detener render (ProjectRenderStopView)', () => {
     const after = await apiCall(projects.getProject, { params: { id: project.id } });
     expect(after.clips.find((clip) => clip.id === failed.id)?.status).toBe('failed');
     expect((await activity(project.id))[0]?.description).toMatch(/^Render detenido: 1 clip sin renderizar\. Te devolvimos [\d.,]+ tokens?\.$/);
+  });
+
+  it('el primer render de un video completo no se detiene: 409 whole_video_first_render y nada cambia', async () => {
+    const db = loadDb();
+    const whole = db.projects.find((item) => item.title.startsWith('Tutorial de Notion'));
+    if (!whole) throw new Error('falta el video completo');
+    whole.status = 'rendering';
+    whole.pipeline_stage = 'render_dispatched';
+    for (const clip of whole.clips) clip.status = 'rendering';
+    whole._sim = { phase: 'render', startedAt: Date.now() + 600_000 };
+    saveDb(db);
+    const before = await apiCall(billing.getWallet);
+
+    const refused = await stop(whole.id).catch((error: unknown) => error);
+
+    expect([(refused as ApiError).status, (refused as ApiError).code]).toEqual([409, 'whole_video_first_render']);
+    expect((refused as ApiError).message).toMatch(/El primer render del video completo no se puede detener/);
+    expect(await apiCall(billing.getWallet)).toMatchObject({ available_balance: before.available_balance, reserved_balance: before.reserved_balance });
+    expect((await apiCall(projects.getProject, { params: { id: whole.id } })).status).toBe('rendering');
+  });
+
+  it('un video completo que se renderiza de nuevo sí se detiene: queda el video anterior y vuelve la reserva', async () => {
+    const whole = loadDb().projects.find((item) => item.title.startsWith('Tutorial de Notion'));
+    if (!whole) throw new Error('falta el video completo');
+    const before = await apiCall(billing.getWallet);
+    const paid = await apiCall(projects.rerenderProject, { params: { id: whole.id }, body: {} });
+
+    const result = await stop(whole.id);
+
+    expect(result).toMatchObject({ stopped: 1, finishing: 0, refunded: paid.final_cost });
+    expect((await apiCall(billing.getWallet)).available_balance).toBe(before.available_balance);
+    const after = await apiCall(projects.getProject, { params: { id: whole.id } });
+    expect([after.status, after.clips[0]?.status, after.clips[0]?.s3_object_key]).toEqual(['completed', whole.clips[0]?.status, whole.clips[0]?.s3_object_key]);
+    expect((await activity(whole.id))[0]?.description).toMatch(/^Render detenido: quedó el video anterior\. Te devolvimos [\d.,]+ tokens?\.$/);
   });
 
   it('un proyecto que no se está renderizando es un 409, y un lector no puede detener', async () => {

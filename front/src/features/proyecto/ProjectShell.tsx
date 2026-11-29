@@ -35,7 +35,7 @@ import { buildProjectTabs, costLabel, currentTab, describeProjectStatus, headerS
 import { ProjectProvider, clipsChanging } from './project-context';
 import styles from './ProjectShell.module.css';
 import { ProjectTabs } from './ProjectTabs';
-import { StopRenderDialog } from './StopRenderDialog';
+import { StopRenderDialog, stopRenderBlocked } from './StopRenderDialog';
 import { recreateHref, useClipActions } from './useClipActions';
 
 const MENU_LABEL = 'Más acciones: renombrar, duplicar configuración, borrar';
@@ -101,6 +101,8 @@ function HeaderActions({ project, tab, onRename, onDelete, onStopRender }: { pro
   const action = view.action === 'result' && !isWholeVideo(project) ? 'clips' : view.action;
   // The clips are still there after a re-dispatch that could not be paid.
   const unpaid = project.pipeline_error_code === 'AutoRenderNotPaid' && project.clips.length > 0;
+  // «Detener render» with nothing it can stop is shown disabled, with why (StopRenderDialog.tsx).
+  const stopBlocked = project.status === 'rendering' ? stopRenderBlocked(project) : null;
 
   // One primary action per screen: the next thing to do with this project.
   let primary: ReactNode = null;
@@ -159,7 +161,7 @@ function HeaderActions({ project, tab, onRename, onDelete, onStopRender }: { pro
     <>
       {/* Only while it renders: what is still in the queue can be stopped (StopRenderDialog says what happens to the tokens). */}
       {project.status === 'rendering' ? (
-        <Button variant="secondary" iconLeft="close" onClick={onStopRender} {...gate('project.review')}>
+        <Button variant="secondary" iconLeft="close" onClick={onStopRender} {...(can('project.review') && stopBlocked ? { disabledReason: stopBlocked } : gate('project.review'))}>
           Detener render
         </Button>
       ) : null}
