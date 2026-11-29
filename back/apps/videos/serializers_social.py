@@ -12,7 +12,7 @@ import re
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from apps.integrations.social.base import TIKTOK_FLAGS, TIKTOK_PRIVACY_LEVELS
+from apps.integrations.social.base import TIKTOK_FLAGS, TIKTOK_PRIVACY_LEVELS, allowed_tiktok_privacy_levels
 
 from .models import ScheduledPost
 
@@ -186,6 +186,26 @@ class PostsQuerySerializer(serializers.Serializer):
 # The same values the publisher reads (apps.integrations.social.TikTokOptions).
 TIKTOK_PRIVACY = TIKTOK_PRIVACY_LEVELS
 TIKTOK_PRIVACY_MISSING = "Elegí quién puede ver el video."
+# The levels as the panel names them (front: PRIVACY_LABEL).
+TIKTOK_PRIVACY_NAMES = {
+    'PUBLIC_TO_EVERYONE': "Todos",
+    'MUTUAL_FOLLOW_FRIENDS': "Amigos",
+    'FOLLOWER_OF_CREATOR': "Seguidores",
+    'SELF_ONLY': "Solo yo",
+}
+
+
+def tiktok_privacy_refusal(level):
+    """
+    The sentence that refuses ``level`` when this environment does not let TikTok posts go out with
+    it (SOCIAL_TIKTOK_PRIVACY_LEVELS), or None. One rule for what the API accepts
+    (clean_tiktok) and for a post stored before the limit (services/scheduled_posts._check_tiktok).
+    """
+    allowed = allowed_tiktok_privacy_levels()
+    if level in allowed:
+        return None
+    names = " o ".join(f"«{TIKTOK_PRIVACY_NAMES[name]}»" for name in allowed)
+    return f"En este entorno los videos de TikTok solo se pueden publicar como {names}. Elegí esa opción en «Quién puede verlo»."
 HASHTAG_MAX_CHARS = 100
 _HASHTAG = re.compile(r'^\w+$')
 
@@ -198,6 +218,9 @@ def clean_tiktok(value):
     """
     if not isinstance(value, dict) or value.get('privacy_level') not in TIKTOK_PRIVACY:
         raise serializers.ValidationError(TIKTOK_PRIVACY_MISSING)
+    refusal = tiktok_privacy_refusal(value['privacy_level'])
+    if refusal:
+        raise serializers.ValidationError(refusal)
     options = {'privacy_level': value['privacy_level']}
     for flag in TIKTOK_FLAGS:
         flag_value = value.get(flag, False)

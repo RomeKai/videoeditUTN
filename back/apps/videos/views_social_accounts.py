@@ -78,8 +78,11 @@ def account_body(account):
 def _tiktok_creator(account):
     """The account's own options when the provider read them, else TIKTOK_CREATOR_DEFAULT."""
     creator = account.tiktok or TIKTOK_CREATOR_DEFAULT
+    # Only the levels this environment lets a post go out with (SOCIAL_TIKTOK_PRIVACY_LEVELS): the
+    # panel offers what the API would accept. None left: the account cannot publish here.
+    allowed = social.allowed_tiktok_privacy_levels()
     return {
-        'privacy_options': list(creator['privacy_options']),
+        'privacy_options': [level for level in creator['privacy_options'] if level in allowed],
         **{flag: creator[flag] is True for flag in ('comment_disabled', 'duet_disabled', 'stitch_disabled')},
     }
 
