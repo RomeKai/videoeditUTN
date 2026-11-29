@@ -3526,7 +3526,9 @@
         "hashtags_max": 30,
         "max_duration_seconds": 600,
         "aspect_ratios": [
-          "9:16"
+          "9:16",
+          "1:1",
+          "16:9"
         ]
       },
       "tiktok": null
@@ -3541,7 +3543,9 @@
         "hashtags_max": 30,
         "max_duration_seconds": 900,
         "aspect_ratios": [
-          "9:16"
+          "9:16",
+          "1:1",
+          "16:9"
         ]
       },
       "tiktok": null
@@ -3556,7 +3560,8 @@
         "hashtags_max": 15,
         "max_duration_seconds": 180,
         "aspect_ratios": [
-          "9:16"
+          "9:16",
+          "1:1"
         ]
       },
       "tiktok": null
@@ -3573,7 +3578,9 @@
         "hashtags_max": 30,
         "max_duration_seconds": 600,
         "aspect_ratios": [
-          "9:16"
+          "9:16",
+          "1:1",
+          "16:9"
         ]
       },
       "tiktok": {
@@ -3597,7 +3604,9 @@
         "hashtags_max": 30,
         "max_duration_seconds": 900,
         "aspect_ratios": [
-          "9:16"
+          "9:16",
+          "1:1",
+          "16:9"
         ]
       },
       "tiktok": null
@@ -3612,7 +3621,8 @@
         "hashtags_max": 15,
         "max_duration_seconds": 180,
         "aspect_ratios": [
-          "9:16"
+          "9:16",
+          "1:1"
         ]
       },
       "tiktok": null

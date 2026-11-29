@@ -524,9 +524,9 @@ function transactionFor(project: MockProject, index: number, walletId: string): 
 
 /** The limits the backend sends (views_social_accounts.account_body): its caption check, HASHTAGS_MAX and the networks' durations. */
 export const SOCIAL_LIMITS: Record<Platform, MockSocialAccount['limits']> = {
-  TIKTOK: { caption_max_chars: 2200, hashtags_max: 30, max_duration_seconds: 600, aspect_ratios: ['9:16'] },
-  INSTAGRAM_REELS: { caption_max_chars: 2200, hashtags_max: 30, max_duration_seconds: 900, aspect_ratios: ['9:16'] },
-  YOUTUBE_SHORTS: { caption_max_chars: 5000, hashtags_max: 15, max_duration_seconds: 180, aspect_ratios: ['9:16'] },
+  TIKTOK: { caption_max_chars: 2200, hashtags_max: 30, max_duration_seconds: 600, aspect_ratios: ['9:16', '1:1', '16:9'] },
+  INSTAGRAM_REELS: { caption_max_chars: 2200, hashtags_max: 30, max_duration_seconds: 900, aspect_ratios: ['9:16', '1:1', '16:9'] },
+  YOUTUBE_SHORTS: { caption_max_chars: 5000, hashtags_max: 15, max_duration_seconds: 180, aspect_ratios: ['9:16', '1:1'] },
 };
 
 /**
