@@ -463,7 +463,7 @@ Otras respuestas:
   - Título, duración, puntaje y estado (Renderizando, Listo, Publicado, Error).
   - Redes donde está publicado o programado.
 - **Acciones por clip:**
-  - **Ver** (solo clips renderizados; también al tocar la miniatura): abre el archivo ya renderizado en grande y con sonido, en un diálogo "Clip: <título>". Es gratis y no pide ningún render. El tamaño sale de la proporción: un clip vertical ocupa hasta el 80 % del alto de la ventana y uno horizontal hasta el 90 % del ancho, sin salirse de la ventana; en el teléfono el diálogo ocupa toda la pantalla. Tiene **Pantalla completa**, **Descargar** y **Publicar**. Si el enlace del video venció, la app lee el proyecto de nuevo una vez para renovarlo; si tampoco anda, muestra "No pudimos reproducir el clip" con **Reintentar**.
+  - **Ver** (solo clips renderizados; al tocar la miniatura y, en el teléfono, en la hoja de acciones): abre el archivo ya renderizado en grande y con sonido, en un diálogo "Clip: <título>". Es gratis y no pide ningún render. El tamaño sale de la proporción: un clip vertical ocupa hasta el 80 % del alto de la ventana y uno horizontal hasta el 90 % del ancho, sin salirse de la ventana; en el teléfono el diálogo ocupa toda la pantalla. Tiene **Pantalla completa**, **Descargar** y **Publicar**. Si el enlace del video venció, la app lee el proyecto de nuevo una vez para renovarlo; si tampoco anda, muestra "No pudimos reproducir el clip" con **Reintentar**.
   - **Descargar**.
   - **Publicar** (abre el panel E1).
   - **Editar** (D4).

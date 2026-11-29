@@ -92,8 +92,9 @@ describe('D3 · Ver un clip renderizado en grande', () => {
       second.preview_url = null;
     });
     const list = await screen.findByRole('list');
-    expect(within(list).getByRole('button', { name: 'Ver «Con archivo»' })).toBeInTheDocument();
     expect(within(list).getByRole('button', { name: 'Ver «Con archivo» en grande' })).toBeInTheDocument();
+    // The hover tray has no room for one more icon («Más acciones» was pushed out of the card): the thumbnail opens it.
+    expect(within(list).queryByRole('button', { name: 'Ver «Con archivo»' })).toBeNull();
     expect(within(list).queryByRole('button', { name: /^Ver «Sin archivo»/ })).toBeNull();
   });
 
@@ -122,10 +123,16 @@ describe('D3 · Ver un clip renderizado en grande', () => {
     expect(opener).toHaveFocus();
   });
 
-  it('también se abre con «Ver» de la bandeja de la tarjeta', async () => {
+  it('al empezar a reproducir (el botón grande «Reproducir» desaparece) el foco sigue dentro del diálogo', async () => {
     const { user } = open('Vlog Mendoza', withRender(FIRST));
-    await user.click(await screen.findByRole('button', { name: `Ver «${TITLE}»` }));
-    expect(await screen.findByRole('dialog', { name: `Clip: ${TITLE}` })).toBeInTheDocument();
+    const { dialog } = await openDialog(user);
+    const video = dialog.querySelector('video') as HTMLVideoElement;
+    expect(dialog.querySelector('button[aria-label="Reproducir"][tabindex="-1"]')).not.toBeNull();
+    // Autoplay: the browser says the video is playing and the big play button is unmounted.
+    fireEvent.play(video);
+    await waitFor(() => expect(dialog.querySelector('button[tabindex="-1"]')).toBeNull());
+    expect(within(dialog).getByRole('button', { name: 'Cerrar' })).toHaveFocus();
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
   });
 
   it.each([

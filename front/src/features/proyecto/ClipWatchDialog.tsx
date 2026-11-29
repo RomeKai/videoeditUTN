@@ -81,7 +81,8 @@ export function ClipWatchDialog({ clip, project, onClose, onRefresh, onDownload,
       title={`Clip: ${clip?.title ?? ''}`}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          {/* The first focusable would be the big play button, which goes away as soon as the video plays. */}
+          <Button variant="ghost" onClick={onClose} data-autofocus>
             Cerrar
           </Button>
           {clip && onDownload ? (

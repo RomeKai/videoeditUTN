@@ -153,6 +153,7 @@ function ClipTile({ clip, project, actions, display, touch, selecting, picked, o
   const main = byKey('publish') ?? byKey('preview');
   const download = byKey('download');
   const edit = byKey('edit');
+  // «Ver» has no icon in the tray (it does not fit in the card): the thumbnail and the phone sheet open it.
   const watch = byKey('watch');
   const more = actions.filter((action) => !['publish', 'preview', 'watch', 'download', 'edit', 'retry'].includes(action.key) || (action.key === 'preview' && main?.key !== 'preview'));
   const tray =
@@ -164,7 +165,6 @@ function ClipTile({ clip, project, actions, display, touch, selecting, picked, o
           </Button>
         ) : null}
         <span className={styles.spacer} />
-        {watch ? <IconButton icon="play" size="sm" label={`Ver «${clip.title}»`} tooltip onClick={watch.onSelect} /> : null}
         {download ? <IconButton icon="download" size="sm" label={`Descargar «${clip.title}»`} tooltip onClick={download.onSelect} disabled={downloading} /> : null}
         {edit ? <IconButton icon="edit" size="sm" label={`Editar «${clip.title}»`} tooltip href={edit.href} disabledReason={edit.disabledReason} /> : null}
         {more.length > 0 ? (

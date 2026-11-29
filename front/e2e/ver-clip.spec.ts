@@ -17,7 +17,7 @@ test.describe('Ver un clip renderizado en grande', () => {
     await open(page);
     const card = page.getByRole('listitem').first();
     await card.hover();
-    await card.getByRole('button', { name: /^Ver «[^»]+»$/ }).click();
+    await card.getByRole('button', { name: /en grande$/ }).click();
     const dialog = page.getByRole('dialog', { name: /^Clip: / });
     await expect(dialog).toBeVisible();
     const player = dialog.getByRole('group', { name: /^Reproductor: / });
@@ -49,8 +49,22 @@ test.describe('Ver un clip renderizado en grande', () => {
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
     // Focus goes back to the card it was opened from.
-    await expect(card.getByRole('button', { name: /^Ver «[^»]+»$/ })).toBeFocused();
+    await expect(card.getByRole('button', { name: /en grande$/ })).toBeFocused();
     expectClean(problems, 'Ver un clip en grande');
+  });
+
+  test('a 1280 de ancho la bandeja de la tarjeta entra entera: «Más acciones» no se corta', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await open(page);
+    const card = page.getByRole('listitem').first();
+    await card.hover();
+    const more = card.getByRole('button', { name: /^Más acciones de «/ });
+    await expect(more).toBeVisible();
+    const inside = await card.boundingBox();
+    const button = await more.boundingBox();
+    if (!inside || !button) throw new Error('sin medidas');
+    expect(button.x).toBeGreaterThanOrEqual(inside.x);
+    expect(button.x + button.width).toBeLessThanOrEqual(inside.x + inside.width);
   });
 
   test('en el teléfono: tocar la miniatura lo abre a pantalla entera, sin scroll horizontal', async ({ page }) => {
