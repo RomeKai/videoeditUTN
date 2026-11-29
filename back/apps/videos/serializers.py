@@ -291,6 +291,12 @@ class ProjectRenderingError(APIException):
     default_code = 'project_rendering'
 
 
+# What a PATCH may change while the project renders: what no render reads. The
+# title, and the brand kit: no render, layout or subtitle reads it yet
+# (documents/ia/06). The day a render reads the kit, it leaves this set.
+CHANGES_WHILE_RENDERING = frozenset({'title', 'brand_kit'})
+
+
 class VideoProjectSerializer(serializers.ModelSerializer):
     # Booleans left out are not sent (_NOT_SENT_BOOLEANS): a project created
     # without add_subtitles gets subtitles, and from-prompt can leave one out
@@ -523,7 +529,7 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             # whole put the project back to awaiting_approval and dropped the
             # link to the render reservation the approval had just made.
             locked = VideoProject.objects.select_for_update().get(pk=instance.pk)
-            if locked.status == VideoProject.Status.RENDERING and set(validated_data) - {'title'}:
+            if locked.status == VideoProject.Status.RENDERING and set(validated_data) - CHANGES_WHILE_RENDERING:
                 # What the render reads must not change under it.
                 raise ProjectRenderingError()
             for attr, value in validated_data.items():

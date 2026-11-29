@@ -10,7 +10,8 @@ front/src/api/contracts/clips.ts and projects.ts):
   too: its share of the render was returned when it failed (ClipRetryView).
 - ``POST /api/v1/projects/{id}/rerender/``: renders every clip again with a
   new style, the whole video of a single_edit included (D5). Paid
-  (ProjectRerenderView).
+  (ProjectRerenderView). The brand kit alone is not a style: no render reads
+  it yet, so it is a 400 and the project's PATCH saves it for free.
 - ``POST /api/v1/projects/{id}/redispatch/``: resumes a failed pipeline from
   its last finished stage (D1). Owner and admin (ProjectRedispatchView).
 
@@ -65,13 +66,23 @@ RENDER_UNSETTLED = "El render anterior de este proyecto todavía se está liquid
 INSUFFICIENT_FUNDS = "Saldo insuficiente para reservar los tokens."
 POST_UPLOADING = "Una publicación de un clip de este proyecto se está subiendo: esperá a que termine para borrarlo."
 
-# The fields of RerenderRequest (front/src/api/contracts/projects.ts): the
-# style, with the options of its layout (VideoProject.layout_options). The
-# resolution was priced at creation and never changes.
+# The fields of RerenderRequest (front/src/api/contracts/projects.ts) that the
+# render reads: the style, with the options of its layout
+# (VideoProject.layout_options). The resolution was priced at creation and
+# never changes.
 RERENDER_FIELDS = (
-    'editing_style', 'render_layout', 'pip_corner', 'trending_color', 'trending_text', 'aspect_ratio', 'brand_kit',
+    'editing_style', 'render_layout', 'pip_corner', 'trending_color', 'trending_text', 'aspect_ratio',
     'add_subtitles', 'subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment',
     'use_facetracking', 'remove_silences',
+)
+# Saved with the style, never a reason to render: no render, layout or
+# subtitle reads the project's brand kit yet (documents/ia/06). A rerender that
+# changes nothing the render reads but sends one is refused before anything is
+# reserved (BRAND_KIT_NOT_RENDERED); the project's PATCH changes it for free.
+RERENDER_SAVED_FIELDS = ('brand_kit',)
+BRAND_KIT_NOT_RENDERED = (
+    "El brand kit todavía no se aplica a los clips: cambiarlo no necesita un render ni cuesta tokens. "
+    "Guardalo en el proyecto."
 )
 # A project whose content moderation blocked is re-run by an override in the
 # admin (documents/ia/03), never from here: moderating it again blocks it
@@ -787,6 +798,13 @@ class ProjectRerenderView(_WorkspaceScoped):
     style is validated like the project's PATCH and saved in the same
     transaction as the reservation. 202 ``{message, final_cost,
     transaction_id}``; 402, 403 and 409 as ``clips/{id}/render/``.
+
+    The brand kit (RERENDER_SAVED_FIELDS) is saved with the style and never
+    changes the price: ``render_cost`` reads the seconds and the resolution.
+    Sent with nothing the render reads changing, it is a 400 ``{error, code:
+    brand_kit_not_rendered}`` before anything is reserved: that render would
+    give the same video. An empty body is still a render of the same style (a
+    whole video that failed, for one).
     """
 
     workspace_actions = {'POST': 'project.review'}
@@ -796,12 +814,16 @@ class ProjectRerenderView(_WorkspaceScoped):
 
         project = self.get_project(request, pk)
         raw = request.data if isinstance(request.data, dict) else {}
-        style_data = {key: raw[key] for key in RERENDER_FIELDS if key in raw}
+        accepted = (*RERENDER_FIELDS, *RERENDER_SAVED_FIELDS)
+        style_data = {key: raw[key] for key in accepted if key in raw}
         validator = VideoProjectSerializer(
             project, data=style_data, partial=True, context={'workspace': project.workspace, 'request': request},
         )
         validator.is_valid(raise_exception=True)
-        style = {key: value for key, value in validator.validated_data.items() if key in RERENDER_FIELDS}
+        style = {key: value for key, value in validator.validated_data.items() if key in accepted}
+        rendered_changes = [key for key in RERENDER_FIELDS if key in style and getattr(project, key) != style[key]]
+        if any(key in style for key in RERENDER_SAVED_FIELDS) and not rendered_changes:
+            return _error(400, BRAND_KIT_NOT_RENDERED, 'brand_kit_not_rendered')
 
         def pick(locked):
             from .tasks.ingestion import _paid_clip_renders, _pays_for

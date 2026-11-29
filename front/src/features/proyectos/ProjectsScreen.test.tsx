@@ -315,6 +315,16 @@ describe('B2 · Proyectos', () => {
     expect(screen.queryByRole('complementary', { name: 'Primeros pasos' })).not.toBeInTheDocument();
   });
 
+  it('workspace vacío: «Crear tu brand kit» avisa que el kit todavía no se aplica a los clips, sin prometer la marca', async () => {
+    startScenario('workspace-vacio');
+    renderScreen(<ProjectsScreen />);
+    const steps = await screen.findByRole('complementary', { name: 'Primeros pasos' });
+    const kit = within(steps).getByRole('link', { name: /Crear tu brand kit/ });
+    expect(kit).toHaveAttribute('href', '/brand-kits');
+    expect(kit).toHaveTextContent('Tus colores, tu tipografía y tu logo. Todavía no se aplican a los clips.');
+    expect(screen.queryByText(/con tu marca/)).not.toBeInTheDocument();
+  });
+
   it('plan Gratis: «Invitar a alguien» lleva a Miembros, porque el plan tiene 2 lugares', async () => {
     startScenario('usuario-nuevo');
     const { queryClient } = renderScreen(<ProjectsScreen />);

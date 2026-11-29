@@ -637,6 +637,7 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
                   <dd>
                     {row.swatch ? <i className={styles.swatch} style={{ background: row.swatch }} aria-hidden="true" /> : null}
                     {row.value}
+                    {row.note ? <small className={styles.styleNote}>{row.note}</small> : null}
                   </dd>
                 </div>
               ))}

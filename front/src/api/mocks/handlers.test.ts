@@ -1296,4 +1296,82 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     const error = await fail(apiCall(clips.deleteClip, { params: { id: ready.id } }));
     expect([error.status, error.code]).toEqual([409, 'project_rendering']);
   });
+
+  /** A kit of the project's workspace other than the one it has. */
+  const otherKit = (project: ReturnType<typeof projectByTitle>) => {
+    const kit = loadDb().brandKits.find((item) => item.workspace === project.workspace && item.id !== project.brand_kit);
+    if (!kit) throw new Error('falta otro brand kit');
+    return kit;
+  };
+  const withoutPosts = (title: string) =>
+    edit(title, (item, db) => {
+      db.posts = db.posts.filter((post) => post.clip.project_id !== item.id);
+    });
+
+  it('un rerender que solo cambia el brand kit responde 400 brand_kit_not_rendered: no reserva ni guarda nada', async () => {
+    withoutPosts('Vlog Mendoza');
+    const project = projectByTitle('Vlog Mendoza');
+    const kit = otherKit(project);
+    const movements = loadDb().transactions.length;
+    const wallet = await apiCall(billing.getWallet);
+
+    for (const body of [{ brand_kit: kit.id }, { brand_kit: null }, { brand_kit: kit.id, editing_style: project.editing_style, add_subtitles: project.add_subtitles }]) {
+      const error = await fail(apiCall(projects.rerenderProject, { params: { id: project.id }, body }));
+      expect([error.status, error.code]).toEqual([400, 'brand_kit_not_rendered']);
+      expect(error.message).toMatch(/^El brand kit todavía no se aplica a los clips/);
+    }
+
+    expect(loadDb().transactions).toHaveLength(movements);
+    expect(await apiCall(billing.getWallet)).toEqual(wallet);
+    const after = await apiCall(projects.getProject, { params: { id: project.id } });
+    expect([after.status, after.brand_kit]).toEqual([project.status, project.brand_kit]);
+  });
+
+  it('con otro cambio del estilo, el brand kit se guarda y el render cuesta lo mismo que sin él', async () => {
+    withoutPosts('Vlog Mendoza');
+    const plain = await apiCall(projects.rerenderProject, { params: { id: projectByTitle('Vlog Mendoza').id }, body: { editing_style: 'hormozi' } });
+    const reservedPlain = transaction(plain.transaction_id)?.amount;
+    expect(reservedPlain).toBeGreaterThan(0);
+
+    // The same project again, from the same start: only the kit differs.
+    signIn('estudio-norte');
+    withoutPosts('Vlog Mendoza');
+    const project = projectByTitle('Vlog Mendoza');
+    const kit = otherKit(project);
+    const withKit = await apiCall(projects.rerenderProject, { params: { id: project.id }, body: { editing_style: 'hormozi', brand_kit: kit.id } });
+
+    expect(withKit.final_cost).toBe(plain.final_cost);
+    expect(transaction(withKit.transaction_id)?.amount).toBe(reservedPlain);
+    const after = await apiCall(projects.getProject, { params: { id: project.id } });
+    expect([after.editing_style, after.brand_kit, after.brand_kit_name]).toEqual(['hormozi', kit.id, kit.name]);
+  });
+
+  it('el PATCH del proyecto cambia el brand kit gratis, también mientras renderiza, y solo con un kit de su workspace', async () => {
+    const project = projectByTitle('Charla en la UTN');
+    const failed = project.clips.find((clip) => clip.status === 'failed');
+    if (!failed) throw new Error('falta el clip fallido');
+    await apiCall(clips.retryClip, { params: { id: failed.id } });
+    const kit = otherKit(project);
+    const movements = loadDb().transactions.length;
+    const wallet = await apiCall(billing.getWallet);
+
+    const saved = await apiCall(projects.updateProject, { params: { id: project.id }, body: { brand_kit: kit.id } });
+    expect([saved.status, saved.brand_kit, saved.brand_kit_name]).toEqual(['rendering', kit.id, kit.name]);
+    const cleared = await apiCall(projects.updateProject, { params: { id: project.id }, body: { brand_kit: null } });
+    expect([cleared.brand_kit, cleared.brand_kit_name]).toEqual([null, undefined]);
+    expect(loadDb().transactions).toHaveLength(movements);
+    expect(await apiCall(billing.getWallet)).toEqual(wallet);
+
+    // A kit of another workspace: DRF's 400 on the field, as at creation.
+    const foreign = { ...kit, id: '00000009-0000-4000-8000-0000000000ff', workspace: WORKSPACE_IDS.canal };
+    edit('Charla en la UTN', (_item, db) => {
+      db.brandKits.push(foreign);
+    });
+    const error = await fail(apiCall(projects.updateProject, { params: { id: project.id }, body: { brand_kit: foreign.id } }));
+    expect(error.status).toBe(400);
+    expect(error.fieldErrors.brand_kit).toBeDefined();
+    expect((await apiCall(projects.getProject, { params: { id: project.id } })).brand_kit).toBeNull();
+    const rerender = await fail(apiCall(projects.rerenderProject, { params: { id: project.id }, body: { editing_style: 'vlog', brand_kit: foreign.id } }));
+    expect(rerender.fieldErrors.brand_kit).toBeDefined();
+  });
 });

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { MockDb, MockProject } from '@/api/mocks/db';
 import { server } from '@/api/mocks/server';
 import { loadDb, saveDb } from '@/api/mocks/state';
+import { BRAND_KIT_FREE, BRAND_KIT_NOT_APPLIED, BRAND_KIT_RERENDER_NOTE } from '@/lib/brand-kit';
 import { formatTime } from '@/lib/format';
 import { ActivityScreen } from './ActivityScreen';
 import { ClipsScreen } from './ClipsScreen';
@@ -954,5 +955,78 @@ describe('D5 · Resultado del video completo', () => {
   it('un proyecto de clips no tiene Resultado: va a Clips', async () => {
     const { id } = open('Vlog Mendoza', 'resultado', 'estudio-norte');
     await waitFor(() => expect(nav.replace).toHaveBeenCalledWith(`/proyectos/${id}/clips`));
+  });
+});
+
+describe('Brand kit del proyecto: se guarda, todavía no se aplica, y cambiarlo es gratis', () => {
+  /** Every request the screen sends from now on, as `METHOD path`. */
+  function recordRequests() {
+    const sent: string[] = [];
+    server.events.on('request:start', ({ request }) => {
+      sent.push(`${request.method} ${new URL(request.url).pathname}`);
+    });
+    return sent;
+  }
+  const balanceOf = () => loadDb().wallets.map((wallet) => [wallet.available_balance, wallet.reserved_balance]);
+
+  it('D5: los detalles avisan que no se aplica y cambiarlo se guarda sin diálogo de costo ni render', async () => {
+    const { user, id } = open('Tutorial de Notion', 'resultado', 'estudio-norte');
+    const details = await screen.findByRole('region', { name: 'Detalles' });
+    expect(within(details).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    const movements = loadDb().transactions.length;
+    const balances = balanceOf();
+    const sent = recordRequests();
+
+    await user.click(within(details).getByRole('button', { name: 'Cambiar el brand kit' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Cambiar el brand kit' });
+    expect(within(dialog).getByText(BRAND_KIT_FREE)).toBeInTheDocument();
+    expect(within(dialog).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    await user.selectOptions(within(dialog).getByLabelText('Brand kit'), await within(dialog).findByRole('option', { name: 'Gaming nocturno' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByText('Brand kit guardado. No se cobró nada.')).toBeInTheDocument();
+    expect(await within(details).findByRole('link', { name: 'Gaming nocturno' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('Total')).toBeNull();
+    expect(sent.filter((line) => !line.startsWith('GET '))).toEqual([`PATCH /api/v1/projects/${id}/`]);
+    expect(loadDb().transactions).toHaveLength(movements);
+    expect(balanceOf()).toEqual(balances);
+    expect(screen.queryByText('Estamos editando tu video…')).toBeNull();
+  });
+
+  it('D1: la configuración aplicada avisa que el brand kit no se aplica y se puede quitar gratis', async () => {
+    const { user, id } = open('Vlog Mendoza', '', 'estudio-norte');
+    const config = await screen.findByRole('region', { name: 'Configuración aplicada' });
+    expect(within(config).getByText('Estudio Norte')).toBeInTheDocument();
+    expect(within(config).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    const movements = loadDb().transactions.length;
+    const sent = recordRequests();
+
+    await user.click(within(config).getByRole('button', { name: 'Cambiar el brand kit' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Cambiar el brand kit' });
+    await user.selectOptions(within(dialog).getByLabelText('Brand kit'), 'Sin brand kit');
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByText('El proyecto quedó sin brand kit.')).toBeInTheDocument();
+    expect(await within(config).findByText('Sin brand kit')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(sent.filter((line) => !line.startsWith('GET '))).toEqual([`PATCH /api/v1/projects/${id}/`]);
+    expect(loadDb().transactions).toHaveLength(movements);
+    expect(loadDb().projects.find((item) => item.id === id)?.brand_kit).toBeNull();
+  });
+
+  it('volver a renderizar con otro estilo dice que el brand kit no cambia el video', async () => {
+    const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte');
+    await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
+    const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
+    expect(within(style).getByText(BRAND_KIT_RERENDER_NOTE)).toBeInTheDocument();
+    expect(within(style).queryByLabelText('Brand kit')).toBeNull();
+  });
+
+  it('un Lector ve el aviso pero no puede cambiarlo', async () => {
+    open('Tutorial de Notion', 'resultado', 'rol-lector', 'diego');
+    const details = await screen.findByRole('region', { name: 'Detalles' });
+    expect(within(details).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    expect(within(details).getByRole('button', { name: 'Cambiar el brand kit' })).toHaveAttribute('aria-disabled', 'true');
   });
 });

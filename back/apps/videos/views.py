@@ -197,7 +197,7 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
     workspace_actions = {
         'create': 'project.create',
         'from_prompt': 'project.create',
-        # The web app only renames; any other field is the same role.
+        # The web app renames and changes the brand kit (free); any other field is the same role.
         'update': 'project.rename',
         'partial_update': 'project.rename',
         'destroy': 'project.delete',

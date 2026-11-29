@@ -124,7 +124,7 @@ Con el proyecto terminado, el usuario puede pedir otro render. Lo paga aparte, c
 |------|-------|---------------|-----|
 | `POST clips/:id/render/` | `ClipRenderView` | El clip con su recorte actual (D4) | `clip.edit` |
 | `POST clips/:id/retry/` | `ClipRetryView` | Un clip `failed` (D3) | `clip.edit` |
-| `POST projects/:id/rerender/` | `ProjectRerenderView` | Todos los clips con otro estilo: en un proyecto de clips, los entregados, los fallidos y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión); en un video completo, su único clip (D5) | `project.review` |
+| `POST projects/:id/rerender/` | `ProjectRerenderView` | Todos los clips con otro estilo: en un proyecto de clips, los entregados, los fallidos y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión); en un video completo, su único clip (D5). El brand kit solo no es un estilo: 400 ([brand kit](#el-brand-kit-no-se-renderiza)) | `project.review` |
 
 Los tres pasan por `_start_paid_render`, en una transacción con la fila del proyecto bloqueada:
 
@@ -134,7 +134,7 @@ Los tres pasan por `_start_paid_render`, en una transacción con la fila del pro
 4. **Largo y precio.** Cada clip tiene que entrar en un render (`max_render_segment_seconds`, la regla de `check_segment_lengths`): si no, 400. El precio es `render_cost` de la suma de sus segundos. Sobre el límite del plan, 403 con `code` `resolution` o `duration` (y `limit`), los códigos que lee el frontend.
 5. **Reserva.** `reserve_funds`, con el proyecto y la categoría `render` en la misma fila (el re-despacho, con `project`). Sin saldo, 402 `{ error, required }` y no se escribe nada.
 6. **Escrituras**, en la misma transacción:
-   - el estilo, solo en `rerender`, validado como el PATCH del proyecto: los campos de `RERENDER_FIELDS`, con las opciones del layout (`pip_corner`, `trending_color` y `trending_text`, las de `layout_options()`). Uno inválido es 400 en su campo y no reserva nada. `render_resolution` no cambia: se cobró al crear;
+   - el estilo, solo en `rerender`, validado como el PATCH del proyecto: los campos de `RERENDER_FIELDS`, con las opciones del layout (`pip_corner`, `trending_color` y `trending_text`, las de `layout_options()`). Uno inválido es 400 en su campo y no reserva nada. `render_resolution` no cambia: se cobró al crear. `brand_kit` (`RERENDER_SAVED_FIELDS`) se guarda con el estilo, pero no es parte de él;
    - los clips a `draft`, con un compare-and-set sobre las filas bloqueadas;
    - la etapa a `render_dispatched` (`advance` desde `completed`, `partial` o `failed`), `status=rendering` y sin `pipeline_error_code`;
    - las claves de `CLIP_RENDER`, `clip_render_scope` (`clip` si es el render de un clip, desde su editor o un reintento; `project` si es «renderizar todo de nuevo» o cualquier render de un video completo) y en `clip_render_previous` el estado y el archivo de cada clip que ya estaba entregado. Solo un render del proyecto reinicia los tiempos de «Renderizar» (`_metadata_for_render_dispatch`, [02](02-pipeline-de-ingesta.md)). Se borran los contadores de `recover_stuck_renders` del render anterior, y la reserva que esta reemplaza en su clave queda en `metadata['replaced_reservation_ids']`.
@@ -167,6 +167,7 @@ Es `false` para cualquier otro estado (`rendering` ya lo dice el estado), para u
 - Doble click: el segundo pedido espera el lock, encuentra el proyecto `rendering` y recibe 409. Queda una sola reserva y un solo mensaje. En `retry/`, el clip ya no está `failed`: antes de responder `not_failed`, un clip `rendering` o en cola para el render abierto (`render_queued_rule`) recibe `clip_rendering`. Un clip que no es de ese render sigue recibiendo `not_failed`.
 - Reintento durante un render: 409 `project_rendering`.
 - Cambiar el recorte durante el render: el PATCH del clip responde 409 `project_rendering`; el título sí cambia. El render lee los bordes del clip cuando empieza.
+- Cambiar el proyecto durante el render: su PATCH solo cambia `title` y `brand_kit` (`CHANGES_WHILE_RENDERING`); lo demás es 409 (`ProjectRenderingError`).
 - Borrar un clip durante un render: 409. Un clip entregado que se borra dejaría corto el cobro de su reserva.
 - `rerender` con la reserva de una aprobación o de un render automático abierta: 409.
 - Un post que publica mientras el clip se renderiza: no pasa. El render se rechaza mientras el clip tiene posts pendientes, y un post que se programa después publica el archivo que el clip tiene en ese momento (el viejo, completo, hasta que el nuevo se guarda).
@@ -184,6 +185,16 @@ Es `false` para cualquier otro estado (`rendering` ya lo dice el estado), para u
 - `uploaded`, `ingesting` o `rendering`: 409 `project_processing` mientras puede estar en curso.
 - Trabado del todo (`_stuck`: ningún worker tiene su lock y no pasó nada en `RENDER_STUCK_AFTER_SECONDS`: ni la creación, ni una reserva, ni un error, ni una espera de capacidad, ni un inicio de render o un re-encolado) y sin nada entregado bajo sus reservas abiertas (`_delivered_under`, las reglas de sus liquidaciones): devuelve esas reservas y lo borra en la misma transacción (`project.deleted_stuck`). Pasa con una ingesta cuyo mensaje se perdió, o un paper edit de antes que la recuperación ya solo reporta. Si algo se entregó, sigue el 409: la liquidación cobra esa parte.
 - Si no, no devuelve nada de lo cobrado.
+
+#### El brand kit no se renderiza
+
+Ningún render, layout ni subtítulo lee `project.brand_kit` todavía: los clips salen sin el logo, los colores, las fuentes, la intro y la outro del kit. El color de los subtítulos es siempre `subtitle_color`, aunque la web lo haya tomado del color de acento del kit. El kit solo se guarda con el proyecto. Por eso nunca se cobra:
+
+- **Al crear.** `price_new_project` no lo lee: un proyecto con kit cuesta lo mismo que sin él. El estimado (`POST pricing/estimate/`) no lo trae y da lo mismo que reserva la creación.
+- **PATCH del proyecto.** `VideoProjectSerializer.update` lo cambia gratis, con la misma validación que al crear (un kit de otro workspace es 400 en `brand_kit`). Es lo que usa la web (D1 y D5). También mientras el proyecto renderiza: está en `CHANGES_WHILE_RENDERING`, con `title`, porque el render no lo lee. Cualquier otro campo sigue esperando al render (409).
+- **`rerender`.** `brand_kit` está en `RERENDER_SAVED_FIELDS`, no en `RERENDER_FIELDS`. Si el pedido trae `brand_kit` y ningún campo de `RERENDER_FIELDS` cambia de valor, responde 400 `{ error, code: "brand_kit_not_rendered" }` antes de liquidar, bloquear o reservar nada, y no guarda el kit: ese render daría el mismo video. Con otro cambio, el kit se guarda con el estilo y el precio es el mismo: `render_cost` lee los segundos y la resolución. Un pedido sin cuerpo sigue siendo un render del mismo estilo (un video completo que falló, por ejemplo).
+
+El día que el render aplique el kit, `brand_kit` vuelve a `RERENDER_FIELDS` y sale de `CHANGES_WHILE_RENDERING`. La web avisa en cada pantalla que elige o muestra un kit que todavía no se aplica a los clips (`front/src/lib/brand-kit.ts`).
 
 ### Paper edit (`render_video_segments`)
 
@@ -490,6 +501,7 @@ Borrar un proyecto no borra los archivos de sus clips ni sus miniaturas: hoy sol
 | Copia que perdió el lock, o proyecto que dejó de estar `RENDERING`, antes de guardar | No guarda la exportación y borra lo que subió. Con el lock perdido reintenta; en el último intento, `FAILED` y reserva devuelta. | `_render_final_edit`, `_handle_render_error` |
 | Paper edit cuyo worker murió más de `RENDER_SEGMENTS_MAX_REDELIVERIES` veces | Proyecto `FAILED` con `pipeline_error_code` `render_worker_lost` y reserva devuelta. | `_render_final_edit` |
 | Paper edit entregado | Se cobra la reserva del render (`metadata['render_reservation_id']`, `render.charged`). Un fallo sin arreglo la devuelve (`render.refunded`). | `_settle_render_reservation` |
+| `rerender` que solo trae `brand_kit` (o el estilo como está, con un kit) | 400 `brand_kit_not_rendered`: no liquida, no bloquea, no reserva ni guarda nada. El kit se cambia con el PATCH del proyecto, gratis. | `ProjectRerenderView` |
 
 ## Datos que escribe
 
