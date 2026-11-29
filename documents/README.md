@@ -26,6 +26,7 @@ Qué hay en esta carpeta y por dónde empezar.
 | Runbook | Para qué |
 |---|---|
 | [`demo.md`](runbooks/demo.md) | La demo del producto en una máquina, con Docker: backend real, la web en modo híbrido y datos sembrados |
+| [`demo-en-la-nube.md`](runbooks/demo-en-la-nube.md) | La misma demo en una máquina de AWS, con HTTPS y contraseña: crear la máquina, el instalador, qué hacer si algo falla, y apagar |
 | [`redes-sociales-prueba.md`](runbooks/redes-sociales-prueba.md) | Probar conectar redes y publicar con una key real de Ayrshare, o contra un Ayrshare falso |
 | [`social-app-review.md`](runbooks/social-app-review.md) | Registrar las apps en TikTok y Meta y seguir su revisión |
 | [`publicacion-directa.md`](runbooks/publicacion-directa.md) | Integrar las cuentas OAuth con la publicación directa y verificar los proveedores |

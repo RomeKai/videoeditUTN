@@ -504,16 +504,17 @@ La lección general: los límites de los planes gratis y los detalles de la term
 
 ## 12. Diferencias entre los documentos y el código
 
-Encontradas al escribir este documento. Ninguna se corrigió acá.
+Encontradas al escribir este documento. Ninguna se corrigió acá. «En arreglo» quiere decir que otra PR de documentación la está corrigiendo; «abierta», que nadie la tomó todavía.
 
-| Qué | Dónde |
-|---|---|
-| El runbook recomienda la región us-east-1 y da precios de esa región; la máquina está en us-east-2 | [runbook, sección 0](../runbooks/demo-en-la-nube.md#0-lo-que-tenés-que-decidir-antes) |
-| El runbook dice «ensayado en una sandbox y no en AWS» y lista «todo lo de AWS» como sin verificar. Ya se desplegó en AWS: esa sección quedó vieja | [runbook, «Qué se verificó y qué no»](../runbooks/demo-en-la-nube.md#qué-se-verificó-y-qué-no) |
-| El instalador no escribe `MODERATION_MAX_RPM` ni `AI_CAPACITY_ENABLED`: con una key gratis de OpenAI, la demo depende de la espera después del 429 | [`instalar.sh`](../../docker/cloud/instalar.sh), [`back/.env.example`](../../back/.env.example) |
-| La ADR-006 sigue en estado `proposed` y habla de un VPS genérico; la demo corre en EC2 | [ADR-006](../adrs/006-deployment-strategy.md) |
-| En `docker-compose.yml`, el comentario «SERVICE 4: IA Worker (Heavy)» quedó arriba de `beat`, no de `worker` | [`docker-compose.yml`](../../docker-compose.yml) |
-| En `settings/prod.py`, la redirección a HTTPS y las cookies seguras están comentadas. La PR #156 las activa por variable | [`settings/prod.py`](../../back/backend/settings/prod.py) |
+| Qué | Dónde | Estado |
+|---|---|---|
+| El runbook recomienda la región us-east-1 y da precios de esa región; la máquina está en us-east-2 | [runbook, sección 0](../runbooks/demo-en-la-nube.md#0-lo-que-tenés-que-decidir-antes) | En arreglo |
+| El runbook dice «ensayado en una sandbox y no en AWS» y lista «todo lo de AWS» como sin verificar. Ya se desplegó en AWS: esa sección quedó vieja | [runbook, «Qué se verificó y qué no»](../runbooks/demo-en-la-nube.md#qué-se-verificó-y-qué-no) | En arreglo |
+| El instalador no escribe `MODERATION_MAX_RPM` ni `AI_CAPACITY_ENABLED`: con una key gratis de OpenAI, la demo depende de la espera después del 429 | [`instalar.sh`](../../docker/cloud/instalar.sh), [`back/.env.example`](../../back/.env.example) | En arreglo |
+| La ADR-006 sigue en estado `proposed` y habla de un VPS genérico; la demo corre en EC2 | [ADR-006](../adrs/006-deployment-strategy.md) | En arreglo |
+| En `docker-compose.yml`, el comentario «SERVICE 4: IA Worker (Heavy)» quedó arriba de `beat`, no de `worker` | [`docker-compose.yml`](../../docker-compose.yml) | En arreglo |
+| En `settings/prod.py`, la redirección a HTTPS y las cookies seguras están comentadas. La PR #156 las activa por variable | [`settings/prod.py`](../../back/backend/settings/prod.py) | Abierta |
+| Solo `db`, `redis` y `web` tienen healthcheck; `worker`, `beat`, `front`, `proxy` y `caddy`, no. Ningún contenedor tiene tope de memoria | [`docker-compose.demo.yml`](../../docker-compose.demo.yml), [`docker-compose.cloud.yml`](../../docker-compose.cloud.yml) | Abierta |
 
 ## Referencias
 
