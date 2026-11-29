@@ -10,11 +10,13 @@ Some workspaces get the lowest or the highest possible id: the old
 ``user.workspaces.first()`` ordered by id, so these tests fail with it every
 time, not by chance.
 """
+import tempfile
 import uuid
 from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
 from drf_spectacular.generators import SchemaGenerator
@@ -29,6 +31,7 @@ from apps.payments.models import SubscriptionPlan, Transaction, Wallet
 from apps.users.models import Workspace, WorkspaceMember
 from apps.videos.models import BrandKit, ClipPreview, VideoClip, VideoProject
 from apps.videos.services.ai.pipeline_state import PipelineStage
+from apps.videos.services.media_validation import MediaInfo
 from apps.videos.tests.fakes import FakeRedis
 from apps.videos.tests.test_approved_segments_source import CLIP_DELAY, DELAY, REDIS_CLIENT
 
@@ -47,6 +50,7 @@ ADMIN, EDITOR, VIEWER = WorkspaceMember.Role.ADMIN, WorkspaceMember.Role.EDITOR,
 PROJECTS = reverse("project-list")
 BRAND_KITS = reverse("brandkit-list")
 FROM_PROMPT = reverse("project-from-prompt")
+ESTIMATE = reverse("pricing-estimate")
 
 
 def detail(project):
@@ -203,6 +207,33 @@ class HeaderPicksTheWorkspaceTests(ActiveWorkspaceHarness):
         self.assertEqual(amounts, [LINK_COST, LINK_COST])
         self.assertEqual(VideoProject.objects.get(pk=with_kit.data["id"]).brand_kit, kit)
 
+    def test_the_estimate_is_what_a_creation_with_a_brand_kit_reserves(self):
+        # billing.estimate has no brand kit: neither it nor the creation's price reads one.
+        kit = BrandKit.objects.create(workspace=self.home, name="Mío")
+        probed = MediaInfo(duration_s=60.4, width=1920, height=1080, mime="video/mp4")
+
+        for source in ("link", "file"):
+            with self.subTest(source=source):
+                fund(self.home)
+                body = {"source": source, **({"duration_seconds": probed.duration_s} if source == "file" else {})}
+                estimate = self.client.post(ESTIMATE, body, format="json", **header(self.home))
+                if source == "link":
+                    created = self.create(self.home, brand_kit=str(kit.pk))
+                else:
+                    with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media), \
+                            patch("apps.videos.services.media_validation.validate_upload", return_value=probed), \
+                            patch(INGESTION):
+                        created = self.client.post(PROJECTS, {
+                            "title": "Con kit", "brand_kit": str(kit.pk),
+                            "source_file": SimpleUploadedFile("v.mp4", b"0" * 10, content_type="video/mp4"),
+                        }, format="multipart", **header(self.home))
+
+                self.assertEqual((estimate.status_code, created.status_code), (200, 201), created.content[:300])
+                project = VideoProject.objects.get(pk=created.data["id"])
+                self.assertEqual(project.brand_kit, kit)
+                reserved = Transaction.objects.get(pk=project.metadata["reservation_id"]).amount
+                self.assertEqual(Decimal(estimate.json()["total"]), reserved)
+                self.assertEqual(reserved, LINK_COST if source == "link" else Decimal("30.00"))  # 60 whole seconds × 0.5
 
     def test_an_update_cannot_use_a_brand_kit_of_another_workspace(self):
         project = project_in(self.home, self.alice, "Mío")

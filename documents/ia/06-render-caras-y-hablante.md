@@ -190,7 +190,7 @@ Es `false` para cualquier otro estado (`rendering` ya lo dice el estado), para u
 
 Ningún render, layout ni subtítulo lee `project.brand_kit` todavía: los clips salen sin el logo, los colores, las fuentes, la intro y la outro del kit. El color de los subtítulos es siempre `subtitle_color`, aunque la web lo haya tomado del color de acento del kit. El kit solo se guarda con el proyecto. Por eso nunca se cobra:
 
-- **Al crear.** `price_new_project` no lo lee: un proyecto con kit cuesta lo mismo que sin él.
+- **Al crear.** `price_new_project` no lo lee: un proyecto con kit cuesta lo mismo que sin él. El estimado (`POST pricing/estimate/`) no lo trae y da lo mismo que reserva la creación.
 - **PATCH del proyecto.** `VideoProjectSerializer.update` lo cambia gratis, con la misma validación que al crear (un kit de otro workspace es 400 en `brand_kit`). Es lo que usa la web (D1 y D5). También mientras el proyecto renderiza: está en `CHANGES_WHILE_RENDERING`, con `title`, porque el render no lo lee. Cualquier otro campo sigue esperando al render (409).
 - **`rerender`.** `brand_kit` está en `RERENDER_SAVED_FIELDS`, no en `RERENDER_FIELDS`. Si el pedido trae `brand_kit` y ningún campo de `RERENDER_FIELDS` cambia de valor, responde 400 `{ error, code: "brand_kit_not_rendered" }` antes de liquidar, bloquear o reservar nada, y no guarda el kit: ese render daría el mismo video. Con otro cambio, el kit se guarda con el estilo y el precio es el mismo: `render_cost` lee los segundos y la resolución. Un pedido sin cuerpo sigue siendo un render del mismo estilo (un video completo que falló, por ejemplo).
 
