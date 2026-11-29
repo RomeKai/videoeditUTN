@@ -148,11 +148,11 @@ Arma un tercer build (`.next-e2e-hybrid`) y lo sirve en `E2E_PORT + 2` (o en `E2
 - **El usuario:** tiene que existir en el backend y ser dueño de un workspace con al menos un proyecto con clips y un brand kit. Sin datos, el smoke falla en vez de pasar sin comprobar nada. El de `seed_demo --with-projects` cumple con eso (`demo@onecreator.local`). No depende de cuántos proyectos tenga: la segunda página se prueba solo si hay más de 25.
 - **Qué comprueba,** con la lista vacía (hoy, todo real):
   - el login, `/me`, la lista de proyectos (páginas, filtros, búsqueda y contadores), los brand kits, la billetera y las cuentas de redes salen del backend. Un workspace sin perfil en el proveedor responde sus tres redes sin conectar, sin llamarlo;
-  - el backend crea un borrador de publicación de un clip real, sin llamar a ninguna red, y el smoke lo cancela después;
+  - el backend crea un borrador de publicación de un clip real **ya renderizado**, sin llamar a ninguna red, y el smoke lo cancela después. Sin un clip renderizado el test falla: un 400 «todavía no está renderizado» no crea nada;
   - crea y borra un brand kit;
   - cambia un dominio desde el panel;
-  - corta el backend para ver el estado de error, con lo simulado andando.
-- `E2E_HYBRID_REAL` pasa una lista a `NEXT_PUBLIC_API_REAL`. El smoke asume la lista vacía: con una lista, se saltea.
+  - corta el backend para ver el estado de error, con lo simulado andando: Redes recibe sus cuentas de un mock (la respuesta lleva `X-OC-Mock`). Con la lista vacía no hay nada simulado, así que el test pasa `social` a Mock en ese navegador, como el panel.
+- `E2E_HYBRID_REAL` pasa una lista a `NEXT_PUBLIC_API_REAL`, y el smoke corre con ella: lee del mismo ruteo que el build quién responde cada endpoint. Para probar la configuración de la demo, pasale la lista de `DEMO_API_REAL` (`docker-compose.demo.yml`): Redes y el borrador los responde un mock, y el smoke lo comprueba. La lista tiene que dejar reales `users.me`, `projects.list`, los brand kits, la billetera y la suscripción, que el smoke compara con el backend; con otra lista se saltea y dice qué falta.
 - Los cinco tests corren en serie y cada uno inicia sesión dos veces (la página y un pedido directo al backend). El backend deja pasar 10 logins por minuto por IP (`THROTTLE_LOGIN`): correrlo dos veces seguidas puede dar 429. Esperá un minuto.
 
 ## Comandos

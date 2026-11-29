@@ -843,7 +843,7 @@ Borra el proyecto con su video, sus clips y sus publicaciones programadas. No de
 | Nota | Nada liquida una reserva cuyo proyecto ya no existe, por eso el 409. No devuelve nada de lo cobrado. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 204 | NoContent |
-| Errores | **403** El rol no puede borrar (Lector; Editor solo los propios).<br>**409** `{ error, code }`: el proyecto puede estar procesando o renderizando (`project_processing`) o terminó con tokens reservados sin liquidar (`reservation_open`). El diálogo muestra el mensaje del servidor. Uno trabado del todo (ningún worker y nada en `RENDER_STUCK_AFTER_SECONDS`, sin nada entregado) se borra y devuelve lo reservado. |
+| Errores | **403** El rol no puede borrar (Lector; Editor solo los propios).<br>**409** `{ error, code }`: el proyecto puede estar procesando o renderizando (`project_processing`), terminó con tokens reservados sin liquidar (`reservation_open`), o una publicación de uno de sus clips se está subiendo (`post_processing`, como en `clips.delete`: borrarlo ahí dejaría en la red un post que OneCreator ya no conoce). El diálogo muestra el mensaje del servidor. Uno trabado del todo (ningún worker y nada en `RENDER_STUCK_AFTER_SECONDS`, sin nada entregado) se borra y devuelve lo reservado. |
 | Pantallas | B2, D1, D4 (diálogo) |
 
 #### `GET /api/v1/projects/:id/paper-edit-data/`
@@ -1402,13 +1402,15 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 
 **Role:** "owner" \| "admin" \| "editor" \| "viewer"
 
+**StoredEmail:** string
+
 **UserRef**
 
 | Campo | Tipo |
 |---|---|
 | `id` | Id |
 | `name` | string |
-| `email` (opcional) | string |
+| `email` (opcional) | StoredEmail |
 
 ### `auth.ts`
 
@@ -1433,7 +1435,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | Campo | Tipo |
 |---|---|
 | `id` | string |
-| `email` | string |
+| `email` | StoredEmail |
 | `is_email_verified` | boolean |
 | `signup_nonce` | string |
 
@@ -1466,12 +1468,12 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | Campo | Tipo |
 |---|---|
 | `id` | Id |
-| `email` | string |
+| `email` | StoredEmail |
 | `name` | string |
 | `is_email_verified` | boolean |
 | `tour_completed` | boolean |
 | `terms_accepted_at` | IsoDateTime \\| null |
-| `pending_email` (opcional) | string \\| null |
+| `pending_email` (opcional) | StoredEmail \\| null |
 | `onboarding_use_case` (opcional) | OnboardingUseCase \\| null |
 | `onboarding` (opcional) | { has_project: boolean, has_brand_kit: boolean, has_social_account: boolean, has_invited_member: boolean } |
 | `active_workspace_id` | Id \\| null |
@@ -1520,7 +1522,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `workspace_name` | string |
 | `inviter_name` | string |
 | `role` | MemberRole |
-| `email` | string |
+| `email` | StoredEmail |
 | `status` | InvitationStatus |
 | `has_account` | boolean |
 
@@ -1545,7 +1547,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 |---|---|
 | `id` | Id |
 | `user` | UserRef \\| null |
-| `email` | string |
+| `email` | StoredEmail |
 | `role` | Role |
 | `status` | MemberStatus |
 | `joined_at` | IsoDateTime |

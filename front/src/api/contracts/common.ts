@@ -44,11 +44,18 @@ export const PageQuery = z.object({
 
 export const DEFAULT_PAGE_SIZE = 25;
 
+/**
+ * An email as the backend stored it, in a RESPONSE. Not `z.string().email()`: Django accepts addresses zod's
+ * pattern rejects (`a#b@dominio.com`, a TLD in punycode), and an account that exists must never break the
+ * screens that list it (Miembros, `/me`). Requests and forms keep `.email()`: what the person types is checked.
+ */
+export const StoredEmail = z.string().min(1);
+
 /** Small reference to a user, embedded where the UI shows "who" (proposed everywhere it appears). */
 export const UserRef = z.object({
   id: Id,
   name: z.string(),
-  email: z.string().email().optional(),
+  email: StoredEmail.optional(),
 });
 export type UserRef = z.infer<typeof UserRef>;
 

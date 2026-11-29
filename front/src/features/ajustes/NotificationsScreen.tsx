@@ -27,7 +27,7 @@ export const NOTIFICATION_TYPES: Array<{ key: PreferenceKey; label: string; desc
   {
     key: 'post_failed',
     label: 'Una publicación falló',
-    description: 'Un clip no salió en una de tus redes, o no pudimos confirmar si salió. Te contamos qué pasó para que la reintentes.',
+    description: 'Un clip no salió en una de tus redes, o no pudimos confirmar si salió. Te contamos qué pasó y qué hacer antes de reintentarla.',
     when: 'una publicación falla',
   },
   { key: 'low_balance', label: 'Te queda poco saldo', description: 'El saldo está por debajo de lo que cuesta un video promedio.', when: 'te queda poco saldo' },

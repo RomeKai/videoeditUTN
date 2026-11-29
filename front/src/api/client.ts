@@ -456,7 +456,10 @@ export async function apiCall<E extends AnyEndpoint>(endpoint: E, ...args: Args<
   // `token_not_valid`. Whichever answer names `session_revoked` decides what dialog D9 says.
   let reason: SessionEndReason = 'expired';
   const expire = (): never => {
-    notifySessionExpired(reason);
+    // Signed out meanwhile (here or in another tab): a late 401 of a request that was in flight, typically a poll
+    // answered after «cerrar sesión en todos los dispositivos», finds no session to expire. Dialog D9 must not open
+    // over the login the app is already going to. The request still fails as a dead session.
+    if (getTokens()) notifySessionExpired(reason);
     throw new SessionExpiredError(reason);
   };
   const renew = async (): Promise<string | undefined> => {
@@ -500,7 +503,7 @@ export async function apiCall<E extends AnyEndpoint>(endpoint: E, ...args: Args<
   notifyMaintenance(await isMaintenance(response));
 
   if (!response.ok) {
-    throw new ApiError(response.status, endpoint.id, await readBody(response, 'json'));
+    throw new ApiError(response.status, endpoint.id, await readBody(response, 'json'), endpoint.method);
   }
 
   const data = await readBody(response, endpoint.responseType ?? 'json');
