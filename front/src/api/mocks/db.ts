@@ -129,7 +129,15 @@ export type MockProject = Omit<Project, 'clips' | 'transcript_data'> & {
 
 /** `regen`: how many times the AI text was regenerated (E1 · Regenerar); the new text replaces the current one. */
 /** `keepText`: the user saved the text after "Regenerar" (`text_edited_at`): the new AI text does not replace it. */
-export type MockPost = ScheduledPost & { workspace: string; _sim?: { startedAt: number; fails?: boolean; regen?: number; keepText?: boolean } };
+/**
+ * `_cleared`: the user emptied that part while the post had the AI's (`caption_cleared`, `hashtags_cleared` in the
+ * backend): it stays empty, and only a "Regenerar" that replaces the text fills it again.
+ */
+export type MockPost = ScheduledPost & {
+  workspace: string;
+  _sim?: { startedAt: number; fails?: boolean; regen?: number; keepText?: boolean };
+  _cleared?: { caption?: boolean; hashtags?: boolean };
+};
 
 export type MockNotification = Notification & { workspace: string; user: string };
 

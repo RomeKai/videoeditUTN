@@ -913,9 +913,12 @@ def _generate_post_metadata(task, post, capacity_waited_s, regenerate=False):
         asked = Q(text_edited_at__isnull=True)
         if served is not None:
             asked |= Q(text_edited_at__lt=served)
+        # A part the user had emptied over the AI's (`*_cleared`) is replaced too: the new text shows.
         fields.update(
             caption=Case(When(asked, then=Value('')), default=F('caption'), output_field=TextField()),
             hashtags=Case(When(asked, then=Value([], output_field=JSONField())), default=F('hashtags'), output_field=JSONField()),
+            caption_cleared=Case(When(asked, then=Value(False)), default=F('caption_cleared'), output_field=BooleanField()),
+            hashtags_cleared=Case(When(asked, then=Value(False)), default=F('hashtags_cleared'), output_field=BooleanField()),
         )
     target = ScheduledPost.objects.filter(id=post.id)
     if served is not None:

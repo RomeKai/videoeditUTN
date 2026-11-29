@@ -67,7 +67,10 @@ export const ScheduledPost = z.object({
   created_at: IsoDateTime,
   updated_at: IsoDateTime,
   /* Derived by ScheduledPostSerializer (gap 8) */
-  /** What will be published. Starts as the AI suggestion when the project asked for SEO. */
+  /**
+   * What will be published, each part on its own: the user's, or else the AI's. Starts as the AI suggestion when the
+   * project asked for SEO. A part the user emptied with `PATCH` and `replaces_ai_text` stays empty.
+   */
   caption: z.string(),
   hashtags: z.array(z.string()),
   /**
@@ -151,6 +154,12 @@ export const UpdatePostRequest = z
     tiktok: TikTokOptions,
     /** As in CreatePostInput: sending a post whose AI text failed with no text at all, on purpose. */
     allow_empty_text: z.boolean(),
+    /**
+     * True: the person wrote this `caption` and `hashtags` over the AI text the screen showed, so an empty one
+     * removes the AI's (it goes out without it). Without it an empty one keeps meaning «the AI's», as a screen
+     * that opened while the text was generating needs: E2 and E1 send it only when they showed the AI text.
+     */
+    replaces_ai_text: z.boolean(),
   })
   .partial();
 export type UpdatePostRequest = z.infer<typeof UpdatePostRequest>;
@@ -280,7 +289,7 @@ export const createPost = defineEndpoint({
     note:
       'Crear solo guarda: un borrador queda `DRAFT` y lo demás `SCHEDULED` (ahora, o la fecha pedida), y la publicación en la red la hace el worker después de que el despachador la encola. La respuesta de una publicación para ahora suele decir `SCHEDULED`, y puede decir `QUEUED` si el despachador ya la tomó. ' +
       QUEUE_ONLY +
-      ' El clip tiene que ser del espacio activo y estar renderizado. Los límites del plan se miran en el servidor: programar pide `allow_scheduling`; sin `allow_crossposting` un clip sale en una sola red, contando sus publicaciones programadas, en cola, publicando o publicadas (no los borradores ni las fallidas). Sin plan no hay límites. La cuenta, red por red, con lo que dijo el proveedor la última vez que se leyó (`social.accounts`), sin llamarlo: desconectada es 409 `account_not_connected` («La cuenta de X no está conectada. Conectala para publicar.») y vencida también, con «está vencida. Reconectala para publicar.». Un perfil copiado de antes que nunca se leyó cuenta como conectado. Un borrador no la pide. Acepta `Idempotency-Key` (hasta 255 caracteres): el backend guarda por clave y workspace, durante 24 h, qué publicaciones creó; la misma clave devuelve esas publicaciones (tal como están ahora) sin crear nada, con otro cuerpo es 409, y una respuesta de error no se guarda. Al crear el post se pide el SEO (`seo_status: "pending"`). ' + AI_TEXT_COST + ' Si la generación falla en un borrador, o en una publicación con caption propio, el estado no cambia y queda `seo_status: "failed"`. Lo que sale es lo que muestra la API: `caption` y `hashtags` (los del usuario o, si no hay, los de la IA), con las opciones de `tiktok`. Pendiente: los borradores que nadie manda no se borran solos.',
+      ' El clip tiene que ser del espacio activo y estar renderizado. Los límites del plan se miran en el servidor: programar pide `allow_scheduling`; sin `allow_crossposting` un clip sale en una sola red, contando sus publicaciones programadas, en cola, publicando o publicadas (no los borradores ni las fallidas). Sin plan no hay límites. La cuenta, red por red, con lo que dijo el proveedor la última vez que se leyó (`social.accounts`), sin llamarlo: desconectada es 409 `account_not_connected` («La cuenta de X no está conectada. Conectala para publicar.») y vencida también, con «está vencida. Reconectala para publicar.». Un perfil copiado de antes que nunca se leyó cuenta como conectado. Un borrador no la pide. Acepta `Idempotency-Key` (hasta 255 caracteres): el backend guarda por clave y workspace, durante 24 h, qué publicaciones creó; la misma clave devuelve esas publicaciones (tal como están ahora) sin crear nada, con otro cuerpo es 409, y una respuesta de error no se guarda. Al crear el post se pide el SEO (`seo_status: "pending"`). ' + AI_TEXT_COST + ' Si la generación falla en un borrador, o en una publicación con caption propio, el estado no cambia y queda `seo_status: "failed"`. Lo que sale es lo que muestra la API: `caption` y `hashtags`, cada uno por su lado (los del usuario o, si no hay, los de la IA; uno que el usuario vació sobre el de la IA sale vacío), con las opciones de `tiktok`. Pendiente: los borradores que nadie manda no se borran solos.',
   },
   screens: ['E1'],
 });
@@ -341,7 +350,7 @@ export const updatePost = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views_social.py · ScheduledPostViewSet.partial_update + services/scheduled_posts.py · update_post',
-    note: 'Solo `DRAFT` y `SCHEDULED`: un post `QUEUED` ya tiene su tarea en el broker con la hora vieja. `publish_at` con fecha programa o reprograma; `null` (o dentro de un minuto) lo deja `SCHEDULED` para ahora; sin el campo, un borrador sigue borrador. Al mandarlo se miran el clip, el plan, la cuenta y TikTok como al crear. Si su texto con IA falló y no tiene caption ni hashtags (ni propios ni de la IA), mandar el borrador o cambiarle el texto es 400 `post_text_missing` y no cambia nada, salvo que el pedido traiga `allow_empty_text: true`: así nunca sale vacío sin que nadie lo haya elegido (en YouTube el título sale igual, el del clip). Mover a otra hora una publicación ya programada (solo `publish_at`, el arrastre del calendario) no pregunta: sale con el texto con el que se aceptó. Un texto todavía en camino (un «Regenerar» después de la falla) no es una falla: la publicación lo espera. Al mandarlo se borra la falla del texto del borrador. `caption` y `hashtags` vacíos vuelven a mostrar el texto de la IA. Guardar el texto mientras un «Regenerar» está en camino no lo cancela (sigue `pending` y sigue contando en el límite del espacio), pero el texto del usuario queda cuando llega el de la IA (`text_edited_at`). ' + QUEUE_ONLY,
+    note: 'Solo `DRAFT` y `SCHEDULED`: un post `QUEUED` ya tiene su tarea en el broker con la hora vieja. `publish_at` con fecha programa o reprograma; `null` (o dentro de un minuto) lo deja `SCHEDULED` para ahora; sin el campo, un borrador sigue borrador. Al mandarlo se miran el clip, el plan, la cuenta y TikTok como al crear. Si su texto con IA falló y no tiene caption ni hashtags (ni propios ni de la IA), mandar el borrador o cambiarle el texto es 400 `post_text_missing` y no cambia nada, salvo que el pedido traiga `allow_empty_text: true`: así nunca sale vacío sin que nadie lo haya elegido (en YouTube el título sale igual, el del clip). Mover a otra hora una publicación ya programada (solo `publish_at`, el arrastre del calendario) no pregunta: sale con el texto con el que se aceptó. Un texto todavía en camino (un «Regenerar» después de la falla) no es una falla: la publicación lo espera. Al mandarlo se borra la falla del texto del borrador. Un `caption` o unos `hashtags` vacíos con `replaces_ai_text: true`, sobre una publicación que tiene el texto de la IA, lo quitan: sale sin esa parte, como lo muestra la respuesta (el ensayo 8 quitó los 7 hashtags y salieron igual). Sin `replaces_ai_text`, o antes de que llegue el texto con IA, vacíos siguen siendo «los de la IA»: así un formulario que se abrió mientras se generaba el texto no lo borra (la revisión del PR #214: mover solo la hora lo mandaba sin texto). E2 manda solo lo que la persona cambió. Un «Regenerar» que reemplaza el texto lo vuelve a traer, y un reintento de una publicación que la persona dejó sin texto sale así, sin preguntar. Guardar el texto mientras un «Regenerar» está en camino no lo cancela (sigue `pending` y sigue contando en el límite del espacio), pero el texto del usuario queda cuando llega el de la IA (`text_edited_at`). ' + QUEUE_ONLY,
   },
   screens: ['E2'],
 });

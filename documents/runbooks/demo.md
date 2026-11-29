@@ -107,8 +107,9 @@ La lista corta. El detalle de cada punto está abajo.
 
 - [ ] Keys de IA en `back/.env`: `OPENAI_API_KEY` y `GEMINI_API_KEY`, y `GROQ_API_KEY` si va V2. Con cuota.
 - [ ] `AI_CORE_V2_ENABLED` decidido y probado con el video de la demo.
+- [ ] **El modelo principal responde.** Si `gemini-3.8-flash` está saturado (503, o no contesta), poné `AI_DEFAULT_LLM_MODEL=gemini/gemini-3.5-flash-lite` en `back/.env` y recreá `web`, `worker` y `beat`. Con el principal colgado, cada paso con IA (elegir los clips, leer el prompt, el texto de una publicación) espera 60 s (`AI_LLM_TIMEOUT_SECONDS`) antes de pasar al de respaldo: en el ensayo 8 el principal contestó 1 llamada de 23.
 - [ ] `SECRET_KEY` cambiada, `USE_R2=False`, `MAINTENANCE_MODE=False`.
-- [ ] El video de prueba, en un archivo, en la máquina de la presentación.
+- [ ] El video de prueba, en un archivo, en la máquina de la presentación, **con habla en español**: la transcripción fuerza `language="es"`, y en el ensayo 8 partes de un audio en inglés volvieron traducidas, con subtítulos que no coinciden con lo que se oye.
 - [ ] `demo up -d --build`, y `demo ps` con `web` en «healthy». Las migraciones corren solas al arrancar `web`.
 - [ ] `demo exec web python manage.py seed_demo --with-projects --reset-projects`.
 - [ ] Un ensayo completo del [recorrido](#4-el-recorrido) el día anterior, en esa máquina y en ese Chrome.
@@ -182,7 +183,7 @@ Otros riesgos:
 | **Publicar en redes** necesita una cuenta y una key de Ayrshare, un plan pago y el email verificado | Es mock. Decilo en voz alta. Nada sale a ninguna red |
 | **Pagos**: Stripe no está integrado | Comprar tokens y cambiar de plan van al backend con el proveedor simulado: `/dev/checkout` hace de pasarela y no cobra nada |
 | **Un ensayo cambió el plan** | `seed_demo` vuelve a poner Pro de cortesía, sin período ni bajada programada, y rechaza el pago de plan o la compra que quedó sin pagar (así Planes no dice «Estás pasando al plan …»). Los tokens comprados en el ensayo quedan |
-| **Un proveedor de IA tarda** | Probá las keys el mismo día, con el video de la demo |
+| **Un proveedor de IA tarda** | Probá las keys el mismo día, con el video de la demo. Si cada paso tarda un minuto, el modelo principal está saturado: ver [la lista corta](#5-antes-de-la-presentación) |
 | **Cambiaste `back/.env`** | `demo up -d --force-recreate web worker beat`. Lo que cambia en `docker-compose.demo.yml` para `front` pide `--build`. El proxy encuentra solo a los contenedores recreados, en unos segundos |
 | **El puerto 8080 está ocupado** | `DEMO_PORT=9090 demo up -d --build`. La URL pública sale de `DEMO_PORT` y queda fija en el build de `front`: por eso el `--build`. Usá el mismo valor en cada comando `demo` (o ponelo en un `.env` en la raíz del repo) |
 

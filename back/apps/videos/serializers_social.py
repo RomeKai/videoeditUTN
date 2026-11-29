@@ -259,6 +259,10 @@ class CreatePostSerializer(_PostTextFields):
 class UpdatePostSerializer(_PostTextFields):
     """PATCH /scheduled-posts/:id/: only what comes is changed."""
 
+    # True: the client showed the AI text when the user edited this one, so an empty `caption` or
+    # `hashtags` removes the AI's (`*_cleared`). Without it an empty part keeps meaning "the AI's".
+    replaces_ai_text = serializers.BooleanField(required=False)
+
     publish_at = serializers.DateTimeField(required=False, allow_null=True, error_messages={
         'invalid': "La fecha no es válida.",
     })
