@@ -220,7 +220,8 @@ class VideoClipSerializer(serializers.ModelSerializer):
     style_outdated = serializers.SerializerMethodField(help_text=(
         "True for a completed or published clip whose file was rendered with another style than the one "
         "the project has now: a PATCH of the project changed what the render reads (layout, subtitles, "
-        "framing...) and the clip was not rendered again. The file is still the old style until then."
+        "framing, or a brand kit with another font, subtitle colors or logo), or its brand kit was edited, "
+        "and the clip was not rendered again. The file is still the old style until then."
     ))
     # What the clip card counts (Publicados, Programados): every publication of the clip.
     posts = serializers.SerializerMethodField(help_text=(
@@ -313,9 +314,9 @@ class ProjectRenderingError(APIException):
 
 
 # What a PATCH may change while the project renders: what no render reads. The
-# title, and the brand kit: no render, layout or subtitle reads it yet
-# (documents/ia/06). The day a render reads the kit, it leaves this set.
-CHANGES_WHILE_RENDERING = frozenset({'title', 'brand_kit'})
+# title only: the brand kit is read by the render (its font, subtitle colors and
+# logo, documents/ia/06), so it waits like the rest of the style.
+CHANGES_WHILE_RENDERING = frozenset({'title'})
 
 
 class VideoProjectSerializer(serializers.ModelSerializer):

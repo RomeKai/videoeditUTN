@@ -6,7 +6,7 @@ import type { BrandKit } from '@/api/contracts/brandkits';
 import { ApiError } from '@/api/errors';
 import { useBrandKit, useBrandKits, useCreateBrandKit, useDeleteBrandKit, useUpdateBrandKit } from '@/api/hooks';
 import { ConfirmDialog, UnsavedChangesDialog } from '@/dialogs';
-import { BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
+import { BRAND_KIT_APPLIES, BRAND_KIT_EDIT_NOTE } from '@/lib/brand-kit';
 import { errorMessage } from '@/lib/error-messages';
 import { formatBytes, formatDuration } from '@/lib/format';
 import { useLeaveGuard } from '@/shell/leaveGuard';
@@ -483,7 +483,7 @@ function EditorForm({ kit }: { kit: BrandKit | null }) {
         </div>
 
         <Banner tone="info" live="off" className={styles.crumbs}>
-          {BRAND_KIT_NOT_APPLIED} La vista previa es solo una muestra.
+          {BRAND_KIT_APPLIES} {BRAND_KIT_EDIT_NOTE} La vista previa es solo una muestra.
         </Banner>
         {locked ? (
           <Banner tone="info" icon="lock" title="Solo lectura" className={styles.crumbs}>

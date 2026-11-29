@@ -305,7 +305,7 @@ Otras respuestas:
   3. Ir a Nuevo proyecto.
 - **Después:** hay una **lista de primeros pasos** en Proyectos, que se puede cerrar:
   - Subir tu primer video.
-  - Crear tu brand kit, con "Tus colores, tu tipografía y tu logo. Todavía no se aplican a los clips." (la regla de [F. Brand kits](#f-brand-kits)).
+  - Crear tu brand kit, con "Tus colores y tu tipografía en los subtítulos, y tu logo sobre cada clip." (la regla de [F. Brand kits](#f-brand-kits)).
   - Conectar una red.
   - Invitar a alguien.
   - Al cerrarla o completarla se marca `tour_completed`.
@@ -356,7 +356,7 @@ Otras respuestas:
      - Estilo de edición, con tarjetas con ejemplo: Dinámico, Minimalista, Vlog, Hormozi.
      - Layout (Llenar, Ajustar, Fondo desenfocado, Dividido, PiP, Versus, Quien habla, Reacción, Cinemático, Podcast, Trending). Cada uno con un dibujo esquemático.
      - Con Trending se abren debajo el color del borde (cuatro colores) y un texto opcional arriba del video (hasta 60 caracteres; los emojis no se dibujan).
-     - Brand kit: el marcado como default viene preseleccionado. No cambia el costo. Debajo, el aviso del brand kit: "Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips." (ver [F. Brand kits](#f-brand-kits)).
+     - Brand kit: el marcado como default viene preseleccionado. No cambia el costo. Debajo, el aviso del brand kit: "El brand kit aplica la fuente, los colores de los subtítulos y el logo a los clips. La intro y el outro todavía no.", y la regla del color: "Con un kit, los subtítulos usan su color de texto mientras dejes el amarillo por defecto; si elegís otro color, gana el tuyo." (ver [F. Brand kits](#f-brand-kits)).
   6. **Subtítulos:** activados, tamaño, posición, color, palabras por línea. Se ve una muestra en vivo sobre un fotograma.
      - La API también acepta `subtitle_with_emojis`, pero no está en el MVP: no se muestra y el render no lo usa.
   7. **Inteligencia:**
@@ -408,7 +408,7 @@ Otras respuestas:
     - Una fila por etapa (Preparar, Transcribir, Revisar contenido, Elegir clips, Renderizar), cada una con su estado, tiempo y duración.
     - Si está en espera por demanda, se ve en ámbar con el texto de la sección 3.
     - Debajo, la **configuración aplicada**. Si vino de un prompt, se muestran el prompt, lo que se aplicó y lo que no se pudo aplicar y por qué (`metadata.pte`).
-    - En la configuración, el brand kit lleva el aviso de que todavía no se aplica a los clips y **Cambiar**: un diálogo que lo guarda gratis ("Cambiarlo es gratis: no se vuelve a renderizar nada."), sin el diálogo de costo. Se puede también mientras el proyecto renderiza.
+    - En la configuración, el brand kit lleva el aviso de qué aplica a los clips y **Cambiar**: un diálogo que lo guarda gratis, sin el diálogo de costo, y dice que cambiarlo cambia el video ("Guardarlo es gratis. Cambiar el brand kit cambia el video: los clips que ya tenés lo toman cuando los volvés a renderizar, con el costo de ese render."). Mientras el proyecto renderiza el kit espera, como el resto del estilo: el diálogo muestra el error del servidor. Si los clips entregados no tienen el estilo guardado (`render_outdated`), el aviso suma: "Los clips todavía no tienen el estilo guardado del proyecto (el brand kit incluido). Volvé a renderizarlos para aplicarlo."
   - **Clips:** la pantalla D3, embebida.
   - **Transcripción:** texto completo con marcas de tiempo, buscable y descargable (.txt y .srt).
   - **Actividad:** quién hizo qué y movimientos de tokens del proyecto.
@@ -418,7 +418,7 @@ Otras respuestas:
 - **Móvil:** las pestañas pasan a un selector y la línea de tiempo queda vertical.
 - **API:**
   - ✅ `GET /api/v1/projects/:id/`, que incluye `pipeline_stage`, `pipeline_stage_status`, `pipeline_error_code` y `metadata`.
-  - ✅ `PATCH /api/v1/projects/:id/` con `brand_kit` cambia el kit gratis: no renderiza ni reserva. Solo un kit del mismo workspace (400 si no), como al crear.
+  - ✅ `PATCH /api/v1/projects/:id/` con `brand_kit` guarda el kit gratis: no renderiza ni reserva. Si el kit cambia lo que se ve, los clips entregados quedan con `style_outdated` hasta renderizarlos. Mientras el proyecto renderiza es 409. Solo un kit del mismo workspace (400 si no), como al crear.
   - ✅ `GET /api/v1/projects/:id/activity/`: la pestaña Actividad, armada con lo guardado (creación, prompt, revisión, aprobación, reservas, cobros, devoluciones, fin del render, falla y publicaciones). No trae renombres ni ediciones o reintentos de clips: no se guardan.
   - ❌ no hay tiempos por etapa.
   - ❌ no hay vínculo directo entre el proyecto y su transacción (la actividad la encuentra por las claves de la metadata).
@@ -482,7 +482,7 @@ Otras respuestas:
 #### D4. Editor de clip — `/proyectos/:id/clips/:clipId`
 - **Decisión del MVP:** el editor cambia **recorte y título** del clip y vuelve a renderizar con la configuración del proyecto.
   - Cambiar el estilo (layout, subtítulos) se hace en el proyecto y aplica a todos sus clips ("Renderizar todo de nuevo", con costo).
-  - El brand kit no es parte del estilo: todavía no se aplica a los clips. Se cambia gratis en el proyecto (Resumen y Resultado) y nunca pide un render. El editor lo muestra con "Todavía no se aplica a los clips."
+  - El brand kit se aplica en el render (fuente, colores de los subtítulos y logo). Se guarda gratis en el proyecto (Resumen y Resultado); los clips lo toman al renderizar de nuevo. El editor lo muestra con "Aplica la fuente, los colores de los subtítulos y el logo."
   - El estilo por clip y las capas (texto, imagen, música) quedan para después del MVP. El modelo `ClipLayer` ya existe.
 - **Qué muestra:**
   - Reproductor del clip en su formato.
@@ -499,25 +499,25 @@ Otras respuestas:
 #### D5. Resultado de "Editar el video completo" — `/proyectos/:id/resultado`
 - **Para qué:** ver y usar el video que devuelve un proyecto de tipo "Editar el video completo" (`project_type=single_edit`).
 - **Cómo funciona:**
-  - El usuario sube un video corto (hasta la duración que permite su plan). OneCreator lo edita entero (formato, encuadre, subtítulos y estilo) y devuelve **un solo video**. El brand kit se guarda con el proyecto, pero todavía no se aplica al video.
+  - El usuario sube un video corto (hasta la duración que permite su plan). OneCreator lo edita entero (formato, encuadre, subtítulos y estilo) y devuelve **un solo video**. El brand kit del proyecto se aplica al video: su fuente y sus colores en los subtítulos, y su logo.
   - **No hay revisión:** no hay nada que elegir.
   - La segunda pestaña del proyecto es **Resultado** en lugar de Clips.
 - **Qué muestra:**
   - La cabecera de proyecto de siempre.
   - Un reproductor grande en el formato de salida.
-  - Un panel con duración, formato, resolución, estilo, brand kit y subtítulos. El brand kit lleva **Cambiar** (gratis, como en D1) y el aviso "Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips."
+  - Un panel con duración, formato, resolución, estilo, brand kit y subtítulos. El brand kit lleva **Cambiar** (guardarlo es gratis, como en D1) y el aviso "El brand kit aplica la fuente, los colores de los subtítulos y el logo a los clips. La intro y el outro todavía no."
 - **Acciones:**
   - **Descargar** (principal).
   - **Publicar** (panel E1).
   - **Ajustar recorte** (como D4).
-  - "Volver a renderizar con otro estilo", con su costo (diálogo de confirmar costo). No incluye el brand kit, y lo dice: "El brand kit no cambia el video: todavía no se aplica a los clips. Cambiarlo es gratis, desde los detalles del proyecto."
+  - "Volver a renderizar con otro estilo", con su costo (diálogo de confirmar costo). No elige el brand kit, y dice que lo aplica: "Este render aplica el brand kit del proyecto: la fuente, los colores de los subtítulos y el logo. Si cambiaste el kit, los clips lo toman acá."
 - **API:**
   - ✅ el pipeline crea un solo clip con el video entero y lo renderiza sin revisión. El resultado es ese clip (`clips[0]`).
   - ✅ se cobra cuando el video se entrega; si el render falla (proyecto `partial`), se devuelve.
   - ✅ un video sin voz (música, gameplay) se edita igual, sin subtítulos.
   - ✅ el archivo no se puede cambiar después de crear (400) y no hay vista previa (409): el render real sale enseguida.
   - ✅ solo se crea con archivo: por link, `POST /api/v1/projects/` da 400 en `project_type`.
-  - ✅ `POST /api/v1/projects/:id/rerender/` vuelve a renderizar los clips con otro estilo. Un pedido que solo cambia el brand kit es 400 `brand_kit_not_rendered` y no reserva nada; con otro cambio, el kit se guarda y el costo es el mismo que sin él.
+  - ✅ `POST /api/v1/projects/:id/rerender/` vuelve a renderizar los clips con otro estilo. Un kit con otra fuente, otros colores de subtítulos u otro logo es un cambio de estilo: se renderiza y se cobra como cualquier otro, al mismo precio. Un pedido que solo trae un kit que dibuja lo mismo es 400 `brand_kit_not_rendered` y no reserva nada.
 
 ### E. Publicar
 
@@ -585,9 +585,9 @@ Otras respuestas:
 
 ### F. Brand kits
 
-- **Regla del brand kit (hoy):** el kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: los clips salen sin su logo, sus fuentes, su intro y su outro. Sus colores tampoco se aplican solos; en C1 el color de acento del kit se puede elegir como color de los subtítulos, y ese sí se usa porque es el color de los subtítulos. Por eso:
-  - Elegirlo al crear y cambiarlo después es gratis, y nunca pide un render ("Renderizar todo de nuevo" no lo cobra).
-  - Donde se elige o se muestra un kit (C1, D1, D4, D5, F1, F2 y los primeros pasos de B2) hay un aviso corto: "Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips."
+- **Regla del brand kit (hoy):** el render aplica lo básico del kit del proyecto: la fuente principal y los colores de los subtítulos (el de texto, mientras el proyecto deje el amarillo por defecto; el de fondo, como contorno) y el logo, chico, arriba a la derecha. La intro, el outro, el color de la palabra activa y la fuente secundaria se guardan y todavía no se aplican. En C1 el color de acento del kit se puede elegir como color de los subtítulos, y ese gana porque es un color elegido. Por eso:
+  - Elegirlo al crear no cambia el costo. Guardarlo después en el proyecto es gratis; cambia el video, así que los clips ya entregados lo toman al renderizarlos de nuevo ("Renderizar todo de nuevo", con su costo de siempre).
+  - Donde se elige o se muestra un kit (C1, D1, D4, D5, F1, F2 y los primeros pasos de B2) hay un aviso corto: "El brand kit aplica la fuente, los colores de los subtítulos y el logo a los clips. La intro y el outro todavía no."
   - Ningún texto promete que los clips salen con la marca. Aplicarlo en el render es el hueco 23.
 
 #### F1. Brand kits — `/brand-kits`
@@ -824,7 +824,7 @@ Lo que el frontend necesita y hoy no existe, en orden de prioridad. El detalle e
 | 20 | ~~Pipeline propio para `single_edit`: un solo video de salida, sin revisión~~ Resuelto: el video entero es un solo clip que se renderiza sin revisión; solo con archivo subido | C1, D5 | — |
 | 21 | ✅ Envío de los emails transaccionales en texto y HTML simple (verificar, recuperar, invitación, listo para revisar, render terminado, fallo con devolución, publicación fallida, saldo bajo). Faltan las plantillas con el diseño de N1 a N8 | A2–A5, J2, I2 | P1 |
 | 22 | ~~Tope de peso del archivo al subir~~ Resuelto: `MAX_UPLOAD_BYTES` (2 GB, en `GET /pricing/` como `upload_max_size_bytes`). Más pesado es un 413 `file_too_large`, antes de leer el cuerpo y de reservar tokens | C1 | — |
-| 23 | Aplicar el brand kit en el render: logo, colores, fuentes, intro y outro. Hoy se guarda con el proyecto y ningún render lo lee; mientras tanto cambiarlo es gratis y la web avisa que todavía no se aplica (regla de F) | C1, D1, D4, D5, F1, F2 | Por decidir |
+| 23 | Aplicar el brand kit en el render. **Lo básico está hecho**: la fuente principal y los colores de texto y de fondo en los subtítulos, y el logo sobre el video ([06](../ia/06-render-caras-y-hablante.md#el-brand-kit-en-el-render)). Falta: la intro y el outro, el color de la palabra activa (los subtítulos no resaltan palabras), la fuente secundaria y elegir la esquina del logo | C1, D1, D4, D5, F1, F2 | Parcial |
 
 ---
 
@@ -839,7 +839,7 @@ Están tomadas para poder diseñar. Si alguien no está de acuerdo, se cambian a
 5. **Lo que el plan no incluye se muestra bloqueado, no oculto.**
 6. **Al borrar un proyecto no se devuelve lo cobrado.**
 7. **Valores por defecto en el navegador**, sin pantalla propia.
-8. **El brand kit todavía no se cobra ni se promete.** Mientras el render no lo aplique (hueco 23), se guarda con el proyecto gratis y cada pantalla que lo elige o lo muestra lo avisa.
+8. **El brand kit se aplica en lo básico y nunca se cobra aparte.** El render aplica su fuente, sus colores de subtítulos y su logo (hueco 23, parcial); la intro y el outro todavía no, y cada pantalla que lo elige o lo muestra lo dice. Guardarlo es gratis; renderizar de nuevo para aplicarlo cuesta lo que cualquier render.
 
 ### 9.1 Decisiones que salieron del diseño
 

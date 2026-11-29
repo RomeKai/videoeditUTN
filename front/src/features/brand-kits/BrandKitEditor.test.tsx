@@ -276,11 +276,11 @@ describe('F2 · Editar brand kit', () => {
     });
   });
 
-  it('plan Gratis: avisa que el plan agrega su marca de agua, sin prometer el logo del kit en los clips', async () => {
+  it('plan Gratis: avisa que el plan agrega su marca de agua, y dice qué aplica el kit', async () => {
     await open(EXAMPLE_IDS.brandKit, 'plan-gratis');
     expect(await screen.findByText(/Tu plan agrega la marca de agua de OneCreator/)).toBeInTheDocument();
     expect(screen.queryByText(/además de tu logo/)).toBeNull();
-    expect(screen.getByText(/Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips\. La vista previa es solo una muestra\./)).toBeInTheDocument();
+    expect(screen.getByText(/El brand kit aplica la fuente, los colores de los subtítulos y el logo a los clips\. La intro y el outro todavía no\. Si cambiás la fuente, los colores o el logo de un kit que ya usan tus proyectos, sus clips lo toman cuando los volvés a renderizar\. La vista previa es solo una muestra\./)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Ver planes' })).toHaveAttribute('href', '/uso/planes');
   });
 

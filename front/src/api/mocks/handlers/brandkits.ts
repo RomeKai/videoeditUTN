@@ -2,6 +2,7 @@ import type { BrandKit } from '../../contracts/brandkits';
 import * as contract from '../../contracts/brandkits';
 import { newId, type MockDb } from '../db';
 import { badRequest, notFound, route } from '../http';
+import { keepRenderedStyleOfKit } from '../style';
 import { FILE_RULES } from '@/features/brand-kits/kit';
 
 const FILE_FIELDS = ['primary_font', 'secondary_font', 'watermark_logo', 'intro_video', 'outro_video'] as const;
@@ -106,6 +107,8 @@ export const brandKitsHandlers = [
   route(contract.updateBrandKit, ({ db, workspace, params, form, require }) => {
     require('brandkit.manage');
     const kit = own(db, params.id, workspace.id);
+    // The render reads the kit: the clips its projects delivered keep the style they have.
+    keepRenderedStyleOfKit(db.projects, db.brandKits, kit.id);
     apply(kit, form ?? new FormData(), { partial: true });
     enforceSingleDefault(db, kit);
     for (const project of db.projects) if (project.brand_kit === kit.id) project.brand_kit_name = kit.name;
@@ -115,6 +118,7 @@ export const brandKitsHandlers = [
   route(contract.deleteBrandKit, ({ db, workspace, params, require }) => {
     require('brandkit.manage');
     const kit = own(db, params.id, workspace.id);
+    keepRenderedStyleOfKit(db.projects, db.brandKits, kit.id);
     db.brandKits = db.brandKits.filter((item) => item.id !== kit.id);
     // on_delete=SET_NULL
     for (const project of db.projects) {

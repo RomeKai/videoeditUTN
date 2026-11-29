@@ -20,7 +20,7 @@ export function serializeClip(db: MockDb, clip: MockClip): Clip {
   const project = db.projects.find((item) => item.id === clip.project);
   return {
     ...rest,
-    style_outdated: project ? styleOutdated(project, clip) : false,
+    style_outdated: project ? styleOutdated(project, clip, db.brandKits) : false,
     posts: db.posts
       .filter((post) => post.video_clip === clip.id)
       .map((post) => ({ id: post.id, platform: post.platform, status: post.status, publish_at: post.publish_at })),
@@ -47,7 +47,7 @@ export function serializeProject(db: MockDb, project: MockProject, { full }: { f
   void _paidRender;
   void _reservations;
   const duration = project.duration_seconds ?? 0;
-  const serialized = clips.map((clip) => ({ ...serializeClip(db, clip), style_outdated: styleOutdated(project, clip) }));
+  const serialized = clips.map((clip) => ({ ...serializeClip(db, clip), style_outdated: styleOutdated(project, clip, db.brandKits) }));
   return {
     ...rest,
     clips: serialized,

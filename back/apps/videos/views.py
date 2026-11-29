@@ -121,6 +121,8 @@ class BrandKitViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
             except BrandKit.DoesNotExist:
                 raise exceptions.NotFound()  # deleted by another request meanwhile
             before = brand_kit_service.stored_files(instance)
+            # The render reads the kit: the clips its projects delivered keep the style they have.
+            brand_kit_service.keep_rendered_style_of_projects(instance)
             self._save_one_default(serializer, instance.workspace_id)
             kept = {name for _, name in brand_kit_service.stored_files(serializer.instance)}
             brand_kit_service.delete_files_on_commit(

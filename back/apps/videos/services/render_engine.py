@@ -8,6 +8,7 @@ from apps.videos.models import VideoClip
 from apps.videos.services.layouts import get_layout_strategy
 from apps.videos.services.transcription_engine import TranscriptionEngine
 from apps.videos.services.subtitle_engine import SubtitleEngine, StyleConfig
+from apps.videos.services.brand_kit_render import apply_brand_logo, kit_font, project_kit, subtitle_look
 from apps.videos.services.watermark import apply_watermark, project_needs_watermark
 from apps.videos.utils.ffmpeg_utils import FFmpegManager
 from apps.videos.utils.moviepy_utils import RENDER_FPS, RENDER_CODEC, RENDER_AUDIO_CODEC, RENDER_PRESET, FFMPEG_PARAMS, ensure_even
@@ -84,45 +85,52 @@ class RenderEngine:
             layout_strategy = get_layout_strategy(project.render_layout, target_w, target_h, use_facetracking=use_facetracking, gameplay_pos=gp_pos, camera_selection_pos=cam_sel_pos, manual_camera_coords=manual_coords, editing_style=getattr(project, 'editing_style', None), static=static, layout_options=project.layout_options())
             video_layout_processed = layout_strategy.apply(original_clip)
 
-            # 3. Subtitle Processing
-            if not getattr(project, 'add_subtitles', True):
-                return original_clip, video_layout_processed
-
-            existing_transcription = project.transcript_data
-
-            # Configuration mapping from project defaults
-            size_map = {"small": 0.04, "medium": 0.06, "large": 0.09}
-            pos_map = {"top": 0.20, "center": 0.50, "bottom": 0.85}
-
-            config = StyleConfig(
-                font_path=os.path.join(settings.FONTS_DIR, 'Montserrat-Bold.ttf'),
-                font_size_percent=size_map.get(project.subtitle_size, 0.06),
-                primary_color=project.subtitle_color,
-                y_position_percent=pos_map.get(project.subtitle_position, 0.85)
-            )
-
-            subtitler = SubtitleEngine(style_config=config)
-            max_w = project.subtitle_words_per_segment
-
-            if existing_transcription:
-                raw_segments = RenderEngine._slice_segments(existing_transcription, clip_obj.start_time, clip_obj.end_time)
-                segments = TranscriptionEngine.group_words(raw_segments, max_words=max_w)
-            else:
-                # Every pipeline project is transcribed before it has clips.
-                # Transcribing again here called the provider with no capacity
-                # reservation and no AIUsageRecord (a cost nobody saw), so a
-                # clip without a transcript renders without subtitles instead.
-                logger.warning(
-                    "render.subtitles_skipped clip_id=%s reason=no_transcript", clip_obj.id,
-                )
-                segments = []
-
-            if segments:
-                return original_clip, subtitler.add_subtitles(video_layout_processed, segments)
-            return original_clip, video_layout_processed
+            # 3. Subtitles, then the logo of the project's brand kit over them
+            # (services/brand_kit_render.py): with or without subtitles.
+            kit = project_kit(project)
+            composed = RenderEngine._with_subtitles(project, clip_obj, video_layout_processed, kit)
+            return original_clip, apply_brand_logo(composed, project, kit)
         except Exception:
             original_clip.close()
             raise
+
+    @staticmethod
+    def _with_subtitles(project, clip_obj, video, kit=None):
+        """``video`` with the project's subtitles burned in, drawn with its brand kit; ``video`` itself without any."""
+        if not getattr(project, 'add_subtitles', True):
+            return video
+
+        existing_transcription = project.transcript_data
+
+        # Configuration mapping from project defaults
+        size_map = {"small": 0.04, "medium": 0.06, "large": 0.09}
+        pos_map = {"top": 0.20, "center": 0.50, "bottom": 0.85}
+        max_w = project.subtitle_words_per_segment
+
+        if existing_transcription:
+            raw_segments = RenderEngine._slice_segments(existing_transcription, clip_obj.start_time, clip_obj.end_time)
+            segments = TranscriptionEngine.group_words(raw_segments, max_words=max_w)
+        else:
+            # Every pipeline project is transcribed before it has clips.
+            # Transcribing again here called the provider with no capacity
+            # reservation and no AIUsageRecord (a cost nobody saw), so a
+            # clip without a transcript renders without subtitles instead.
+            logger.warning(
+                "render.subtitles_skipped clip_id=%s reason=no_transcript", clip_obj.id,
+            )
+            segments = []
+        if not segments:
+            return video
+
+        # The kit's font is a file of its own while the texts are drawn (they are
+        # images from then on); its colors and outline come with it (subtitle_look).
+        with kit_font(kit) as font_path:
+            config = StyleConfig(
+                font_size_percent=size_map.get(project.subtitle_size, 0.06),
+                y_position_percent=pos_map.get(project.subtitle_position, 0.85),
+                **subtitle_look(project, kit, font_path),
+            )
+            return SubtitleEngine(style_config=config).add_subtitles(video, segments)
 
     @staticmethod
     def render_clip(clip_id, claim_token=None):

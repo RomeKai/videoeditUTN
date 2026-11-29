@@ -36,6 +36,24 @@ def demote_other_defaults(workspace_id, keep_pk=None) -> None:
     BrandKit.objects.filter(workspace_id=workspace_id, is_default=True).exclude(pk=keep_pk).update(is_default=False)
 
 
+def keep_rendered_style_of_projects(kit: BrandKit) -> None:
+    """
+    Before ``kit`` changes or is deleted: the clips of the projects that use it whose file
+    has no style of its own (rendered before VideoClip.rendered_style) get the style those
+    projects read now, as VideoProject.keep_rendered_style does for a PATCH of the project.
+    The render applies the kit's font, colors and logo, so from then on those clips read
+    ``style_outdated`` until they are rendered again. Call it in the transaction that saves.
+    """
+    from apps.videos.models import VideoClip, VideoProject
+
+    legacy = (
+        VideoClip.objects.filter(project__brand_kit=kit, rendered_style__isnull=True)
+        .exclude(s3_object_key__isnull=True).exclude(s3_object_key='')
+    )
+    for project in VideoProject.objects.filter(pk__in=legacy.values('project_id')).select_related('brand_kit'):
+        legacy.filter(project_id=project.pk).update(rendered_style=project.render_style())
+
+
 def _delete_copies(copies, source_names=()) -> None:
     """
     Best effort: a copy that cannot be deleted is logged and left (no row points to it).

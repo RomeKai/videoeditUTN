@@ -207,7 +207,7 @@ class VideoProject(models.Model):
         BOTTOM = 'bottom', 'Abajo'
 
     add_subtitles = models.BooleanField(default=True, help_text="¿Deseas agregar subtítulos automáticos?")
-    subtitle_color = models.CharField(max_length=7, default="#FFFF00", help_text="Color hexadecimal")
+    subtitle_color = models.CharField(max_length=7, default="#FFFF00", help_text="Color hexadecimal")  # DEFAULT_SUBTITLE_COLOR
     subtitle_with_emojis = models.BooleanField(default=False, help_text="¿Agregar emojis automáticos?")
     subtitle_words_per_segment = models.IntegerField(default=3, help_text="Máximo de palabras")
     subtitle_size = models.CharField(max_length=10, choices=SubtitleSize.choices, default=SubtitleSize.MEDIUM)
@@ -252,6 +252,14 @@ class VideoProject(models.Model):
         'gameplay_position', 'camera_selection_position', 'manual_camera_x', 'manual_camera_y', 'manual_camera_zoom',
     )
     COLOR_FIELDS = ('trending_color', 'subtitle_color')
+    # What a render applies of the project's brand kit (services/brand_kit_render.py), as part
+    # of the style: the name of its font and logo files and its two subtitle colors. All empty
+    # without a kit. The kit's name, accent color, secondary font, intro and outro are not here:
+    # no render reads them, so changing them changes no video.
+    KIT_STYLE_FIELDS = ('kit_font', 'kit_primary_color', 'kit_secondary_color', 'kit_logo')
+    # The subtitle color of a new project: with it the person chose none, and a kit's
+    # primary color is the text color instead.
+    DEFAULT_SUBTITLE_COLOR = '#FFFF00'
 
     @classmethod
     def render_style_value(cls, name, value):
@@ -268,26 +276,59 @@ class VideoProject(models.Model):
             return LEGACY_ASPECT_RATIOS.get(value, value)
         return value
 
-    def render_style(self):
-        """The style a render of this project reads now (RENDER_STYLE_FIELDS), as it is compared."""
-        return {name: self.render_style_value(name, getattr(self, name)) for name in self.RENDER_STYLE_FIELDS}
+    @classmethod
+    def kit_render_style(cls, kit):
+        """What a render applies of ``kit`` (KIT_STYLE_FIELDS); every value empty for None."""
+        if kit is None:
+            return dict.fromkeys(cls.KIT_STYLE_FIELDS, '')
+        return {
+            'kit_font': kit.primary_font.name if kit.primary_font else '',
+            'kit_primary_color': normalize_color(kit.primary_color) or '',
+            'kit_secondary_color': normalize_color(kit.secondary_color) or '',
+            'kit_logo': kit.watermark_logo.name if kit.watermark_logo else '',
+        }
+
+    def render_style(self, changes=None):
+        """
+        The style a render of this project reads now (RENDER_STYLE_FIELDS and
+        KIT_STYLE_FIELDS), as it is compared. With ``changes`` (field -> new
+        value, ``brand_kit`` among them), the style it would read once saved.
+        """
+        changes = changes or {}
+        style = {
+            name: self.render_style_value(name, changes[name] if name in changes else getattr(self, name))
+            for name in self.RENDER_STYLE_FIELDS
+        }
+        style.update(self.kit_render_style(changes['brand_kit'] if 'brand_kit' in changes else self.brand_kit))
+        return style
 
     # Fields a render only reads with one setting of another: the options of one
     # layout, and how the subtitles look when there are any.
     _LAYOUT_ONLY_FIELDS = {'pip_corner': 'pip', 'trending_color': 'trending', 'trending_text': 'trending'}
-    _SUBTITLE_ONLY_FIELDS = ('subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment')
+    _SUBTITLE_ONLY_FIELDS = (
+        'subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment',
+        'kit_font', 'kit_primary_color', 'kit_secondary_color',
+    )
 
     @classmethod
     def effective_render_style(cls, style):
         """
         ``style`` (a render_style()) without what a render with it never reads:
         the options of a layout it does not use, and the look of subtitles it
-        does not add. Two styles equal here give the same video.
+        does not add (the kit's font and colors among it; its logo is always
+        read). The text color is the one drawn: the kit's primary color when
+        the project keeps DEFAULT_SUBTITLE_COLOR, the project's otherwise. Two
+        styles equal here give the same video.
         """
         skipped = {name for name, layout in cls._LAYOUT_ONLY_FIELDS.items() if style.get('render_layout') != layout}
         if style.get('add_subtitles') is False:
             skipped.update(cls._SUBTITLE_ONLY_FIELDS)
-        return {name: value for name, value in style.items() if name not in skipped}
+        effective = {name: value for name, value in style.items() if name not in skipped}
+        if 'kit_primary_color' in effective:
+            kit_color = effective.pop('kit_primary_color')
+            if kit_color and effective.get('subtitle_color') == cls.DEFAULT_SUBTITLE_COLOR:
+                effective['subtitle_color'] = kit_color
+        return effective
 
     def keep_rendered_style(self, changes):
         """
@@ -299,9 +340,10 @@ class VideoProject(models.Model):
         project's row locked, before saving.
         """
         current = self.render_style()
-        if any(
-            name in changes and self.render_style_value(name, changes[name]) != current[name]
-            for name in self.RENDER_STYLE_FIELDS
+        wanted = self.render_style(changes)
+        # A field of the style, or a kit that draws something else (never the kit for its own sake).
+        if any(wanted[name] != current[name] for name in self.RENDER_STYLE_FIELDS) or (
+            self.effective_render_style(wanted) != self.effective_render_style(current)
         ):
             (
                 VideoClip.objects.filter(project_id=self.pk, rendered_style__isnull=True)
