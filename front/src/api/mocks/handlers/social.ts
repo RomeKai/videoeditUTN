@@ -371,14 +371,16 @@ export const socialHandlers = [
     }
     // Emptied over the AI text the screen showed (`replaces_ai_text`): the user removed it, and it goes out empty
     // (rehearsal 8). Emptied without it, or before any AI text, it stays the AI's (and the AI still fills it).
+    // Without it an empty part keeps the meaning it had: one already removed stays removed (a tab with the previous
+    // web app sends both parts, empty as it showed them).
     const replaces = Boolean(body.replaces_ai_text);
     if (body.caption !== undefined) {
-      const cleared = replaces && !body.caption && Boolean(post.generated_caption);
+      const cleared = (replaces || Boolean(post._cleared?.caption)) && !body.caption && Boolean(post.generated_caption);
       post._cleared = { ...post._cleared, caption: cleared };
       post.caption = body.caption || (cleared ? '' : (post.generated_caption ?? ''));
     }
     if (body.hashtags !== undefined) {
-      const cleared = replaces && hashtags.length === 0 && Boolean(post.generated_hashtags?.length);
+      const cleared = (replaces || Boolean(post._cleared?.hashtags)) && hashtags.length === 0 && Boolean(post.generated_hashtags?.length);
       post._cleared = { ...post._cleared, hashtags: cleared };
       post.hashtags = hashtags.length > 0 || cleared ? hashtags : (post.generated_hashtags ?? []);
     }

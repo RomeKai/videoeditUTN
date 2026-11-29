@@ -138,6 +138,19 @@ describe('contrato de publicar: borradores y texto con IA', () => {
     expect(back.hashtags.length).toBeGreaterThan(0);
   });
 
+  it('una pestaña con la web anterior (sin `replaces_ai_text`) no trae de vuelta lo que se quitó (re-revisión de #214)', async () => {
+    const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'INSTAGRAM_REELS', draft: true } });
+    advance(3000);
+    await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: 'Mio', hashtags: [], replaces_ai_text: true } });
+    // Its form sends both parts, empty as it showed them, with no flag.
+    const fixed = await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: 'Mío', hashtags: [] } });
+    expect([fixed.caption, fixed.hashtags]).toEqual(['Mío', []]);
+
+    await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: '', hashtags: ['mio'], replaces_ai_text: true } });
+    const tagged = await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: '', hashtags: ['mio', 'otro'] } });
+    expect([tagged.caption, tagged.hashtags]).toEqual(['', ['mio', 'otro']]);
+  });
+
   it('no regenera lo que ya salió', async () => {
     const published = loadDb().posts.find((post) => post.status === 'PUBLISHED');
     expect((await fail(apiCall(social.regeneratePostSeo, { params: { id: published?.id ?? '' } }))).status).toBe(409);

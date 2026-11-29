@@ -283,6 +283,7 @@ describe('E2 · Publicaciones · lista', () => {
   });
 
   it('reprogramar sin tocar el texto no lo manda: el de la IA que llega con el formulario abierto no se borra (revisión de #214)', async () => {
+    await open();
     const scheduled = postWith('SCHEDULED');
     if (!scheduled) throw new Error('falta una programada');
     // It shows «Generando texto…»: the form opens with no caption and no hashtags.
@@ -295,9 +296,10 @@ describe('E2 · Publicaciones · lista', () => {
       if (request.method === 'PATCH') void request.clone().json().then((body: Record<string, unknown>) => sent.push(body));
     };
     server.events.on('request:start', listener);
-    await open();
     fireEvent.click(within(await rowOf(scheduled.clip.title, 'TikTok')).getByRole('button', { name: /^Reprogramar/ }));
     const form = await within(await screen.findByRole('dialog', { name: 'Detalle de la publicación' })).findByRole('form', { name: 'Editar la publicación' });
+    await waitFor(() => expect(within(form).getByLabelText('Caption')).toHaveValue(''));
+    expect(within(form).getByLabelText('Hashtags')).toHaveValue('');
     // The AI text lands while the form is open.
     editDb((data) => {
       const post = data.posts.find((item) => item.id === scheduled.id);
@@ -316,6 +318,36 @@ describe('E2 · Publicaciones · lista', () => {
     expect(Object.keys(sent[0] ?? {})).toEqual(['publish_at']);
     const saved = db().posts.find((post) => post.id === scheduled.id);
     expect([saved?.caption, saved?.hashtags]).toEqual(['Texto de la IA', ['ia']]);
+  });
+
+  it('quitar los hashtags de la IA en el formulario lo dice con `replaces_ai_text`, y salen sin ellos (re-revisión de #214)', async () => {
+    await open();
+    const scheduled = postWith('SCHEDULED');
+    if (!scheduled) throw new Error('falta una programada');
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === scheduled.id);
+      Object.assign(post ?? {}, { caption: 'Texto de la IA', hashtags: ['ia', 'dos'], generated_caption: 'Texto de la IA', generated_hashtags: ['ia', 'dos'], seo_status: 'ready' });
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    const listener = ({ request }: { request: Request }) => {
+      if (request.method === 'PATCH') void request.clone().json().then((body: Record<string, unknown>) => sent.push(body));
+    };
+    server.events.on('request:start', listener);
+    fireEvent.click(within(await rowOf(scheduled.clip.title, 'TikTok')).getByRole('button', { name: /^Reprogramar/ }));
+    const form = await within(await screen.findByRole('dialog', { name: 'Detalle de la publicación' })).findByRole('form', { name: 'Editar la publicación' });
+    await waitFor(() => expect(within(form).getByLabelText('Hashtags')).toHaveValue('#ia #dos'));
+
+    fireEvent.change(within(form).getByLabelText('Hashtags'), { target: { value: '' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Guardar' }));
+
+    // The seed's time has seconds and the form's has none, so the save says «Reprogramada»: the date is not the point.
+    expect(await screen.findByText(/^(Cambios guardados|Reprogramada para el)/)).toBeInTheDocument();
+    server.events.removeListener('request:start', listener);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ hashtags: [], replaces_ai_text: true });
+    expect(sent[0]).not.toHaveProperty('caption');
+    const saved = db().posts.find((post) => post.id === scheduled.id);
+    expect([saved?.caption, saved?.hashtags]).toEqual(['Texto de la IA', []]);
   });
 
   it('el detalle de una publicada tiene el link al post y no deja editar', async () => {

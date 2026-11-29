@@ -894,17 +894,23 @@ def update_post(workspace, post_id, data):
         check_text(post.platform, caption, hashtags)
         # A part emptied over the AI text the client showed (`replaces_ai_text`) was removed by the
         # user: it goes out empty (caption_to_publish, hashtags_to_publish). Rehearsal 8: all the AI
-        # hashtags removed in the panel went out. Without it (a form opened while the text was on its
-        # way, or an older web app) an empty part stays "the AI's", as before: a text that landed while
-        # the form was open is never removed by a form that did not show it.
+        # hashtags removed in the panel went out. Without the flag (a form opened while the text was on
+        # its way, a tab with the previous web app, another API client) an empty part keeps the meaning
+        # it had: one that was the AI's stays the AI's, so a text that landed while the form was open is
+        # never removed by a form that did not show it; one already removed stays removed, so the old
+        # tab's edit form, which sends both parts empty as it showed them, does not bring it back.
         replaces = data.get('replaces_ai_text', False)
         if 'caption' in data:
             post.caption = data['caption']
-            post.caption_cleared = replaces and not post.caption and bool(post.generated_caption)
+            post.caption_cleared = (
+                not post.caption and bool(post.generated_caption) and (replaces or post.caption_cleared)
+            )
             fields += ['caption', 'caption_cleared']
         if 'hashtags' in data:
             post.hashtags = data['hashtags']
-            post.hashtags_cleared = replaces and not post.hashtags and bool(post.generated_hashtags)
+            post.hashtags_cleared = (
+                not post.hashtags and bool(post.generated_hashtags) and (replaces or post.hashtags_cleared)
+            )
             fields += ['hashtags', 'hashtags_cleared']
         edited = 'caption' in data or 'hashtags' in data
         if edited:
