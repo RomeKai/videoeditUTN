@@ -23,6 +23,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('el botón del matraz', () => {
+  it('se muestra por defecto en un build con mocks', () => {
+    render(<MockPanel hybrid shown />);
+    expect(screen.getByRole('button', { name: /Híbrido/ })).toBeInTheDocument();
+  });
+
+  it('no se renderiza en un build que lo esconde (NEXT_PUBLIC_DEV_PANEL=false, la demo en la nube)', () => {
+    const { container } = render(<MockPanel hybrid shown={false} />);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+});
+
 describe('panel de origen por dominio (modo híbrido)', () => {
   it('muestra cada dominio como Real, Mock o Mixto', () => {
     render(<ApiRoutingPanel onChange={() => undefined} />);

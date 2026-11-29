@@ -2,7 +2,7 @@
 # Levanta la demo en la nube de punta a punta (documents/runbooks/demo-en-la-nube.md, pasos 4 a 7)
 # en una máquina Ubuntu con Docker. Hace lo mismo que el runbook, sin copiar y pegar bloques:
 #
-#   bash instalar.sh <dominio> <email>
+#   bash instalar.sh <dominio> <email> [--sin-redes] [--sin-ejemplos | --con-ejemplos]
 #   bash instalar.sh onecreator-demo.duckdns.org vos@ejemplo.com
 #
 # - Busca el repo en /opt/videoeditUTN o ~/videoeditUTN (si no está, lo clona en ~/videoeditUTN),
@@ -10,19 +10,49 @@
 # - back/.env: la configuración de la demo y tus tres keys de IA. Las toma de back/keys.env o de
 #   ~/keys.env si existe (líneas NOMBRE=valor, y el archivo se borra), y si no te las pide de a una.
 #   Limpia lo que algunas terminales agregan al pegar y prueba cada key contra su proveedor.
+# - Redes y Publicar DE VERDAD, si querés: con una AYRSHARE_API_KEY (en keys.env, o la pide; Enter
+#   solo la saltea) la web manda Redes y Publicar al backend real, y lo que se publique SALE A LA RED.
+#   Sin ella quedan en mocks, como siempre. La key queda en back/.env: las corridas siguientes
+#   siguen con redes reales sin volver a pedirla. --sin-redes la saca y vuelve a los mocks.
 # - .env de la raíz: el dominio, el email y una contraseña nueva para entrar a la web, que queda en
-#   ~/demo-clave-web.txt (solo para tu usuario).
+#   ~/demo-clave-web.txt (solo para tu usuario). Con redes reales, también DEMO_API_REAL.
 # - Levanta todo, espera a la API, siembra la cuenta de la demo y comprueba el HTTPS.
+# - --sin-ejemplos: la cuenta queda sin los dos proyectos [DEMO] ni las notificaciones de ejemplo
+#   (tus proyectos reales no se tocan). Las corridas siguientes la dejan así; --con-ejemplos los
+#   vuelve a crear.
 #
 # Se puede correr de nuevo: actualiza el código y reconstruye, y conserva las keys, la contraseña
 # de la web y la de la base (cambiar esa última después del primer `up` rompe la base).
 set -uo pipefail
 
-DOMINIO="${1:-}"
-EMAIL="${2:-}"
+DOMINIO=""
+EMAIL=""
+SIN_REDES=no
+EJEMPLOS=""
+for arg in "$@"; do
+  case "$arg" in
+    --sin-redes) SIN_REDES=si ;;
+    --sin-ejemplos) EJEMPLOS=no ;;
+    --con-ejemplos) EJEMPLOS=si ;;
+    --*) printf 'No conozco la opción %s. Uso: bash instalar.sh <dominio> <email> [--sin-redes] [--sin-ejemplos | --con-ejemplos]\n' "$arg" >&2; exit 1 ;;
+    *) if [[ -z "$DOMINIO" ]]; then DOMINIO="$arg"; elif [[ -z "$EMAIL" ]]; then EMAIL="$arg"; fi ;;
+  esac
+done
 COMPOSE_FILES=(-f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.cloud.yml)
 CLAVE_WEB_FILE="$HOME/demo-clave-web.txt"
 KEYS=(GEMINI_API_KEY GROQ_API_KEY OPENAI_API_KEY)
+# Opcional: con ella, Redes y Publicar van al backend real.
+KEY_REDES=AYRSHARE_API_KEY
+# Lo que se suma a la lista por defecto de la demo (DEMO_API_REAL en docker-compose.demo.yml) con
+# redes reales: el dominio `social` entero (cuentas y publicaciones). Lo comprueba
+# front/src/api/demo-list.test.ts contra el contrato.
+REDES_REALES=social
+# Los perfiles en Ayrshare se llaman "<prefijo>-<id del workspace>": uno propio de este entorno,
+# para no chocar con los de otro que use la misma cuenta de Ayrshare.
+PREFIJO_REDES=onecreator-nube
+# Cada perfil en Ayrshare es un lugar pago de tu cuenta, y en la demo cualquiera que entre puede
+# crear un workspace y pasarlo a un plan pago sin pagar (el checkout es de prueba): que no pasen de 2.
+MAX_PERFILES_REDES=2
 
 paso() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok() { printf '   ok: %s\n' "$*"; }
@@ -58,12 +88,25 @@ PY
 
 get_env() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1; }
 
+# Saca NOMBRE=... de un archivo .env.
+unset_env() {
+  K="$2" python3 - "$1" <<'PY'
+import os, re, sys
+path, key = sys.argv[1], os.environ['K']
+lines = open(path, encoding='utf-8').read().splitlines()
+open(path, 'w', encoding='utf-8').write('\n'.join(l for l in lines if not re.match(r'^' + re.escape(key) + r'=', l)) + '\n')
+PY
+  [[ $? -eq 0 ]] || falla "no pude sacar $2 de $1"
+}
+
 # 200 si la key anda. La key va por la entrada estándar de curl, no en la línea de comandos.
 probar_key() {
   local nombre="$1" valor="$2" url header
   case "$nombre" in
     GEMINI_API_KEY) url=https://generativelanguage.googleapis.com/v1beta/models; header="x-goog-api-key: $valor" ;;
     GROQ_API_KEY) url=https://api.groq.com/openai/v1/models; header="Authorization: Bearer $valor" ;;
+    # Solo lee los datos de la cuenta: no crea perfiles ni publica nada.
+    AYRSHARE_API_KEY) url=https://api.ayrshare.com/api/user; header="Authorization: Bearer $valor" ;;
     OPENAI_API_KEY)
       # La moderación, que es lo que usa la app (y no cobra). Una key de proyecto puede no poder listar modelos.
       printf 'Authorization: Bearer %s\n' "$valor" | curl -s -o /dev/null -m 15 -w '%{http_code}' -H @- \
@@ -144,7 +187,7 @@ for f in back/keys.env "$HOME/keys.env"; do
   [[ -f "$f" ]] || continue
   while IFS='=' read -r k v || [[ -n "$k" ]]; do
     k="$(limpiar "$k")"; v="$(limpiar "$v")"
-    for nombre in "${KEYS[@]}"; do [[ "$k" == "$nombre" && -n "$v" ]] && set_env "$ENV_BACK" "$k" "$v"; done
+    for nombre in "${KEYS[@]}" "$KEY_REDES"; do [[ "$k" == "$nombre" && -n "$v" ]] && set_env "$ENV_BACK" "$k" "$v"; done
   done < "$f"
   rm -f "$f"; ok "keys tomadas de $f (y lo borré)"
 done
@@ -166,10 +209,64 @@ for nombre in "${KEYS[@]}"; do
   done
 done
 
+# Redes y Publicar: reales con una key de Ayrshare, mocks sin ella.
+REDES=no
+valor="$(limpiar "$(get_env "$ENV_BACK" "$KEY_REDES")")"
+if [[ "$SIN_REDES" == si ]]; then
+  unset_env "$ENV_BACK" "$KEY_REDES"
+  ok "Redes y Publicar quedan en mocks (--sin-redes): saqué $KEY_REDES de back/.env"
+else
+  if es_placeholder "$valor"; then
+    valor=""
+    echo "   Opcional: con tu $KEY_REDES, Redes y Publicar son reales (lo que se publique sale de verdad)."
+    read -rsp "   Pegala y Enter (no se ve), o Enter solo para dejarlos en mocks: " valor || valor=""; echo
+    valor="$(limpiar "$valor")"
+  fi
+  intentos=0
+  while ! es_placeholder "$valor"; do
+    code="$(probar_key "$KEY_REDES" "$valor")"
+    if [[ "$code" == 200 || "$code" == 429 ]]; then ok "$KEY_REDES anda"; REDES=si; break; fi
+    aviso "$KEY_REDES no anduvo (respuesta ${code:-sin respuesta})"
+    intentos=$((intentos + 1))
+    if (( intentos >= 3 )); then aviso "sigo igual con $KEY_REDES: si Redes da error en la web, corré de nuevo con --sin-redes"; REDES=si; break; fi
+    read -rsp "   Pegá tu $KEY_REDES y Enter (no se ve), o Enter solo para dejar Redes y Publicar en mocks: " valor || valor=""; echo
+    valor="$(limpiar "$valor")"
+  done
+  if [[ "$REDES" == si ]]; then
+    set_env "$ENV_BACK" "$KEY_REDES" "$valor"
+    set_env "$ENV_BACK" SOCIAL_PROVIDER ayrshare
+    PREFIJO="$(limpiar "$(get_env "$ENV_BACK" SOCIAL_PROFILE_TITLE_PREFIX)")"
+    if [[ -z "$PREFIJO" || "$PREFIJO" == onecreator ]]; then set_env "$ENV_BACK" SOCIAL_PROFILE_TITLE_PREFIX "$PREFIJO_REDES"; fi
+    set_env "$ENV_BACK" SOCIAL_MAX_PROFILES "$MAX_PERFILES_REDES"
+    # Si quedó de un ensayo, apuntaría a un doble de Ayrshare.
+    unset_env "$ENV_BACK" AYRSHARE_BASE_URL
+    ok "Redes y Publicar van al backend real: lo que se publique SALE A LA RED"
+  else
+    unset_env "$ENV_BACK" "$KEY_REDES"
+    ok "Redes y Publicar quedan en mocks (sin $KEY_REDES)"
+  fi
+fi
+
 # ---------------------------------------------------------------------------------------------
 paso "4. .env de la raíz (dominio y contraseña de la web)"
 ENV_RAIZ=.env
 PG="$(get_env "$ENV_RAIZ" POSTGRES_PASSWORD)"
+# Sin ejemplos: lo que pidió esta corrida, o si no lo que dejó la anterior.
+if [[ -z "$EJEMPLOS" ]]; then
+  if [[ "$(get_env "$ENV_RAIZ" DEMO_SIN_EJEMPLOS)" == 1 ]]; then EJEMPLOS=no; else EJEMPLOS=si; fi
+fi
+# Con redes reales: la lista por defecto de la demo (una sola copia, la de docker-compose.demo.yml) más REDES_REALES.
+LISTA_REAL=""
+if [[ "$REDES" == si ]]; then
+  LISTA_REAL="$(python3 - <<'PY'
+import re
+found = re.search(r'NEXT_PUBLIC_API_REAL:\s*\$\{DEMO_API_REAL:-([^}]*)\}', open('docker-compose.demo.yml', encoding='utf-8').read())
+print(found.group(1).strip() if found else '')
+PY
+)"
+  [[ "$LISTA_REAL" =~ ^[A-Za-z0-9.,]+$ ]] || falla "no encontré la lista DEMO_API_REAL por defecto en docker-compose.demo.yml"
+  LISTA_REAL="$LISTA_REAL,$REDES_REALES"
+fi
 DC=("${DOCKER[@]}" compose "${COMPOSE_FILES[@]}")
 VOL="$(basename "$REPO" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')_postgres_data"
 if [[ -z "$PG" ]] && "${DOCKER[@]}" volume inspect "$VOL" >/dev/null 2>&1; then
@@ -201,6 +298,10 @@ BASIC_AUTH_HASH='$HASH'
 BASIC_AUTH_COOKIE_TOKEN=$COOKIE
 POSTGRES_PASSWORD=$PG
 EOF
+  # Solo con redes reales: sin la línea, docker-compose.demo.yml usa su lista (Redes y Publicar en mocks).
+  [[ -z "$LISTA_REAL" ]] || printf 'DEMO_API_REAL=%s\n' "$LISTA_REAL" >> "$ENV_RAIZ"
+  # Solo para este script (docker compose no la usa): la cuenta queda sin los ejemplos.
+  [[ "$EJEMPLOS" == si ]] || printf 'DEMO_SIN_EJEMPLOS=1\n' >> "$ENV_RAIZ"
 )
 chmod 600 "$ENV_RAIZ" "$CLAVE_WEB_FILE"
 if "${DC[@]}" config --quiet 2>&1 | grep -q .; then "${DC[@]}" config --quiet; falla "docker compose se queja de la configuración (arriba)"; fi
@@ -217,9 +318,15 @@ done; echo
 "${DC[@]}" ps --format '{{.Service}} {{.Health}}' | grep -q '^web healthy' || falla "la API no arrancó. Mirá: demo logs web --tail 50"
 ok "API arriba"
 
-paso "6. Cuenta y proyectos de la demo"
-"${DC[@]}" exec -T web python manage.py seed_demo --with-projects >/dev/null || falla "falló seed_demo. Mirá: demo logs web --tail 50"
-ok "demo@onecreator.local sembrada"
+if [[ "$EJEMPLOS" == si ]]; then
+  paso "6. Cuenta y proyectos de la demo"
+  "${DC[@]}" exec -T web python manage.py seed_demo --with-projects >/dev/null || falla "falló seed_demo. Mirá: demo logs web --tail 50"
+  ok "demo@onecreator.local sembrada, con los dos proyectos [DEMO] de ejemplo (--sin-ejemplos los saca)"
+else
+  paso "6. Cuenta de la demo, sin ejemplos"
+  "${DC[@]}" exec -T web python manage.py seed_demo --clear-examples >/dev/null || falla "falló seed_demo. Mirá: demo logs web --tail 50"
+  ok "demo@onecreator.local sembrada, sin proyectos [DEMO] ni notificaciones de ejemplo (--con-ejemplos los vuelve a crear)"
+fi
 
 paso "7. HTTPS"
 printf '   esperando el certificado'
@@ -235,6 +342,14 @@ else
   aviso "https://$DOMINIO todavía no responde bien (${code:-sin respuesta}). Lo más común: el dominio no apunta a esta máquina, o los puertos 80 y 443 están cerrados en el security group. Mirá: demo logs caddy --tail 50"
 fi
 
+if [[ "$REDES" == si ]]; then
+  AVISO_REDES="  REDES Y PUBLICAR SON REALES: lo que publiques SALE A LA RED.
+    - Conectá la red en Ajustes > Redes, con una cuenta de prueba.
+    - En TikTok, en «Quién puede ver este video», elegí «Solo yo».
+    - Para volver a los mocks: este script con --sin-redes."
+else
+  AVISO_REDES="  Redes y Publicar son mocks: nada sale a ninguna red."
+fi
 cat <<EOF
 
 ================================================================
@@ -249,5 +364,7 @@ cat <<EOF
 
   La contraseña de la web queda en $CLAVE_WEB_FILE.
   Para actualizar más adelante, corré este script de nuevo.
+
+$AVISO_REDES
 ================================================================
 EOF

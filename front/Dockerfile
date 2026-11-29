@@ -15,9 +15,12 @@ ARG NEXT_PUBLIC_API_URL=http://localhost:8000
 ARG NEXT_PUBLIC_API_REAL=
 # true: permite un build que no es `real` (la demo en modo híbrido). Nunca en un deploy.
 ARG API_MOCKS_IN_BUILD=false
+# false: un build con mocks sin el botón del matraz (la demo en la nube).
+ARG NEXT_PUBLIC_DEV_PANEL=
 ENV NEXT_PUBLIC_API_MODE=$NEXT_PUBLIC_API_MODE \
     NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_PUBLIC_API_REAL=$NEXT_PUBLIC_API_REAL \
+    NEXT_PUBLIC_DEV_PANEL=$NEXT_PUBLIC_DEV_PANEL \
     API_MOCKS_IN_BUILD=$API_MOCKS_IN_BUILD
 
 RUN npm run build

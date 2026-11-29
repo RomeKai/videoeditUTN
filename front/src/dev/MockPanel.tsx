@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { API_MODE } from '@/api/config';
+import { API_MODE, DEV_PANEL } from '@/api/config';
 import { findScenario } from '@/api/mocks/scenarios';
 import { getScenarioId } from '@/api/mocks/state';
 import { Button, IconButton } from '@/ui/Button';
@@ -17,7 +17,12 @@ import { ScenarioPicker, switchScenario } from './ScenarioPicker';
  * loaded, a switcher, a reset of the mock data and a link to the component kit. In hybrid mode it also
  * says which domains the real backend answers, with a switch per domain.
  */
-export function MockPanel({ hybrid = API_MODE === 'hybrid' }: { hybrid?: boolean }) {
+export function MockPanel({ hybrid = API_MODE === 'hybrid', shown = DEV_PANEL }: { hybrid?: boolean; shown?: boolean }) {
+  // Hidden by the build (`NEXT_PUBLIC_DEV_PANEL=false`, the cloud demo): nothing of the panel is rendered.
+  return shown ? <Panel hybrid={hybrid} /> : null;
+}
+
+function Panel({ hybrid }: { hybrid: boolean }) {
   const [open, setOpen] = useState(false);
   const [scenario, setScenario] = useState('');
   const [origin, setOrigin] = useState('');

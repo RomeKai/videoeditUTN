@@ -25,6 +25,18 @@ export const API_MODE: ApiMode = resolveApiMode(process.env.NEXT_PUBLIC_API_MODE
 export const API_MOCKS = API_MODE !== 'real';
 
 /**
+ * The floating dev panel (the beaker button on the left edge, src/dev/MockPanel.tsx) shows while the mocks
+ * run. `NEXT_PUBLIC_DEV_PANEL=false` hides it in a build that people outside the team look at (the cloud
+ * demo, docker-compose.cloud.yml). Fixed at build time, like the mode. It only hides the button: the mode
+ * and what each domain answers do not change.
+ */
+export function resolveDevPanel(mocks: boolean, flag: string | undefined): boolean {
+  return mocks && flag?.trim().toLowerCase() !== 'false';
+}
+
+export const DEV_PANEL = resolveDevPanel(API_MOCKS, process.env.NEXT_PUBLIC_DEV_PANEL);
+
+/**
  * Hybrid mode: what goes to the real backend. Comma-separated contract domains (`projects`, `brandkits`…),
  * endpoint ids (`billing.plans`) or the word `existing` (what the contract marks `exists` or `partial`).
  * Empty: `existing`.
