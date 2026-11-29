@@ -72,13 +72,26 @@ The example notifications (``--with-projects``)
 
 A clean account (``--clear-examples``)
     For a demo that shows only real projects: deletes the two example projects
-    with their files and the example notifications (the ones above, by kind and
-    title, and the old failed one), and creates none. Everything else is the
-    default seed: the account, the plan, the balance and the brand kit. Real
-    projects and the notifications of real events are not touched. Idempotent.
-    Not with ``--with-projects`` or ``--reset-projects``. Without the examples
-    «Nuevo proyecto» has no history to estimate the time from until a real
-    project reaches the review. ``--with-projects`` brings the examples back.
+    with their files and the example notifications, and creates none.
+    Everything else is the default seed: the account, the plan, the balance
+    and the brand kit. Real projects and the notifications of real events are
+    not touched. Idempotent. Not with ``--with-projects`` or
+    ``--reset-projects``. Without the examples «Nuevo proyecto» has no history
+    to estimate the time from until a real project reaches the review.
+    ``--with-projects`` brings the examples back.
+
+    Which notifications are the examples is never decided by their text: a
+    real purchase or a real project can have the same one. They are the ones
+    this command marked when it wrote them (``reason`` = ``EXAMPLE_REASON``,
+    a field the web app never sees), the ones that lead to an example project
+    it deletes and, of what older versions wrote without the mark, the credit
+    of the seed's deposit when no approved purchase of that amount exists.
+
+    An example project is deleted under the rules of the API
+    (``project_delete_decision``): one that someone approved and still has
+    tokens reserved, that is processing or rendering, or with a post being
+    uploaded, is kept with its notifications and named in the output. Nothing
+    reserved is released here: delete it from the web app once it ends.
 """
 
 import os
@@ -181,6 +194,9 @@ FIXTURES = {
 # The project of the "failed" notification an older version wrote: only a title, there never was
 # such a project. Kept to find that notification and delete it.
 FAILED_EXAMPLE_TITLE = '[DEMO] Ejemplo que falló (datos de prueba)'
+# ``Notification.reason`` of the example notifications: how ``--clear-examples`` knows them
+# from real ones with the same text. The web app never gets this field and they send no email.
+EXAMPLE_REASON = 'demo_example'
 
 
 def _instant(value):
@@ -331,12 +347,14 @@ class Command(BaseCommand):
             added = self._notifications(workspace, user)
             project_lines.append(f"  notificaciones de ejemplo: {added} nuevas")
         elif clear_examples:
-            # Before the projects: their notifications are found by the project they lead to.
-            notices = self._delete_example_notifications(workspace, user)
-            projects = self._fixtures(workspace).count()
-            self._delete_fixtures(workspace)
+            projects, notices, kept = self._clear_examples(workspace, user)
             self._forget_estimate()
             project_lines.append(f"  ejemplos borrados: {projects} proyectos y {notices} notificaciones")
+            for title, code in kept:
+                project_lines.append(self.style.WARNING(
+                    f"  no se borró «{title}» ({code}): tiene tokens reservados, se está procesando o tiene una "
+                    'publicación saliendo. Borralo desde la web cuando termine.'
+                ))
         # What an older version wrote about a project that never existed.
         self._old_failed_example(workspace, user).delete()
 
@@ -519,6 +537,7 @@ class Command(BaseCommand):
                     # Its project was made again (--reset-projects): it leads to the new one.
                     mine.filter(pk=existing.pk).update(project=project)
                 continue
+            before = set(mine.filter(kind=kind, title=title).values_list('pk', flat=True))
             if mine.count() >= notifications.KEPT_PER_USER:
                 # The bell is full of real ones: an example never pushes one out.
                 break
@@ -526,8 +545,9 @@ class Command(BaseCommand):
                 if not notifications.write(workspace, {user.pk}, kind, title, body, project=project):
                     continue
                 created_at = now - ago
-                mine.filter(kind=kind, title=title).update(
+                mine.filter(kind=kind, title=title).exclude(pk__in=before).update(
                     created_at=created_at, read_at=created_at + read_after if read_after else None,
+                    reason=EXAMPLE_REASON,
                 )
             written += 1
         return written
@@ -540,33 +560,66 @@ class Command(BaseCommand):
             user=user, workspace=workspace, kind=Notification.Kind.PROJECT_FAILED, title=title, project__isnull=True,
         )
 
-    def _delete_example_notifications(self, workspace, user):
+    def _clear_examples(self, workspace, user):
         """
-        Deletes the notifications about the examples: the ones that lead to an
-        example project (what ``_notifications`` wrote, and what a rehearsal
-        added by approving or rendering one), the ready and render ones titled
-        like an example (their project may be gone already), and the credit of
-        the seed's own deposit, by its text. Returns how many.
+        ``--clear-examples``. Deletes each example project the API would let
+        delete, with its files and every notification that leads to it, and
+        the example notifications that lead to no project. Returns how many
+        projects and notifications it deleted, and ``(title, code)`` of each
+        project it kept.
         """
-        Kind = Notification.Kind
+        from apps.videos.views_clips import project_delete_decision
+
         mine = Notification.objects.filter(user=user, workspace=workspace)
-        doomed = set(mine.filter(project__in=self._fixtures(workspace)).values_list('pk', flat=True))
-        for kind in (Kind.PROJECT_READY, Kind.RENDER_FINISHED):
-            for title in FIXTURES.values():
-                doomed.update(mine.filter(kind=kind, title__startswith=title).values_list('pk', flat=True))
+        projects = notices = 0
+        kept = []
+        for fixture in self._fixtures(workspace).order_by('created_at', 'pk'):
+            with transaction.atomic():
+                project = VideoProject.objects.select_for_update().get(pk=fixture.pk)
+                refusal, refunds = project_delete_decision(project)
+                if refusal is not None or refunds:
+                    # Also one the API would delete by returning its reservations (stuck for
+                    # good): that is a decision about tokens, and it is taken in the web app.
+                    kept.append((project.title, refusal.data.get('code') if refusal is not None else 'reservation_open'))
+                    continue
+                slug = project.metadata.get(FIXTURE_KEY)
+                # Of every member, not only the demo user's: they would lead nowhere.
+                notices += Notification.objects.filter(workspace=workspace, project=project).delete()[0]
+                project.delete()
+            projects += 1
+            if slug in FIXTURES:
+                shutil.rmtree(self._fixture_dir(slug), ignore_errors=True)
+        # What is left of the examples leads to no project: the credit, and the ones of an
+        # example someone deleted from the web app. The ones of a kept project stay with it.
+        doomed = set(mine.filter(reason=EXAMPLE_REASON, project__isnull=True).values_list('pk', flat=True))
+        doomed.update(self._unmarked_deposit_example(workspace, mine))
+        doomed.update(self._old_failed_example(workspace, user).values_list('pk', flat=True))
+        mine.filter(pk__in=doomed).delete()
+        return projects, notices + len(doomed), kept
+
+    @staticmethod
+    def _unmarked_deposit_example(workspace, mine):
+        """
+        The credit notification an older version wrote without EXAMPLE_REASON,
+        as pks. A real purchase of the same amount writes the same text: with
+        an approved one in the workspace, nothing is taken for the example.
+        """
         deposit = (
             Transaction.objects.filter(wallet__workspace=workspace, description=DEPOSIT_DESCRIPTION)
             .order_by('created_at', 'pk').first()
         )
-        if deposit is not None and deposit.amount == deposit.amount.to_integral_value():
-            title, body = notifications.payment_message(True, tokens=int(deposit.amount))
-            doomed.update(
-                mine.filter(kind=Kind.PAYMENT_APPROVED, title=title, body=body, project__isnull=True, post__isnull=True)
-                .values_list('pk', flat=True)
-            )
-        doomed.update(self._old_failed_example(workspace, user).values_list('pk', flat=True))
-        mine.filter(pk__in=doomed).delete()
-        return len(doomed)
+        if deposit is None or deposit.amount != deposit.amount.to_integral_value():
+            return []
+        tokens = int(deposit.amount)
+        if Payment.objects.filter(workspace=workspace, tokens=tokens, status=Payment.Status.APPROVED).exists():
+            return []
+        title, body = notifications.payment_message(True, tokens=tokens)
+        return list(
+            mine.filter(
+                kind=Notification.Kind.PAYMENT_APPROVED, title=title, body=body, reason='',
+                project__isnull=True, post__isnull=True,
+            ).values_list('pk', flat=True)
+        )
 
     # --- the example projects ------------------------------------------------
 
