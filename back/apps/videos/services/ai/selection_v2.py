@@ -71,6 +71,9 @@ RUBRIC_TOPIC_MAX_CHARS = 40
 # Pass 1 asks for this many times the clips wanted, up to MAX_CANDIDATES.
 CANDIDATE_FACTOR = 2
 MAX_CANDIDATES = 24
+# A candidate the rubric scored under this total (of 15) was read and found
+# weak: one the rubric did not score at all (a partial answer) goes before it.
+RUBRIC_FLOOR_TOTAL = 5
 # What a candidate about the same thing as a chosen clip loses, and what one
 # that matches the user's preference gains, in rubric points.
 VARIETY_PENALTY = 2.0
@@ -232,11 +235,13 @@ def choose_clips(
     Indexes of the candidates to keep, in the candidates' order: the best
     ``wanted`` by rubric total, never two that overlap, and with
     ``VARIETY_PENALTY`` for one about the same thing as a clip already chosen
-    (same ``topic``, or nearly the same words). A candidate the rubric did not
-    score goes after every one it did, whatever pass 1 gave it (the two
-    scores are different scales); among themselves the unscored ones are
-    ordered by the score of pass 1. With no rubric at all that is the order
-    of pass 1.
+    (same ``topic``, or nearly the same words). The rubric total and the
+    score of pass 1 are different scales and are never compared, so the order
+    is by tiers: the candidates the rubric scored ``RUBRIC_FLOOR_TOTAL`` (5 of
+    15) or more, then the ones it did not score (by the score of pass 1),
+    then the ones it scored under the floor: a clip read and found weak does
+    not go before one nobody read. With no rubric at all that is the order of
+    pass 1.
     """
     texts = list(texts or [])
     words = [_vocabulary(texts[i]) if i < len(texts) else frozenset() for i in range(len(candidates))]
@@ -251,6 +256,12 @@ def choose_clips(
     def scored(index: int) -> bool:
         return index in rubrics
 
+    def tier(index: int) -> int:
+        """2: scored at or over the floor. 1: not scored. 0: scored under the floor."""
+        if not scored(index):
+            return 1
+        return 2 if rubrics[index]["total"] >= RUBRIC_FLOOR_TOTAL else 0
+
     def repeats(index: int, chosen: List[int]) -> bool:
         topic = (rubrics.get(index) or {}).get("topic")
         return any(
@@ -264,9 +275,10 @@ def choose_clips(
         best = max(
             remaining,
             key=lambda i: (
-                # A candidate the rubric scored always goes before one it did
-                # not: the score of pass 1 is another scale, never compared.
-                scored(i),
+                # The rubric total and the score of pass 1 are different scales
+                # and are never compared: a scored candidate goes before an
+                # unscored one, unless the rubric found it weak (under the floor).
+                tier(i),
                 base(i) - (VARIETY_PENALTY if repeats(i, chosen) and scored(i) else 0.0),
                 candidates[i].virality_score,
                 -i,

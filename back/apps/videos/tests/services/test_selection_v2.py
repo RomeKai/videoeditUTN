@@ -19,6 +19,7 @@ from apps.videos.services.ai.contracts import ViralClip
 from apps.videos.services.ai.errors import AIContractValidationError, AIServerError
 from apps.videos.services.ai.selection_v2 import (
     RUBRIC_CRITERIA,
+    RUBRIC_FLOOR_TOTAL,
     TwoPassSelectionProvider,
     choose_clips,
     parse_rubric,
@@ -334,12 +335,26 @@ class ChoiceTests(SimpleTestCase):
         ]
         self.assertEqual(choose_clips(clips, rubrics, 2, texts), [0, 2])
 
+    def test_a_candidate_the_rubric_found_weak_goes_after_the_ones_it_did_not_score(self):
+        self.assertEqual(RUBRIC_FLOOR_TOTAL, 5)
+        clips = self.clips((0, 20), (30, 50), (60, 80), (90, 110), (120, 140))
+        clips[1] = clips[1].model_copy(update={"virality_score": 30})  # not scored
+        clips[3] = clips[3].model_copy(update={"virality_score": 60})  # not scored
+        # 12 and 5 are at or over the floor; 0 and 4 are under it.
+        rubrics = {0: self.scored(0), 2: self.scored(12), 4: self.scored(4)}
+        self.assertEqual(choose_clips(clips, rubrics, 1), [2])
+        self.assertEqual(choose_clips(clips, rubrics, 2), [2, 3])      # then unscored, by pass 1
+        self.assertEqual(choose_clips(clips, rubrics, 3), [1, 2, 3])
+        self.assertEqual(choose_clips(clips, rubrics, 4), [1, 2, 3, 4])  # then under the floor, best first
+        rubrics[0] = self.scored(5)                                     # exactly the floor: before the unscored
+        self.assertEqual(choose_clips(clips, rubrics, 2), [0, 2])
+
     def test_a_candidate_the_rubric_did_not_score_goes_after_every_scored_one(self):
         clips = self.clips((0, 20), (30, 50), (60, 80), (90, 110))
         # 100 and 95 from pass 1, and no rubric: another scale, never compared.
         clips[1] = clips[1].model_copy(update={"virality_score": 100})
         clips[3] = clips[3].model_copy(update={"virality_score": 95})
-        rubrics = {0: self.scored(2), 2: self.scored(1)}
+        rubrics = {0: self.scored(8), 2: self.scored(6)}
         self.assertEqual(choose_clips(clips, rubrics, 1), [0])
         self.assertEqual(choose_clips(clips, rubrics, 2), [0, 2])
         # Only when the scored ones run out, and then by the score of pass 1.
