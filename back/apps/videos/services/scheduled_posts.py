@@ -289,6 +289,23 @@ def waiting_for_ai_text(now):
     )
 
 
+# How close to its time a post with an AI text on its way is queued all the same: two runs of the
+# beat, so the run that queues it always comes before its time and its ETA is exact.
+AI_TEXT_HOLD = timedelta(minutes=10)
+
+
+def holding_for_ai_text(now):
+    """
+    A filter for the dispatcher: posts it leaves SCHEDULED for a later run although they are inside
+    its window (the next hour), because an AI text is on its way (seo_request_pending) and their time
+    is more than AI_TEXT_HOLD away. Queued now, their text would be final an hour early, and the
+    hashtags the AI adds to a caption of the user's would be thrown away (the #212 review). Unlike
+    waiting_for_ai_text this never delays a post: within AI_TEXT_HOLD of its time (or past it) it is
+    queued with what it has, as before. Until then it stays editable, and the API shows `pending`.
+    """
+    return Q(seo_requested_at__gt=now - seo_request_window(), publish_at__gt=now + AI_TEXT_HOLD)
+
+
 def publish_lock_key(post_id):
     """The lock upload_to_social_network holds while it sends the post (tasks/social.py)."""
     return f"lock_post_publish_{post_id}"
@@ -503,17 +520,23 @@ def _ai_text_cache_key(clip, platform):
 
 
 def remember_ai_text(post, clip):
-    """Best effort: the cache may be down, and then the next draft generates its text again."""
-    if not (post.generated_caption and post.generated_hashtags):
+    """The AI text of a post that is being deleted, for the next draft of its clip and network."""
+    keep_ai_text(clip, post.platform, post.generated_caption, post.generated_hashtags, post.pk)
+
+
+def keep_ai_text(clip, platform, caption, hashtags, post_id=None):
+    """
+    Best effort: the cache may be down, and then the next draft generates its text again. Also for
+    a text that lands after its draft was discarded (tasks/social._generate_post_metadata).
+    """
+    if not (caption and hashtags):
         return
     try:
         cache.set(
-            _ai_text_cache_key(clip, post.platform),
-            {'caption': post.generated_caption, 'hashtags': post.generated_hashtags},
-            AI_TEXT_CACHE_TTL,
+            _ai_text_cache_key(clip, platform), {'caption': caption, 'hashtags': list(hashtags)}, AI_TEXT_CACHE_TTL,
         )
     except Exception as exc:
-        logger.warning("posts.ai_text_not_kept post_id=%s error=%s", post.pk, type(exc).__name__)
+        logger.warning("posts.ai_text_not_kept post_id=%s error=%s", post_id, type(exc).__name__)
 
 
 def reusable_ai_text(clip, platform):

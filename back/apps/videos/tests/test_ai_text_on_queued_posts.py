@@ -95,6 +95,7 @@ class RegenerateOverTheUsersCaptionTests(QueuedPostHarness, TestCase):
     def test_a_caption_saved_after_the_regeneration_no_longer_waits(self):
         """The user's text after the request wins over it (_generate_post_metadata keeps it)."""
         self.captioned_post_due_soon()
+        self.set_post(publish_at=timezone.now() + timedelta(minutes=5))  # close to its time: not held (AI_TEXT_HOLD)
         self.regenerate()
         response = self.api.patch(
             reverse("scheduled-post-detail", args=[self.post.pk]), {"caption": "Mejor así"}, format="json", **self.headers,
@@ -142,13 +143,90 @@ class QueuedTextIsFinalTests(QueuedPostHarness, TestCase):
         """Review of #212: its text is final, so no text is on its way, whatever its request says."""
         asked = timezone.now()
         self.set_post(
-            status=Status.SCHEDULED, publish_at=timezone.now() + timedelta(minutes=40), caption="Mío", hashtags=[],
+            status=Status.SCHEDULED, publish_at=timezone.now() + timedelta(minutes=5), caption="Mío", hashtags=[],
             seo_requested_at=asked, text_edited_at=asked,
         )
         self.assertEqual(self.dispatch(), Status.QUEUED)  # its caption came with the request: it does not wait
 
         shown = self.seo_status()
         self.assertEqual((shown["status"], shown["seo_status"]), ("QUEUED", "none"))
+
+
+class HeldUntilItsTimeIsCloseTests(QueuedPostHarness, TestCase):
+    """
+    Review of #212: a post scheduled within the hour with the person's caption was queued by the next
+    run, an hour early, and the hashtags the AI wrote a minute later were thrown away. While its text
+    is on its way it now stays SCHEDULED until its time is close (scheduled_posts.AI_TEXT_HOLD).
+    """
+
+    def captioned_post(self, minutes, **fields):
+        asked = timezone.now()
+        self.set_post(**{
+            "status": Status.SCHEDULED, "publish_at": timezone.now() + timedelta(minutes=minutes), "caption": "Mío",
+            "hashtags": [], "seo_requested_at": asked, "text_edited_at": asked, **fields,
+        })
+
+    def test_it_is_not_queued_an_hour_early_and_goes_out_with_the_hashtags_that_landed(self):
+        self.captioned_post(40)
+
+        self.assertEqual(self.dispatch(), Status.SCHEDULED)
+        shown = self.seo_status()
+        self.assertEqual((shown["status"], shown["seo_status"], shown["hashtags"]), ("SCHEDULED", "pending", []))
+
+        self.assertEqual(self.run_task(), "SEO Success")
+        shown = self.seo_status()
+        self.assertEqual((shown["caption"], shown["hashtags"], shown["seo_status"]), ("Mío", TAGS, "ready"))
+        # What the API shows is what goes out.
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+        self.assertEqual(self.publish(), "Mío\n\n" + " ".join(f"#{tag}" for tag in TAGS))
+
+    def test_close_to_its_time_it_is_queued_with_what_it_has(self):
+        """Never late because of a text that only adds hashtags."""
+        from apps.videos.services.scheduled_posts import AI_TEXT_HOLD
+
+        self.captioned_post(AI_TEXT_HOLD.total_seconds() / 60 - 1)
+
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+        self.assertEqual(self.publish(), "Mío")
+
+    def test_an_overdue_post_is_queued_with_what_it_has(self):
+        self.captioned_post(-5)
+
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+
+    def test_once_the_request_ends_it_is_queued_as_before(self):
+        self.captioned_post(40)
+        self.fail_generation()
+        self.assertEqual(self.run_task(), "SEO Failed")
+
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+        self.assertEqual(self.publish(), "Mío")
+
+    def test_a_request_that_was_lost_does_not_hold_it(self):
+        from apps.videos.services.scheduled_posts import seo_request_window
+
+        lost = timezone.now() - seo_request_window() - timedelta(minutes=1)
+        self.captioned_post(40, seo_requested_at=lost, text_edited_at=lost)
+
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+
+    def test_a_post_with_no_request_is_queued_within_the_hour_as_before(self):
+        self.captioned_post(40, seo_requested_at=None, text_edited_at=None)
+
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+
+    def test_a_text_asked_for_while_the_dispatcher_runs_is_seen_under_its_lock(self):
+        """The same filter under the row lock: a post that asked for a text after the query is left."""
+        self.captioned_post(40, seo_requested_at=None, text_edited_at=None)
+        real = ScheduledPost.objects.select_for_update
+
+        def regenerar_meanwhile(*args, **kwargs):
+            asked = timezone.now()  # with a caption saved with it: held, not waiting (waits_for_ai_text)
+            ScheduledPost.objects.filter(pk=self.post.pk).update(seo_requested_at=asked, text_edited_at=asked)
+            return real(*args, **kwargs)
+
+        with patch.object(ScheduledPost.objects, "select_for_update", side_effect=regenerar_meanwhile):
+            self.assertEqual(self.dispatch(), Status.SCHEDULED)
 
 
 class PublishNowWithACaptionTests(QueuedPostHarness, TestCase):

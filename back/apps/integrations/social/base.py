@@ -33,6 +33,8 @@ PUBLISH_LOCK_TTL_SECONDS = PUBLISH_TIMEOUT_SECONDS[1] + 300
 ADMIN_TIMEOUT_SECONDS = (10, 30)
 # Reading the accounts serves a screen: a slow provider must not hold a web worker for long.
 ACCOUNTS_TIMEOUT_SECONDS = (3, 8)
+# Asking for the link of a post that is already out (post_link): a periodic sweep, never a person waiting.
+LINK_TIMEOUT_SECONDS = (3, 10)
 
 # TikTok's privacy levels, as the contract and the posts store them.
 TIKTOK_PRIVACY_LEVELS = ('PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY')
@@ -122,6 +124,18 @@ class PublishResult:
     pending: bool = False
 
 
+@dataclass(frozen=True)
+class PostLink:
+    """
+    What the provider says later about a post it already took (SocialProvider.post_link).
+    ``post_url``: the network's link, once it has one. ``failed``: the network could not process
+    the video after accepting it (TikTok); it may still change its mind, so nobody acts on it alone.
+    """
+
+    post_url: Optional[str] = None
+    failed: bool = False
+
+
 def idempotency_key(post_id, version):
     """
     The key the provider uses to refuse a repeated publish. One per post and
@@ -173,3 +187,12 @@ class SocialProvider(ABC):
         makes to learn the result, it waits no longer than one call with PUBLISH_TIMEOUT_SECONDS
         would: PUBLISH_LOCK_TTL_SECONDS is sized for that.
         """
+
+    def post_link(self, profile, platform, external_id):
+        """
+        The link of a post this provider already published without one (PublishResult.pending:
+        TikTok processes the video after accepting it): PostLink, with no ``post_url`` while the
+        network has none. One read-only call, LINK_TIMEOUT_SECONDS at most; it never publishes
+        anything. None: this provider cannot tell later.
+        """
+        return None

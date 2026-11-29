@@ -89,7 +89,11 @@ export const ScheduledPost = z.object({
     duration_seconds: z.number(),
     thumbnail_url: z.string().url().nullable(),
   }),
-  /** Link to the post once published. `null` while the network still processes it (TikTok), and before. */
+  /**
+   * Link to the post once published. `null` before, and while the network still processes it (TikTok): the backend
+   * asks the provider again for up to 48 hours and fills it in, so a `PUBLISHED` post can gain its link later. A
+   * TikTok post with `tiktok.privacy_level: 'SELF_ONLY'` has no link until its author makes it public in TikTok.
+   */
   post_url: z.string().url().nullable(),
   /** Readable failure, in Spanish. */
   error_message: z.string().nullable(),
@@ -252,7 +256,7 @@ export const disconnectSocialAccount = defineEndpoint({
 
 /** What the read endpoints still miss (DIST-03). */
 const PARTIAL_NOTE =
-  'Lectura lista: paginada (25, máximo 100), orden por `publish_at`, filtros `status`, `platform`, `from`, `to`, `project` y `clip`, y `status_counts` (cuenta todos los estados con los demás filtros). Solo trae los posts del workspace activo (`X-Workspace-Id`; 404 si el post es de otro). `caption`, `hashtags`, `seo_status`, `error_code` y `error_message` se derivan de lo que ya guarda el modelo. Si al publicar el clip supera el límite de la red, queda `FAILED` sin enviar al proveedor, con `error_code: "clip_too_long"`: hay que acortar el clip y reintentar. `clip.thumbnail_url` es la miniatura del clip (URL temporal de 1 h; `null` si no tiene). `post_url` lo guarda el publicador al publicar; en TikTok queda `null`, porque TikTok procesa el video después de aceptarlo (el link llega más tarde y todavía no se lee). Una publicación «ahora» queda `SCHEDULED` con `publish_at` en el pasado hasta que el despachador la toma (enseguida después del pedido; si no, el beat, hasta 5 min): la UI la consulta como si estuviera en cola.';
+  'Lectura lista: paginada (25, máximo 100), orden por `publish_at`, filtros `status`, `platform`, `from`, `to`, `project` y `clip`, y `status_counts` (cuenta todos los estados con los demás filtros). Solo trae los posts del workspace activo (`X-Workspace-Id`; 404 si el post es de otro). `caption`, `hashtags`, `seo_status`, `error_code` y `error_message` se derivan de lo que ya guarda el modelo. Si al publicar el clip supera el límite de la red, queda `FAILED` sin enviar al proveedor, con `error_code: "clip_too_long"`: hay que acortar el clip y reintentar. `clip.thumbnail_url` es la miniatura del clip (URL temporal de 1 h; `null` si no tiene). `post_url` lo guarda el publicador al publicar; en TikTok queda `null`, porque TikTok procesa el video después de aceptarlo (el link llega más tarde: el backend se lo pide al proveedor cada pocos minutos, hasta 48 horas después de publicar, y lo completa en la misma publicación `PUBLISHED`; un video de TikTok publicado como privado, `tiktok.privacy_level: "SELF_ONLY"`, no tiene link hasta que su autor lo hace público en TikTok). `tiktok` son las opciones con que se creó la publicación de TikTok (`null` en las otras redes): `tiktok.privacy_level` dice quién la ve. Una publicación «ahora» queda `SCHEDULED` con `publish_at` en el pasado hasta que el despachador la toma (enseguida después del pedido; si no, el beat, hasta 5 min): la UI la consulta como si estuviera en cola.';
 
 export const listPosts = defineEndpoint({
   id: 'social.posts',

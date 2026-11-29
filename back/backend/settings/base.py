@@ -667,6 +667,12 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'apps.videos.tasks.dispatch_scheduled_posts_batch',
         'schedule': 5 * 60,
     },
+    # The link of the posts that went out without one (TikTok processes the video after it accepts
+    # it): asks the provider, a bounded batch per run, for 48 hours (tasks/social.fill_post_links).
+    'fill-post-links': {
+        'task': 'apps.videos.tasks.fill_post_links',
+        'schedule': 5 * 60,
+    },
     'cleanup-expired-previews': {
         'task': 'apps.videos.tasks.cleanup_expired_previews',
         'schedule': 15 * 60,

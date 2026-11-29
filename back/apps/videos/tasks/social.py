@@ -87,22 +87,27 @@ def dispatch_scheduled_posts_batch():
     each post is locked and checked again before it is queued.
 
     A post with no caption of its own whose AI text is on its way waits for it
-    (scheduled_posts.waits_for_ai_text): it stays SCHEDULED. One whose request
+    (scheduled_posts.waits_for_ai_text): it stays SCHEDULED. So does, until its
+    time is close, any post with a text on its way (holding_for_ai_text): queued
+    an hour early, the hashtags the AI adds to the user's caption would be
+    thrown away (a QUEUED post's text is final). One whose request
     outlived its window records the failure of its text first
     (scheduled_posts.fail_lost_ai_texts): it never goes out empty because of it.
     """
-    from apps.videos.services.scheduled_posts import fail_lost_ai_texts, waiting_for_ai_text
+    from apps.videos.services.scheduled_posts import fail_lost_ai_texts, holding_for_ai_text, waiting_for_ai_text
 
     now = timezone.now()
     window_end = now + timedelta(hours=1)
     fail_lost_ai_texts(now)
     waiting = waiting_for_ai_text(now)
+    # Not yet: its AI text is on its way and its time is not close (holding_for_ai_text).
+    holding = holding_for_ai_text(now)
 
     # Batch query: everything due by the end of the window, overdue posts included
     scheduled_posts = ScheduledPost.objects.filter(
         status=ScheduledPost.Status.SCHEDULED,
         publish_at__lte=window_end
-    ).exclude(waiting)
+    ).exclude(waiting).exclude(holding)
     
     count = 0
     for post in scheduled_posts:
@@ -110,7 +115,7 @@ def dispatch_scheduled_posts_batch():
             # Lock the row for update and check status, window and text again to prevent race conditions
             post_to_queue = ScheduledPost.objects.select_for_update().filter(
                 id=post.id, status=ScheduledPost.Status.SCHEDULED, publish_at__lte=window_end,
-            ).exclude(waiting).first()
+            ).exclude(waiting).exclude(holding).first()
             if post_to_queue is None:
                 continue
             post_to_queue.status = ScheduledPost.Status.QUEUED
@@ -506,6 +511,126 @@ def upload_to_social_network(self, post_id):
             # Its TTL frees it; the error must not hide the task's own outcome.
             logger.warning("publish.lock_release_failed post_id=%s error=%s", post_id, type(exc).__name__)
 
+# --- The link of a post that went out without one ---
+# TikTok accepts the video and processes it afterwards: the post is PUBLISHED with no `post_url`
+# (PublishResult.pending). fill_post_links asks the provider for it later.
+# How long after it went out a post is still asked about. A link that has not come by then is not
+# coming by itself (a private TikTok video has none until the person makes it public).
+POST_LINK_WINDOW = timedelta(hours=48)
+# The provider needs a moment before it knows (Ayrshare: «usually 1-2 minutes»).
+POST_LINK_FIRST_CHECK = timedelta(minutes=2)
+# Provider calls per run, and how many posts a run looks at to find them.
+POST_LINK_BATCH = 20
+POST_LINK_CANDIDATES = 500
+# A run stops asking after this long: a provider that answers slowly must not hold the worker
+# (the one that ingests) for the whole batch.
+POST_LINK_RUN_SECONDS = 60
+
+
+def _post_link_key(post_id):
+    return f"posts:link_asked:{post_id}"
+
+
+def _post_link_pause(age):
+    """
+    Seconds until a post is asked about again: every run while the link is likely to come (the
+    first half hour), every half hour for six hours, then every two hours. About 40 calls per
+    post in the whole window, instead of one every run.
+    """
+    if age < timedelta(minutes=30):
+        return 4 * 60
+    if age < timedelta(hours=6):
+        return 29 * 60
+    return 119 * 60
+
+
+@celery_app.task(name='apps.videos.tasks.fill_post_links')
+def fill_post_links():
+    """
+    Fills `post_url` of the posts that went out without a link (TikTok, or any network whose
+    answer had none): for each PUBLISHED post of the last POST_LINK_WINDOW with no link and an
+    id at the provider, one read-only call (SocialProvider.post_link). Runs on the beat
+    (`fill-post-links`).
+
+    - It never publishes and never changes a status: the only write is `post_url`, on a post that
+      is still PUBLISHED, still has no link and still has the same `external_id`.
+    - One call per post per run, POST_LINK_BATCH calls per run at most (and no new call after
+      POST_LINK_RUN_SECONDS), newest posts first; a
+      post just asked about is not asked again until _post_link_pause passed (a mark in the
+      cache, taken with `add`: two runs at once ask once; with the cache down, nobody asks).
+    - A provider that does not answer (or is not configured) is left alone for the rest of the
+      run. Posts sent straight to the network (`publish_route` direct) have no provider to ask.
+    """
+    from django.core.cache import cache
+
+    from apps.integrations import social
+    from apps.integrations.social import errors as codes
+    from apps.integrations.social.direct import DIRECT
+
+    now = timezone.now()
+    missing = Q(post_url__isnull=True) | Q(post_url='')
+    candidates = (
+        ScheduledPost.objects.filter(
+            missing, status=ScheduledPost.Status.PUBLISHED,
+            updated_at__gt=now - POST_LINK_WINDOW, updated_at__lte=now - POST_LINK_FIRST_CHECK,
+        )
+        .exclude(external_id__isnull=True).exclude(external_id='').exclude(publish_route=DIRECT)
+        .order_by('-updated_at')
+        .values_list('id', 'platform', 'external_id', 'updated_at', 'video_clip__project__workspace_id')
+    )[:POST_LINK_CANDIDATES]
+
+    profiles, down = {}, set()
+    asked = filled = 0
+    started = time.monotonic()
+    for post_id, platform, external_id, published_at, workspace_id in candidates:
+        if asked >= POST_LINK_BATCH or time.monotonic() - started > POST_LINK_RUN_SECONDS:
+            break
+        if workspace_id not in profiles:
+            profiles[workspace_id] = social.ready_profile(workspace_id)
+        profile = profiles[workspace_id]
+        if profile is None or profile.provider in down:
+            continue
+        try:
+            if not cache.add(_post_link_key(post_id), 1, _post_link_pause(now - published_at)):
+                continue  # asked a moment ago (or the cache is down: nobody asks)
+        except Exception as exc:
+            logger.warning("publish.link_mark_failed error=%s", type(exc).__name__)
+            break
+        asked += 1
+        try:
+            link = social.provider_for(profile).post_link(profile, platform, external_id)
+        except social.RetryableError as exc:
+            # The provider is not answering: the rest of its posts wait for the next run.
+            logger.warning("publish.link_unavailable provider=%s detail=%s", profile.provider, exc.detail)
+            down.add(profile.provider)
+            continue
+        except social.SocialProviderError as exc:
+            logger.warning(
+                "publish.link_not_read post_id=%s provider=%s code=%s detail=%s",
+                post_id, profile.provider, exc.code, exc.detail,
+            )
+            if exc.code == codes.PROVIDER_NOT_CONFIGURED:
+                down.add(profile.provider)
+            continue
+        except Exception as exc:
+            logger.error("publish.link_not_read post_id=%s provider=%s error=%s", post_id, profile.provider, type(exc).__name__)
+            continue
+        if link is None:
+            continue  # this provider cannot tell later
+        if link.post_url:
+            # Only the link, and only on the post as it was read: never a status, never a second link.
+            filled += ScheduledPost.objects.filter(
+                missing, id=post_id, status=ScheduledPost.Status.PUBLISHED, external_id=external_id,
+            ).update(post_url=link.post_url)
+            logger.info("publish.link_filled post_id=%s provider=%s", post_id, profile.provider)
+        elif link.failed:
+            # The network could not process the video after accepting it. It may still change its
+            # mind (Ayrshare's docs), so the post stays PUBLISHED: this line is for a person to look.
+            logger.warning("publish.link_network_failed post_id=%s provider=%s", post_id, profile.provider)
+    logger.info("publish.links_asked asked=%d filled=%d", asked, filled)
+    return f"Asked {asked}, filled {filled}."
+
+
 # Social metadata (AICORE-17, ADR-013). One generation at a time per post, and
 # the last generation kept until its output moderation passes, so a moderation
 # retry never pays for a second generation.
@@ -877,7 +1002,7 @@ def _generate_post_metadata(task, post, capacity_waited_s, regenerate=False):
     from django.db.models import DateTimeField
 
     from apps.core.security import AI_Security_Shield, UnsafeContentError
-    from apps.videos.services.scheduled_posts import dispatch_after_ai_text
+    from apps.videos.services.scheduled_posts import dispatch_after_ai_text, keep_ai_text
     from apps.videos.services.seo_engine import SocialMetadata
 
     pending = _seo_pending_get(post.id)
@@ -931,6 +1056,11 @@ def _generate_post_metadata(task, post, capacity_waited_s, regenerate=False):
         # Queued or publishing since this run read it (its text is final, _SEO_FROZEN_STATUSES), or its
         # request is over.
         over = served is not None and not ScheduledPost.objects.filter(id=post.id, seo_requested_at__gte=served).exists()
+        if not ScheduledPost.objects.filter(id=post.id).exists():
+            # Its draft was discarded while the model answered: the text is paid for and moderated, so
+            # the next draft of this clip and network takes it instead of generating again
+            # (scheduled_posts.reusable_ai_text), as with a draft cancelled after its text landed.
+            keep_ai_text(post.video_clip, post.platform, metadata.caption, metadata.hashtags, post.id)
         _seo_pending_clear(post.id)
         _end_seo_request(post.id)
         logger.info("seo.skipped post_id=%s reason=%s", post.id, 'request_over' if over else 'publishing')
@@ -958,6 +1088,14 @@ def _generate_social_metadata(task, post, capacity_waited_s, regenerate=False):
 
     clip = post.video_clip
     project = clip.project
+    if not regenerate:
+        # Written meanwhile for this clip and network (another post of it, or a draft discarded while
+        # its text was generated): the rule create_posts applies, checked again when the run starts.
+        # A «Regenerar» asks for a new text, and always generates.
+        reused = _reusable_metadata(post)
+        if reused is not None:
+            logger.info("seo.reused post_id=%s", post.id)
+            return reused
     text = clip_transcript(project.transcript_data, clip.start_time, clip.end_time)
     if not text:
         # Never the whole project transcript as a substitute (ADR-013).
@@ -996,9 +1134,25 @@ def _generate_social_metadata(task, post, capacity_waited_s, regenerate=False):
         _release_seo_capacity(gate, reservation)  # the LLM was never called
         raise
 
+    # The last look before the model: the capacity wait and the moderation took time, and a draft
+    # discarded meanwhile (or a request replaced by a newer one) would hold this worker for a whole
+    # model call, up to AI_LLM_TIMEOUT_SECONDS, for a text nobody stores.
+    unwanted = _seo_unwanted(post)
+    if unwanted:
+        _release_seo_capacity(gate, reservation)
+        return _drop_seo_generation(post, unwanted, 'before_model')
+
+    def still_wanted():
+        # Asked again between the primary and the fallback: a primary that hangs gives a minute to change one's mind.
+        nonlocal unwanted
+        unwanted = _seo_unwanted(post)
+        return not unwanted
+
+    service = SEOOptimizationService()
+    service.before_fallback = still_wanted
     started = time.monotonic()
     try:
-        result = SEOOptimizationService().generate_metadata(request)
+        result = service.generate_metadata(request)
     except Exception as exc:
         if gate is not None:
             gate.settle(reservation, _selection_failure_usage(models, exc))
@@ -1006,6 +1160,9 @@ def _generate_social_metadata(task, post, capacity_waited_s, regenerate=False):
             project.id, AIUsageRecord.Stage.SEO, AIUsageRecord.PipelineVersion.V2, exc,
             _llm_identity(getattr(settings, 'AI_DEFAULT_LLM_MODEL', 'unknown')), started,
         )
+        if unwanted and getattr(exc, 'fallback_skipped', False) is True:
+            # The primary failed and nobody waits for the text any more: not a failure of the post.
+            return _drop_seo_generation(post, unwanted, 'before_fallback')
         raise
     if gate is not None:
         gate.settle(reservation, _llm_usage_by_model(models, result.attempts or [result.usage]))
@@ -1014,6 +1171,48 @@ def _generate_social_metadata(task, post, capacity_waited_s, regenerate=False):
         usages_for_success(result),
     )
     return result.data.model_dump()
+
+
+def _reusable_metadata(post):
+    """The text the AI already wrote for this post's clip and network, as SocialMetadata's dict, or None."""
+    from apps.videos.services.scheduled_posts import reusable_ai_text
+    from apps.videos.services.seo_engine import SocialMetadata
+
+    found = reusable_ai_text(post.video_clip, post.platform)
+    if not found:
+        return None
+    try:
+        return SocialMetadata.model_validate({'caption': found[0], 'hashtags': list(found[1])}).model_dump()
+    except Exception:
+        return None  # a text of before the current rules (its hashtags, its length): generated again
+
+
+def _seo_unwanted(post):
+    """
+    Why nobody waits any more for the text this run is about to pay for, or None. ``post`` is the
+    row as the run read it under its lock (its `seo_requested_at` is the request it serves):
+    `deleted` (a discarded draft, a cancelled post), its status once its text is final
+    (_SEO_FROZEN_STATUSES), or `request_over` (the request ended, or a newer «Regenerar» replaced
+    it: that one has its own message, which generates once this run frees the lock).
+    """
+    row = ScheduledPost.objects.filter(id=post.id).values_list('status', 'seo_requested_at').first()
+    if row is None:
+        return 'deleted'
+    status, requested = row
+    if status in _SEO_FROZEN_STATUSES:
+        return status
+    if requested != post.seo_requested_at:
+        return 'request_over'
+    return None
+
+
+def _drop_seo_generation(post, reason, stage):
+    """The run stops before a model call (``stage``) for ``reason`` (_seo_unwanted): nothing is written."""
+    logger.info("seo.skipped post_id=%s reason=%s stage=%s", post.id, reason, stage)
+    if reason == 'deleted':
+        return "Post Deleted"
+    _end_seo_request(post.id)  # only a post whose text is final: no text is coming for it
+    return "SEO Skipped"
 
 
 def _seo_moderation_payload(request):
