@@ -193,10 +193,12 @@ class KitSubtitlesTests(KitRenderHarness):
                         target.write(broken)
                 with self.assertLogs("apps.videos.services.brand_kit_render", level="WARNING") as logs:
                     frame = self.frame(*self.project(kit))
-                self.assertTrue(any("render.kit_font_unusable" in line for line in logs.output))
+                # A whole file that is not a font is one for good; one that is not there may be a worker without the media.
+                event = "render.kit_font_unusable" if broken else "render.kit_font_unavailable"
+                self.assertTrue(any(event in line for line in logs.output), logs.output)
                 self.assertTrue(np.array_equal(frame, expected))  # the kit's colors, the app's font
                 kit.refresh_from_db()
-                self.assertTrue(kit.font_unusable)  # the kit says so until the font is uploaded again
+                self.assertEqual(kit.font_unusable, bool(broken))  # the kit says so until the font is uploaded again
 
     def test_an_outline_of_the_color_of_the_text_becomes_one_that_shows_it(self):
         """Review of #230: a kit with the same text and background color drew blobs nobody could read."""
@@ -306,7 +308,7 @@ class KitLogoTests(KitRenderHarness):
             frame = self.frame(project, clip)
 
         decode.assert_not_called()
-        self.assertTrue(any("render.kit_logo_unusable" in line and "ValueError" in line for line in logs.output))
+        self.assertTrue(any("render.kit_logo_unusable" in line and "too_large" in line for line in logs.output))
         self.assertEqual(count(frame, BACKGROUND, tolerance=0), 406 * 720)
         self.assertEqual(brand_kit_render.drawn_style(project)["kit_logo"], "")
         kit.refresh_from_db()
@@ -399,10 +401,11 @@ class KitLogoTests(KitRenderHarness):
                 project, clip = self.project(kit, add_subtitles=False)
                 with self.assertLogs("apps.videos.services.brand_kit_render", level="WARNING") as logs:
                     frame = self.frame(project, clip)
-                self.assertTrue(any("render.kit_logo_unusable" in line for line in logs.output))
+                event = "render.kit_logo_unusable" if broken else "render.kit_logo_unavailable"
+                self.assertTrue(any(event in line for line in logs.output), logs.output)
                 self.assertEqual(count(frame, BACKGROUND, tolerance=0), 406 * 720)
                 kit.refresh_from_db()
-                self.assertTrue(kit.logo_unusable)
+                self.assertEqual(kit.logo_unusable, bool(broken))
 
     def test_on_top_under_the_trending_text_the_subtitles_start_below_the_logo(self):
         """
@@ -632,30 +635,125 @@ class RenderWithAKitTests(ClaimHarness, TestCase):
         for clip in (first, second):
             self.assertFalse(clip.style_outdated(project.render_style()))
 
-    def test_a_file_the_storage_did_not_give_this_time_is_asked_again(self):
-        """Not a verdict on the file: the kit is not marked, and the clip says it lacks the logo."""
+    def assert_not_marked_and_drawn_next_time(self, clip, logs, missing):
+        """``missing`` (kit_font / kit_logo) was not drawn this time; the kit is as it was, and the next render draws it."""
+        self.assertTrue(any(f"render.{missing}_unavailable" in line for line in logs.output), logs.output)
+        self.assertFalse(any("_unusable" in line for line in logs.output), logs.output)
+        self.kit.refresh_from_db()
+        self.assertEqual((self.kit.font_unusable, self.kit.logo_unusable), (False, False))
+        self.assertEqual(clip.rendered_style[missing], "")
+        project = VideoProject.objects.get(pk=clip.project_id)
+        self.assertTrue(clip.style_outdated(project.render_style()))  # the project still asks for it
+        # A healthy render next: everything of the kit is drawn, and nothing is outdated.
+        again = self.make_clip()
+        frame = self.render(again)
+        x, y, w, h = logo_box(*self.SIZE, 200, 100)
+        self.assertEqual(tuple(frame[y + h // 2, x + w // 2]), LOGO_RED)
+        self.assertEqual(self.kit_style(again), {
+            "kit_font": self.kit.primary_font.name, "kit_primary_color": MAGENTA, "kit_secondary_color": CYAN,
+            "kit_logo": self.kit.watermark_logo.name,
+        })
+        self.assertFalse(again.style_outdated(project.render_style()))
+
+    def render_failing(self, target, side_effect, **patch_kwargs):
         clip = self.make_clip()
+        with patch(target, side_effect=side_effect, **patch_kwargs), \
+                self.assertLogs("apps.videos.services.brand_kit_render", level="WARNING") as logs:
+            self.render(clip)
+        return clip, logs
+
+    def test_a_healthy_logo_is_never_marked_for_what_happened_to_one_render(self):
+        """
+        Third review of #230: anything after the storage opened the file marked it unusable for
+        good (no memory, a read cut short, a worker without the media mount), and a healthy logo
+        was skipped until someone uploaded it again.
+        """
         from django.core.files.storage import Storage
 
-        real_open = Storage.open
-        logo_name = self.kit.watermark_logo.name
+        logo_name, real_open, real_size = self.kit.watermark_logo.name, Storage.open, Storage.size
 
-        def flaky(storage, name, *args, **kwargs):
-            if name == logo_name:
-                raise ConnectionError("storage down")
-            return real_open(storage, name, *args, **kwargs)
+        def only_the_logo(error):
+            def fail(storage, name, *args, **kwargs):
+                if name == logo_name:
+                    raise error
+                return real_open(storage, name, *args, **kwargs)
+            return fail
 
-        with patch.object(Storage, "open", autospec=True, side_effect=flaky), \
+        def cut_short(storage, name, *args, **kwargs):
+            opened = real_open(storage, name, *args, **kwargs)
+            return io.BytesIO(opened.read()[:40]) if name == logo_name else opened
+
+        def truncated_image(*args, **kwargs):
+            raise OSError("image file is truncated (12 bytes not processed)")
+
+        cases = {
+            "storage down": ("django.core.files.storage.Storage.open", only_the_logo(ConnectionError("down")), {"autospec": True}),
+            "no media mount": ("django.core.files.storage.Storage.open", only_the_logo(FileNotFoundError(logo_name)), {"autospec": True}),
+            "read cut short": ("django.core.files.storage.Storage.open", cut_short, {"autospec": True}),
+            "no memory": ("PIL.ImageFile.ImageFile.load", MemoryError(), {}),
+            "truncated decode": ("PIL.ImageFile.ImageFile.load", truncated_image, {}),
+            "size unknown": ("django.core.files.storage.FileSystemStorage.size", OSError("stat failed"), {}),
+        }
+        del real_size
+        for name, (target, side_effect, kwargs) in cases.items():
+            with self.subTest(case=name):
+                clip, logs = self.render_failing(target, side_effect, **kwargs)
+                self.assert_not_marked_and_drawn_next_time(clip, logs, "kit_logo")
+
+    def test_a_healthy_font_is_never_marked_for_what_happened_to_one_render(self):
+        from django.core.files.storage import Storage
+
+        font_name, real_open = self.kit.primary_font.name, Storage.open
+
+        def only_the_font(error):
+            def fail(storage, name, *args, **kwargs):
+                if name == font_name:
+                    raise error
+                return real_open(storage, name, *args, **kwargs)
+            return fail
+
+        def cut_short(storage, name, *args, **kwargs):
+            opened = real_open(storage, name, *args, **kwargs)
+            return io.BytesIO(opened.read()[:200]) if name == font_name else opened
+
+        cases = {
+            "storage down": ("django.core.files.storage.Storage.open", only_the_font(ConnectionError("down")), {"autospec": True}),
+            "no media mount": ("django.core.files.storage.Storage.open", only_the_font(FileNotFoundError(font_name)), {"autospec": True}),
+            "read cut short": ("django.core.files.storage.Storage.open", cut_short, {"autospec": True}),
+            # No space left on this disk for the copy the render draws from.
+            "disk full": ("apps.videos.services.brand_kit_render.tempfile.mkdtemp", OSError(28, "No space left on device"), {}),
+            "no memory": ("apps.videos.services.brand_kit_render.ImageFont.truetype", MemoryError(), {}),
+        }
+        for name, (target, side_effect, kwargs) in cases.items():
+            with self.subTest(case=name):
+                clip, logs = self.render_failing(target, side_effect, **kwargs)
+                self.assert_not_marked_and_drawn_next_time(clip, logs, "kit_font")
+
+    def test_a_copy_of_the_font_that_is_not_whole_is_not_a_verdict(self):
+        """FreeType refuses a copy cut short on this disk like a file that is not a font: marked only when the sizes match."""
+        clip = self.make_clip()
+        with patch("apps.videos.services.brand_kit_render.os.path.getsize", return_value=1), \
+                patch("apps.videos.services.brand_kit_render.ImageFont.truetype", side_effect=OSError("unknown file format")), \
                 self.assertLogs("apps.videos.services.brand_kit_render", level="WARNING") as logs:
-            frame = self.render(clip)
+            self.render(clip)
 
-        self.assertTrue(any("render.kit_logo_unavailable" in line for line in logs.output))
-        self.assertEqual(count(frame, LOGO_RED), 0)
-        self.kit.refresh_from_db()
-        self.assertFalse(self.kit.logo_unusable)
-        self.assertEqual(clip.rendered_style["kit_logo"], "")
-        self.assertEqual(clip.rendered_style["kit_font"], self.kit.primary_font.name)
-        self.assertTrue(clip.style_outdated(VideoProject.objects.get(pk=clip.project_id).render_style()))
+        self.assert_not_marked_and_drawn_next_time(clip, logs, "kit_font")
+
+    def test_a_render_out_of_time_stops_and_marks_nothing(self):
+        """Third review of #230: SoftTimeLimitExceeded was swallowed as one more bad file, and the kit marked."""
+        from celery.exceptions import SoftTimeLimitExceeded
+
+        for target in (
+            "PIL.ImageFile.ImageFile.load",  # while the logo is decoded
+            "apps.videos.services.brand_kit_render.ImageFont.truetype",  # while the font is opened
+        ):
+            with self.subTest(target=target):
+                clip = self.make_clip()
+                with self.engine(), patch(target, side_effect=SoftTimeLimitExceeded()), \
+                        self.assertRaises(SoftTimeLimitExceeded):
+                    RenderEngine.render_clip(clip.id)
+                self.kit.refresh_from_db()
+                self.assertEqual((self.kit.font_unusable, self.kit.logo_unusable), (False, False))
 
     def test_a_kit_deleted_while_the_clip_renders_does_not_lose_the_render(self):
         """Review of #230: render_style() raised DoesNotExist after the whole render."""

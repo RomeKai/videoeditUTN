@@ -19,6 +19,7 @@ as a change of the video is VideoProject.kit_render_style (models.py); what a re
 not draw is left out of the style it records (drawn_style).
 """
 import contextlib
+import io
 import logging
 import os
 import re
@@ -27,7 +28,7 @@ import tempfile
 
 import numpy as np
 from django.conf import settings
-from PIL import Image, ImageFont
+from PIL import Image, ImageFont, UnidentifiedImageError
 
 logger = logging.getLogger(__name__)
 
@@ -80,17 +81,30 @@ def drawn_style(project):
     return style
 
 
-class _Missing(Exception):
-    """The stored file could not be read now (the storage did not answer): nothing says it never will."""
+class _Unusable(Exception):
+    """The stored file, read whole, can never be drawn: the only reason a kit is marked (_mark_unusable)."""
+
+
+def _reraise_time_limit(exc):
+    """A render that ran out of time is not a verdict on a file, and must stop: never swallowed."""
+    from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
+
+    if isinstance(exc, (SoftTimeLimitExceeded, TimeLimitExceeded)):
+        raise exc
 
 
 def _mark_unusable(kit, flag, field_file):
     """
-    The stored file can never be drawn (PIL cannot read the font, the logo is too large or not
-    an image, the file is gone): the kit says so (``font_unusable`` / ``logo_unusable``) until
-    it is uploaded again. From then on it is not part of the style of its projects
+    The stored file can never be drawn: the kit says so (``font_unusable`` / ``logo_unusable``)
+    until it is uploaded again. From then on it is not part of the style of its projects
     (VideoProject.kit_render_style), so no clip is outdated for an asset no render can give
     it, and nobody pays a render again to get it. Only while the kit still has that file.
+
+    A mark only goes away with a new upload, so it is only set on what is certain whatever
+    the worker, the disk or the storage are doing (_Unusable): a logo over the size cap by
+    its header, a whole file PIL does not know as an image, a whole file that is not a
+    font. Anything else (a file that is not there, which is also what a worker without the
+    media mount sees; a read cut short; no disk; no memory) leaves the kit as it was.
     """
     from apps.videos.models import BrandKit
 
@@ -102,50 +116,57 @@ def _mark_unusable(kit, flag, field_file):
         logger.warning("render.kit_flag_not_saved brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)
 
 
-def _open(field_file):
-    """The stored file, open. _Missing when the storage fails for another reason than the file not being there."""
-    try:
-        return field_file.storage.open(field_file.name, 'rb')
-    except FileNotFoundError:
-        raise
-    except Exception as exc:
-        raise _Missing(type(exc).__name__) from exc
-
-
-def _copy_to(field_file, path):
-    """The stored file in ``path`` on this disk (any storage: local or R2)."""
-    with _open(field_file) as source, open(path, 'wb') as target:
-        shutil.copyfileobj(source, target)
+def _read_whole(field_file):
+    """Every byte of the stored file, checked against the size the storage says it has (ValueError if not)."""
+    with field_file.storage.open(field_file.name, 'rb') as source:
+        data = source.read()
+    if len(data) != field_file.storage.size(field_file.name):
+        raise ValueError("incomplete read")
+    return data
 
 
 @contextlib.contextmanager
 def kit_font(kit, project=None):
     """
     The path of the kit's font on this disk while the subtitles are drawn, or None when the
-    kit has none or it cannot be used (noted on ``project``: drawn_style). A copy of its own
-    per render: the fonts are cached by path (subtitle_engine._load_font).
+    kit has none or it cannot be used. A copy of its own per render: the fonts are cached by
+    path (subtitle_engine._load_font).
+
+    A font that could not be drawn this time is noted on ``project`` (drawn_style); the kit
+    is only marked when the whole file is on this disk and is not a font.
     """
     if kit is None or not kit.primary_font or kit.font_unusable:
         yield None
         return
-    work_dir = tempfile.mkdtemp(prefix='kit_font_')
+    work_dir = None
+    path = None
     try:
-        path = os.path.join(work_dir, 'font' + (os.path.splitext(kit.primary_font.name)[1] or '.ttf'))
         try:
-            _copy_to(kit.primary_font, path)
-            ImageFont.truetype(path, 24).getbbox("Ag")
-        except _Missing as exc:
-            # Not drawn this time: the clip says it lacks the font, and a later render gives it.
-            logger.warning("render.kit_font_unavailable brand_kit_id=%s error=%s", kit.pk, exc)
-            _not_drawn(project, 'kit_font')
+            work_dir = tempfile.mkdtemp(prefix='kit_font_')
+            path = os.path.join(work_dir, 'font' + (os.path.splitext(kit.primary_font.name)[1] or '.ttf'))
+            with open(path, 'wb') as target:
+                target.write(_read_whole(kit.primary_font))
+            whole = os.path.getsize(path) == kit.primary_font.storage.size(kit.primary_font.name)
+            try:
+                ImageFont.truetype(path, 24).getbbox("Ag")
+            except OSError as exc:  # what FreeType raises for a file that is not a font
+                if whole:
+                    raise _Unusable(type(exc).__name__) from exc
+                raise
+        except _Unusable as exc:
+            logger.warning("render.kit_font_unusable brand_kit_id=%s error=%s", kit.pk, exc)
+            _mark_unusable(kit, 'font_unusable', kit.primary_font)
             path = None
         except Exception as exc:
-            logger.warning("render.kit_font_unusable brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)
-            _mark_unusable(kit, 'font_unusable', kit.primary_font)
+            _reraise_time_limit(exc)
+            # Not drawn this time: the clip says it lacks the font, and a later render gives it.
+            logger.warning("render.kit_font_unavailable brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)
+            _not_drawn(project, 'kit_font')
             path = None
         yield path
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if work_dir:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def _rgb(color):
@@ -241,20 +262,24 @@ def load_logo(kit, project=None):
     if kit is None or not kit.watermark_logo or kit.logo_unusable:
         return None
     try:
-        with _open(kit.watermark_logo) as source:
-            image = Image.open(source)
-            if logo_too_large(*image.size):
-                raise ValueError("logo too large")
-            image.load()
+        data = _read_whole(kit.watermark_logo)
+        try:
+            image = Image.open(io.BytesIO(data))
+        except UnidentifiedImageError as exc:  # the whole file, and not an image
+            raise _Unusable(type(exc).__name__) from exc
+        if logo_too_large(*image.size):
+            raise _Unusable("too_large")
+        image.load()
         return _as_rgba(image)
-    except _Missing as exc:
-        # Not drawn this time: the clip says it lacks the logo, and a later render gives it.
-        logger.warning("render.kit_logo_unavailable brand_kit_id=%s error=%s", kit.pk, exc)
-        _not_drawn(project, 'kit_logo')
+    except _Unusable as exc:
+        logger.warning("render.kit_logo_unusable brand_kit_id=%s error=%s", kit.pk, exc)
+        _mark_unusable(kit, 'logo_unusable', kit.watermark_logo)
         return None
     except Exception as exc:
-        logger.warning("render.kit_logo_unusable brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)
-        _mark_unusable(kit, 'logo_unusable', kit.watermark_logo)
+        _reraise_time_limit(exc)
+        # Not drawn this time: the clip says it lacks the logo, and a later render gives it.
+        logger.warning("render.kit_logo_unavailable brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)
+        _not_drawn(project, 'kit_logo')
         return None
 
 
@@ -327,6 +352,7 @@ def apply_brand_logo(clip, project, kit=None):
 
         return clip.image_transform(stamp)
     except Exception as exc:
+        _reraise_time_limit(exc)
         logger.warning("render.kit_logo_failed brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)
         _not_drawn(project, 'kit_logo')
         return clip
