@@ -1,7 +1,7 @@
 import * as contract from '../../contracts/billing';
 import { newId, workspaceDateTime, workspaceDay, type MockDb, type MockPurchase, type MockTransaction } from '../db';
 import { badRequest, conflict, dec, MockHttpError, notFound, paginate, route } from '../http';
-import { priceOf, PRICING, TOKEN_PACKAGES } from '../seed';
+import { mockReviewEta, priceOf, PRICING, TOKEN_PACKAGES } from '../seed';
 import { movedAt, planOf, serializeSubscription, serializeTransaction, serializeWallet } from '../serialize';
 import { SIM, tick, walletOf } from '../sim';
 
@@ -158,7 +158,7 @@ export const billingHandlers = [
         balance_after: dec(wallet.available_balance - total),
         sufficient: wallet.available_balance >= total,
         has_watermark: plan?.has_watermark ?? true,
-        eta_seconds: body.source === 'link' ? null : Math.max(60, Math.round(duration / 6)),
+        eta_seconds: body.source === 'link' ? null : mockReviewEta(duration),
       },
     };
   }),

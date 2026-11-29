@@ -432,7 +432,8 @@ class UploadedByTests(ProjectDataHarness):
 
 
 
-RATIO = 'apps.payments.services.estimate.review_seconds_per_second'
+# (fixed seconds, seconds per second of video): the tests use no fixed part.
+RATIO = 'apps.payments.services.estimate.review_eta_model'
 PROCESSING = VideoProject.Status.INGESTING
 
 
@@ -443,7 +444,7 @@ class EtaTests(ProjectDataHarness):
         return VideoProjectSerializer(project).data['eta_seconds']
 
     def test_a_processing_project_gets_the_estimate_minus_what_its_stages_took(self):
-        with patch(RATIO, return_value=2.5):
+        with patch(RATIO, return_value=(0, 2.5)):
             eta = self.eta(
                 status=PROCESSING,
                 metadata={'priced_duration_s': 120, 'stage_durations': {'audio_extracted': 20, 'transcribed': 70.4}},
@@ -453,9 +454,9 @@ class EtaTests(ProjectDataHarness):
 
     def test_the_measured_duration_is_used_without_a_priced_one_and_it_never_goes_below_zero(self):
         metadata = {'source_media': {'duration_s': 90.5}, 'stage_durations': {'audio_extracted': 80}}
-        with patch(RATIO, return_value=2):
+        with patch(RATIO, return_value=(0, 2)):
             self.assertEqual(self.eta(status=VideoProject.Status.UPLOADED, metadata=metadata), 101)  # 2 × 90.5 − 80
-        with patch(RATIO, return_value=0.5):
+        with patch(RATIO, return_value=(0, 0.5)):
             self.assertEqual(self.eta(status=VideoProject.Status.UPLOADED, metadata=metadata), 0)
 
     def test_there_is_no_estimate_when_it_cannot_be_told(self):
@@ -472,14 +473,14 @@ class EtaTests(ProjectDataHarness):
             'no metadata': dict(status=PROCESSING, metadata=None),
         }
         for name, fields in cases.items():
-            with self.subTest(name), patch(RATIO, return_value=5):
+            with self.subTest(name), patch(RATIO, return_value=(0, 5)):
                 self.assertIsNone(self.eta(**fields))
 
         with patch(RATIO, return_value=None):
             self.assertIsNone(self.eta(status=PROCESSING, metadata={'priced_duration_s': 60}))
 
     def test_durations_that_cannot_be_durations_never_raise(self):
-        with patch(RATIO, return_value=2):
+        with patch(RATIO, return_value=(0, 2)):
             # Not a duration: the measured one is used, and without it there is no estimate.
             for priced in (1e308, float('inf'), float('nan'), 10 ** 400, 1e8):
                 with self.subTest(priced=priced):
@@ -496,8 +497,8 @@ class EtaTests(ProjectDataHarness):
                 50,
             )
         # The estimate itself, with a ratio that overflows it.
-        self.assertIsNone(estimate.review_eta_seconds(1e308, ratio=1e10))
-        self.assertIsNone(estimate.review_eta_seconds(float('nan'), ratio=2))
+        self.assertIsNone(estimate.review_eta_seconds(1e308, model=(0, 1e10)))
+        self.assertIsNone(estimate.review_eta_seconds(float('nan'), model=(0, 2)))
 
     @override_settings(CACHES={
         'default': {'BACKEND': 'django.core.cache.backends.dummy.DummyCache'},
@@ -509,7 +510,7 @@ class EtaTests(ProjectDataHarness):
                 title=f'P{number}', status=PROCESSING,
                 metadata={'priced_duration_s': 100, 'stage_durations': {'audio_extracted': 10 * number}},
             )
-        with patch.object(estimate, '_review_seconds_per_second', return_value=3) as history:
+        with patch.object(estimate, '_review_model', return_value=(0, 3)) as history:
             rows = self.client.get(LIST_URL).json()['results']
 
         self.assertEqual(sorted(row['eta_seconds'] for row in rows), [280, 290, 300])

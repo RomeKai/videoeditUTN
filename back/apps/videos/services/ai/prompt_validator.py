@@ -21,6 +21,14 @@ Decisions:
 - **Speaker tracking:** ``speaker_tracking=true`` without a layout in the
   prompt also sets ``render_layout='active'`` (the layout that follows the
   speaker), as the creation request does; an explicit layout still wins.
+- **What the product cannot do:** an ask no setting covers (background music,
+  the brand's logo, a clip length...) is listed in ``ignored`` with reason
+  ``unsupported``: the ones the fixed vocabulary names in the prompt
+  (``prompt_hints.unsupported_asks``) by their key. With
+  ``AI_PTE_MODEL_NOT_APPLIED`` on (off by default: never run against the
+  real model), whatever else the model reports (``ProjectConfig.not_applied``)
+  is added as ``field='other'`` with its ``text``. The screen never says everything was applied when the request had
+  words that mapped to nothing.
 - **Parser failure:** the project continues with its defaults; ``status`` is
   ``failed`` with a static ``error_code``. Usage rows are recorded either way.
 
@@ -28,6 +36,7 @@ Nothing the user or the model wrote is logged.
 """
 
 import logging
+import re
 import math
 import time
 from dataclasses import dataclass, field
@@ -57,6 +66,75 @@ SPEAKER_LAYOUT = "active"
 class ValidationOutcome:
     applied: Dict[str, Any] = field(default_factory=dict)
     ignored: List[Dict[str, str]] = field(default_factory=list)
+
+
+UNSUPPORTED_REASON = "unsupported"
+OTHER_FIELD = "other"
+
+
+def unsupported_entries(prompt: Any, config: ProjectConfig, outcome: ValidationOutcome) -> List[Dict[str, str]]:
+    """
+    ``ignored`` entries (reason ``unsupported``) for what the request asks and
+    no setting covers.
+
+    - The asks the fixed vocabulary names in the prompt, by key. Always.
+    - With ``AI_PTE_MODEL_NOT_APPLIED`` on, the phrases the model reported
+      (``config.not_applied``) as ``field='other'`` with their ``text``, but
+      only the ones that say something new (``_reported_phrases``).
+    """
+    from apps.videos.services.ai.prompt_hints import unsupported_asks
+    from apps.videos.services.ai.prompt_parser import model_not_applied_enabled
+
+    entries = [{"field": key, "reason": UNSUPPORTED_REASON} for key in unsupported_asks(prompt)]
+    if model_not_applied_enabled():
+        entries += [
+            {"field": OTHER_FIELD, "reason": UNSUPPORTED_REASON, "text": phrase}
+            for phrase in _reported_phrases(prompt, config, outcome)
+        ]
+    return entries
+
+
+_WORD = re.compile(r"\w+")
+_CLIP_COUNT = re.compile(r"\b(?:\d+|un|una|dos|tres|cuatro|cinco)\s+(?:clips?|cortes?|videos?)\b")
+_SUBTITLE_WORD = re.compile(r"\b(?:subtitul\w*|subs|letras?)\b")
+
+
+def _reported_phrases(prompt: Any, config: ProjectConfig, outcome: ValidationOutcome) -> List[str]:
+    """
+    The phrases of ``config.not_applied`` worth showing. The model may list
+    there what it also applied, or what nobody asked: a phrase is dropped when
+
+    - it is not made of the request's own words (the model made it up);
+    - the fixed vocabulary reads it as a known ask: the vocabulary already
+      listed it if the request has it, and if it does not, nobody asked;
+    - it names something that ended in ``applied`` or ``ignored``: an option
+      the hints recognise, the number of clips, the subtitles, or the words of
+      the selection criterion.
+    """
+    from apps.videos.services.ai.prompt_hints import normalize, recognised_options, unsupported_asks
+
+    request_words = set(_WORD.findall(normalize(prompt)))
+    handled = set(outcome.applied) | {item["field"] for item in outcome.ignored}
+    criteria = normalize(outcome.applied.get("selection_criteria") or config.selection_criteria or "")
+    phrases: List[str] = []
+    for phrase in config.not_applied or ():
+        text = normalize(phrase)
+        words = _WORD.findall(text)
+        if not words or not set(words) <= request_words:
+            continue
+        if unsupported_asks(phrase):
+            continue
+        options = recognised_options(phrase)
+        if options and set(options) <= handled:
+            continue
+        if "max_clips" in handled and _CLIP_COUNT.search(text):
+            continue
+        if _SUBTITLE_WORD.search(text) and any(name.startswith("subtitle_") or name == "add_subtitles" for name in handled):
+            continue
+        if criteria and (text in criteria or criteria in text):
+            continue
+        phrases.append(phrase)
+    return phrases
 
 
 class ConfigValidator:
@@ -240,6 +318,8 @@ def apply_prompt_to_project(project_id, can_retry: bool = False, capacity=None) 
     validation = ConfigValidator.validate(
         result.data, project.workspace.subscription_plan, metadata.get("pte_explicit") or (),
     )
+    # What the request asks and no setting covers: listed, never passed over.
+    validation.ignored.extend(unsupported_entries(prompt, result.data, validation))
     outcome = {
         "status": "applied" if result.attempts else "empty",
         "applied": validation.applied,

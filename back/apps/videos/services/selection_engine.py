@@ -25,6 +25,7 @@ from apps.videos.services.ai.llm_options import (
     apply_litellm_defaults,
     reasoning_effort_setting,
     reasoning_kwargs,
+    temperature_kwargs,
 )
 from apps.videos.services.ai.transcript_formatter import (
     LINE_FORMAT_DESCRIPTION,
@@ -93,7 +94,7 @@ class _LiteLLMLegacyStrategy(ClipSelectionStrategy):
                 {"role": "user", "content": prompt},
             ],
             response_format={"type": "json_object"},
-            temperature=_LEGACY_TEMPERATURE,
+            **temperature_kwargs(model, _LEGACY_TEMPERATURE),
             timeout=float(getattr(settings, "AI_LLM_TIMEOUT_SECONDS", _DEFAULT_TIMEOUT_SECONDS)),
             num_retries=0,
             # Per-call key: never mutate the process-global litellm.api_key.

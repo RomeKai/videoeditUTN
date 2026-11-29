@@ -358,7 +358,7 @@ class QueryCountTests(ListHarness):
         return body, [entry['sql'] for entry in captured.captured_queries]
 
     def test_a_page_costs_the_same_queries_with_two_projects_as_with_sixteen(self):
-        with patch.object(estimate, '_review_seconds_per_second', return_value=3):
+        with patch.object(estimate, '_review_model', return_value=(0, 3)):
             self.full_project(0)
             self.page()  # the first one reads the history of the estimate, kept in the cache after it
             small_body, small = self.queries()

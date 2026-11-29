@@ -68,6 +68,17 @@ describe('el tiempo estimado se lee igual en todas las pantallas', () => {
     }
   });
 
+  it('un proyecto que reintenta lo dice en la lista, antes del estimado', () => {
+    const project = byTitle('Paso 4: reintentando la selección');
+    const view = describeProjectStatus(project);
+    const row = render(<ProjectStatusLine project={project} view={view} />);
+    expect(row.container).toHaveTextContent('Paso 4 de 4 · Reintentando (2 de 4)… · ≈ 58 s');
+    row.unmount();
+    const plain = render(<ProjectStatusLine project={{ ...project, retry: null }} view={view} />);
+    expect(plain.container).not.toHaveTextContent('Reintentando');
+    plain.unmount();
+  });
+
   it('sin estimado ninguna lo inventa', () => {
     for (const eta of [null, undefined, 0]) {
       const project = { ...byTitle('En cola: recién subido'), eta_seconds: eta };

@@ -59,6 +59,65 @@ _CHUNK_EXTRA_ATTEMPTS = 2
 _CHUNK_RETRY_AFTER_CAP_SECONDS = 60.0
 _CHUNK_BACKOFF_SECONDS = (2.0, 5.0)
 
+# Whisper reports the language it heard by name (verbose_json: "spanish"); the
+# request takes an ISO-639-1 code. Names outside this table are never sent
+# back: the next chunk detects its own language again.
+_WHISPER_LANGUAGE_CODES = {
+    "spanish": "es", "english": "en", "portuguese": "pt", "italian": "it",
+    "french": "fr", "german": "de", "catalan": "ca", "galician": "gl",
+    "basque": "eu", "dutch": "nl", "russian": "ru", "japanese": "ja",
+    "korean": "ko", "chinese": "zh", "arabic": "ar", "hindi": "hi",
+    "turkish": "tr", "polish": "pl", "hebrew": "he", "ukrainian": "uk",
+}
+# How a deployment may write the language (AI_TRANSCRIPTION_LANGUAGE).
+_LANGUAGE_ALIASES = {
+    "espanol": "es", "español": "es", "castellano": "es", "castilian": "es",
+    "ingles": "en", "inglés": "en", "portugues": "pt", "portugués": "pt",
+    "italiano": "it", "frances": "fr", "francés": "fr", "aleman": "de", "alemán": "de",
+}
+_LANGUAGE_CODES = frozenset(_WHISPER_LANGUAGE_CODES.values())
+# A chunk with at least this many words says which language the audio is in.
+# Fewer (a stray phrase over the intro music) only counts if the next chunk
+# with speech agrees.
+LANGUAGE_LOCK_MIN_WORDS = 20
+
+
+def language_code(value) -> Optional[str]:
+    """
+    The ISO-639-1 code of a language as Whisper or a deployment names it
+    ("Spanish", "es", "es-AR", "es_ES", "Español", "castellano"), or None for
+    anything else. Only a code of ``_WHISPER_LANGUAGE_CODES`` is ever sent to
+    the provider: an unknown one would make Groq reject every chunk.
+    """
+    text = str(value or "").strip().lower()
+    if not text:
+        return None
+    text = _WHISPER_LANGUAGE_CODES.get(text) or _LANGUAGE_ALIASES.get(text) or text
+    if text in _LANGUAGE_CODES:
+        return text
+    region = text.replace("_", "-").split("-", 1)[0]  # es-AR, es_ES
+    return region if region in _LANGUAGE_CODES else None
+
+
+def configured_language() -> Optional[str]:
+    """
+    ``AI_TRANSCRIPTION_LANGUAGE``: the language every audio is transcribed in,
+    or None (empty, the default) to let Whisper detect it. With a language,
+    every chunk is sent with it, exactly as when "es" was fixed in the code:
+    Whisper then transcribes Spanish as before, and translates speech in any
+    other language into it (missing words, wrong timestamps).
+
+    A value that is not a known language is a deployment mistake: it is
+    logged as an error on every transcription and the language is detected,
+    so no project fails for it.
+    """
+    raw = str(getattr(settings, "AI_TRANSCRIPTION_LANGUAGE", "") or "").strip()
+    code = language_code(raw)
+    if raw and code is None:
+        # The value is configuration, never user text.
+        logger.error("transcription.language_setting_unknown value=%r using=auto_detect", raw[:20])
+    return code
+
 
 def _connection_not_established(exc: BaseException) -> bool:
     """The SDK error comes from httpx failing to connect: nothing was sent."""
@@ -86,6 +145,9 @@ class GroqTranscriptionProvider:
     5. Classify SDK exceptions into the AICORE-1 error hierarchy.
     6. Calculate latency, duration, and estimated cost metrics.
     """
+
+    # Language sent with a chunk (None: Whisper detects it). Set by ``transcribe``.
+    _language: Optional[str] = None
 
     def __init__(self, api_key: Optional[str] = None):
         resolved_key = api_key or getattr(settings, "GROQ_API_KEY", None)
@@ -163,6 +225,13 @@ class GroqTranscriptionProvider:
         # A chunk retried after a connection error may have been billed twice:
         # from then on the cost is unknown (None), like after a timeout.
         retry_state = {"cost_uncertain": False}
+        # The language sent with each chunk: the configured one, or none until
+        # the audio shows which one it is (below). From then on the rest of
+        # the audio is transcribed in it, so a video is never half in one
+        # language and half in another.
+        self._language = configured_language()
+        # Language of the previous chunk with speech, while none is fixed yet.
+        heard_before: Optional[str] = None
 
         try:
             for chunk in chunks:
@@ -189,7 +258,18 @@ class GroqTranscriptionProvider:
                         "transcription.chunk_without_speech chunk=%d", chunk.chunk_index
                     )
                     prev_chunk_end = None
+                    heard_before = None
                     continue
+
+                if self._language is None:
+                    # Fixed for the rest of the audio only on good evidence: a
+                    # chunk with enough words, or two chunks in a row that agree.
+                    # A stray phrase over the intro music does not decide it.
+                    heard = language_code(result.language)
+                    enough = max(len(result.words), result.word_count) >= LANGUAGE_LOCK_MIN_WORDS
+                    if heard and (enough or heard == heard_before):
+                        self._language = heard
+                    heard_before = heard
 
                 # Apply temporal offset for this chunk
                 if chunk.start_time > 0:
@@ -283,7 +363,7 @@ class GroqTranscriptionProvider:
             full_text=full_text,
             words=all_words,
             segments=all_segments,
-            language=None,
+            language=self._language or heard_before,
             duration=total_audio_duration,
         )
 
@@ -375,12 +455,16 @@ class GroqTranscriptionProvider:
         try:
             start = time.monotonic()
             with open(file_path, "rb") as audio_file:
+                # No language unless one is known (configured, or detected in
+                # an earlier chunk of this audio): Whisper detects it. A forced
+                # one makes it translate, not transcribe, any other speech.
+                language = {"language": self._language} if self._language else {}
                 response = self._client.audio.transcriptions.create(
                     file=("audio.flac", audio_file),
                     model=self._model,
                     response_format="verbose_json",
                     timestamp_granularities=["word", "segment"],
-                    language="es",
+                    **language,
                 )
             latency = time.monotonic() - start
 
@@ -452,7 +536,7 @@ class GroqTranscriptionProvider:
         if not full_text:
             return None
 
-        language = raw.get("language", "es")
+        language = raw.get("language")
         duration = raw.get("duration")
 
         return TranscriptionResult(

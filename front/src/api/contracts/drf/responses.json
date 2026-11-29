@@ -553,6 +553,7 @@
           "transaction_id": "bb604446-2963-4cef-b0a1-fc441699f261"
         },
         "eta_seconds": 542,
+        "retry": null,
         "stage_timings": {
           "audio_extracted": {
             "started_at": null,
@@ -639,6 +640,7 @@
         },
         "cost": null,
         "eta_seconds": null,
+        "retry": null,
         "stage_timings": {},
         "source_file": null,
         "video_url": "https://www.youtube.com/watch?v=abc",
@@ -724,6 +726,7 @@
           "transaction_id": "d6b70cf0-947a-480f-816f-5b0277a76afd"
         },
         "eta_seconds": null,
+        "retry": null,
         "stage_timings": {
           "transcribed": {
             "started_at": null,
@@ -841,6 +844,7 @@
           "transaction_id": "d6b70cf0-947a-480f-816f-5b0277a76afd"
         },
         "eta_seconds": null,
+        "retry": null,
         "stage_timings": {
           "transcribed": {
             "started_at": null,
@@ -2279,7 +2283,7 @@
     "balance_after": "362.7900000000",
     "sufficient": true,
     "has_watermark": false,
-    "eta_seconds": null
+    "eta_seconds": 22
   },
   "estimate_link": {
     "base_cost": "10.0",

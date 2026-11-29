@@ -65,8 +65,8 @@ describe('B2 · Proyectos', () => {
 
     const transcribing = await rowOf('Clase 3');
     expect(within(transcribing).getByText('Transcribiendo')).toBeInTheDocument();
-    // 52:02 of video: the mock estimates 390 s.
-    expect(within(transcribing).getByText(/^Paso 2 de 4/)).toHaveTextContent('Paso 2 de 4 · ≈ 7 min');
+    // 52:02 of video: the mock estimates 228 s (9 s + 0.07 s per second, as the backend without history).
+    expect(within(transcribing).getByText(/^Paso 2 de 4/)).toHaveTextContent('Paso 2 de 4 · ≈ 4 min');
 
     const waiting = await rowOf('Entrevista a Paula');
     expect(within(waiting).getByText('En espera')).toBeInTheDocument();

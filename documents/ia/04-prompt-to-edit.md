@@ -10,6 +10,8 @@ Prompt-to-Edit (PTE) convierte un pedido en lenguaje natural ("cortá los moment
 | `VideoProjectSerializer.create` | [serializers.py](../../back/apps/videos/serializers.py) | Guarda `metadata['pte_prompt']` y `metadata['pte_explicit']` |
 | `ProjectConfig`, `PLAN_GATED_FIELDS`, `LEGACY_ASPECT_RATIOS`, `PROJECT_CONFIG_MAX_CLIPS` | [services/ai/contracts.py](../../back/apps/videos/services/ai/contracts.py) | Contrato de lo que un prompt puede pedir |
 | `PromptParser`, `lenient_config`, `clean_prompt`, `prompt_max_chars`, `record_prompt_parse_usage` | [services/ai/prompt_parser.py](../../back/apps/videos/services/ai/prompt_parser.py) | Llamada al LLM (primario y fallback) y validación campo por campo |
+| `recognised_options`, `unsupported_asks`, `SUBTITLE_COLORS` | [services/ai/prompt_hints.py](../../back/apps/videos/services/ai/prompt_hints.py) | Vocabulario fijo, sin el modelo: las opciones que el pedido nombra con palabras que no se leen de dos maneras, y lo que pide y el producto todavía no hace |
+| `unsupported_entries` | [services/ai/prompt_validator.py](../../back/apps/videos/services/ai/prompt_validator.py) | Arma las entradas `unsupported` de `ignored`: las del vocabulario y las que informa el modelo en `not_applied` |
 | `ConfigValidator`, `explicit_config_fields` | [services/ai/prompt_validator.py](../../back/apps/videos/services/ai/prompt_validator.py) | Recorta la config por campos explícitos, plan y precio |
 | `apply_prompt_to_project`, `give_up_prompt`, `PromptParseRetry`, `_store` | [services/ai/prompt_validator.py](../../back/apps/videos/services/ai/prompt_validator.py) | Parsea una sola vez, aplica y guarda `metadata['pte']` |
 | `_run_ingestion`, `_PromptParseCapacity`, `_prompt_capacity_exhausted`, `process_initial_ingestion` | [tasks/ingestion.py](../../back/apps/videos/tasks/ingestion.py) | Llaman al parser, reservan su capacidad y re-encolan con `parse_retries` |
@@ -101,6 +103,7 @@ sequenceDiagram
     end
     LLM-->>PP: JSON
     PP->>PP: lenient_config descarta los campos inválidos
+    PP->>PP: with_recognised_options completa lo que el modelo dejó vacío
     PP-->>AP: AIExecutionResult con ProjectConfig y attempts
     AP->>CAP: settle con el uso real
     AP->>DB: record_prompt_parse_usage con stage prompt_parse
@@ -127,6 +130,19 @@ sequenceDiagram
    - `response_format` sale del schema de `ProjectConfig`: `json_schema` para OpenAI, `json_object` con `response_schema` para Gemini y `json_object` para el resto.
    - Si el primario falla y `_has_fallback()` es verdadero (otro modelo con key), prueba una vez con el fallback. Cada intento queda en `attempts` o, si falla todo, en `usage_attempts` del error.
    - `lenient_config` valida campo por campo: un valor fuera de las opciones se descarta (ese campo queda en su default) en lugar de invalidar toda la config. Un prompt ambiguo da defaults, no un error.
+   - **Pedidos con varias cosas.** Con varios pedidos juntos el modelo a veces deja uno afuera: en el ensayo 8 se cayeron «formato cuadrado», «Formato horizontal», «en celeste» y «sin subtítulos», que solos se leen bien. Hay dos defensas:
+     - El system prompt pide recorrer el pedido parte por parte y llenar un campo por cada parte, y nombra las palabras de formato, «sin subtítulos» y los colores (la misma tabla `SUBTITLE_COLORS`).
+     - `with_recognised_options` completa, sin otra llamada al modelo, los campos que la respuesta dejó vacíos con lo que `recognised_options` reconoce en el pedido: el formato («cuadrado» o `1:1`, «horizontal», «apaisado» o `16:9`, «vertical» o `9:16`), «sin subtítulos», el color de los subtítulos y su tamaño («chicos», «medianos», «grandes»). Un valor que el modelo sí dio nunca se reemplaza: leyó la oración entera.
+     - **El vocabulario es conservador.** Una pista que falta no cuesta nada (queda la respuesta del modelo); una pista invertida renderiza lo contrario de lo pedido. Ante la duda no da nada:
+       - Una cláusula (el texto entre signos de puntuación) que niega, duda o compara («no», «sin», «ni», «nunca», «tampoco», «evitá», «en vez de», «si», una pregunta) no da formato, color ni tamaño: «no quiero que el formato sea cuadrado», «formato cuadrado no, gracias», «subtítulos grandes no, medianos».
+       - Dos formatos, dos colores o dos tamaños en el pedido no dan ninguno.
+       - Una palabra de formato cuenta al lado de una palabra que lo dice («formato cuadrado», «clips en vertical», «lo quiero horizontal») o abriendo su cláusula. «El plano horizontal del edificio» es lo que muestra el video.
+       - Una proporción en números necesita los dos puntos y una palabra antes («formato 16:9», «clips en 1:1»). «1 x 1 minuto», «9 x 16 segundos» y «el 16:9 del partido» no son un formato.
+       - Un color o un tamaño cuenta solo pegado a los subtítulos (hasta dos palabras después de «subtítulos» o «letras»). «Humor negro con subtítulos», «la casa blanca» o «subtítulos con fondo negro» no son el color de los subtítulos.
+       - «Sin subtítulos» (o «sacale los subtítulos») es la única negación que se lee, y solo cuando cierra su cláusula sin otra negación ni condición antes. «No saques los subtítulos», «si no hay subtítulos» y «sin subtítulos grandes» no apagan nada.
+       - Si el modelo puso cualquier `subtitle_*`, los subtítulos nunca se apagan desde acá; si leyó «sin subtítulos», no se les agrega color ni tamaño.
+     - Solo se loguea cuántos campos se completaron (`prompt_parse.recognised_added count=N`), nunca el texto.
+     - Lo completado pasa por `ConfigValidator` como cualquier otro campo: termina en `applied` o en `ignored` con su motivo.
 6. `settle` ajusta la reserva de capacidad con los tokens reales, y `record_prompt_parse_usage` escribe una fila de `AIUsageRecord` por intento.
 7. `ConfigValidator.validate` reparte lo pedido entre `applied` e `ignored` ([motivos](#por-qué-se-ignora-un-campo)). Si aplicó `speaker_tracking=true` y el prompt no pidió layout, `_speaker_layout` agrega `render_layout='active'`, como hace la creación ([06](06-render-caras-y-hablante.md#flujo-layouts)). Si el pedido mandó un layout explícito, ese gana. `render_layout` no va a `ignored`: esa lista solo tiene lo que el prompt pidió y se descartó.
 8. `_store` escribe, bajo lock de fila, las columnas aplicadas, las claves de `METADATA_FIELDS` aplicadas y `metadata['pte']`, todo en un solo `UPDATE`.
@@ -188,6 +204,26 @@ Si la creación eligió `render_layout='active'` por un `speaker_tracking=true` 
 ```
 
 `status` puede ser `applied` (hubo llamada al LLM), `empty` (prompt vacío después de limpiarlo, sin llamada) o `failed`. Con `failed` se suma `error_code` (la clase del error o `CapacityTimeoutError`) y `applied` e `ignored` quedan vacíos.
+
+`ignored` trae lo que se entendió y no se aplicó: por el plan, el precio o un campo explícito, o porque ningún ajuste lo cubre (`reason="unsupported"`).
+
+**Lo que el producto todavía no hace.** En el ensayo 9, «Quiero clips de 30 segundos, formato cuadrado, subtítulos grandes en amarillo, con música de fondo y el logo de mi marca arriba a la derecha» dejó `ignored` vacío y la pantalla dijo «Aplicamos todo lo que pediste»: el clip duraba 0:48, sin música y sin logo. Ahora `unsupported_entries` suma a `ignored`:
+
+- Lo que nombra el vocabulario fijo (`unsupported_asks`), con su clave en `field`: `background_music`, `brand_logo`, `transitions`, `effects`, `voiceover`, `translation` y `clip_duration`. El logo nunca se aplica, haya brand kit o no: ningún render lee el kit todavía ([06](06-render-caras-y-hablante.md)). La duración de los clips tampoco: el selector usa `AI_CLIP_MIN_SECONDS` y `AI_CLIP_MAX_SECONDS` para todos los proyectos ([03](03-transcripcion-moderacion-seleccion.md)), no hay un ajuste por proyecto. Algo negado («sin música») o de lo que habla el video («cuando habla del logo», «momentos con efecto sorpresa», «la parte de la canción») no se lista: la música y los efectos solo cuentan con una palabra que los pide antes («ponele», «agregá», «con») o «de fondo» después. La duración solo cuenta al lado de «clips», «cortes» o «fragmentos»: «un video de 10 minutos» es el original y «la parte de los primeros 5 minutos» es dónde buscar.
+- **Optativo, apagado por defecto (`AI_PTE_MODEL_NOT_APPLIED`):** lo que informa el modelo en `not_applied`, un campo de `ProjectConfig` que no es un ajuste (frases cortas copiadas del pedido; hasta 6 de 80 caracteres). Está apagado porque nunca corrió contra el modelo real, y un modelo que lista ahí algo que también aplicó haría que la pantalla se contradiga. Apagado, ni el system prompt ni el schema nombran `not_applied`, y si el modelo lo manda igual no se lee. Prendido, `_reported_phrases` solo deja pasar una frase que dice algo nuevo, como `{"field": "other", "reason": "unsupported", "text": "con un marco dorado"}`. Descarta la frase que:
+  - no está hecha con palabras del pedido (el modelo la inventó);
+  - el vocabulario fijo lee como algo conocido: si el pedido lo dice, ya está listado; si no lo dice, nadie lo pidió;
+  - nombra algo que terminó en `applied` o en `ignored`: una opción que las pistas reconocen, la cantidad de clips, los subtítulos o las palabras del criterio de selección.
+
+```json
+{"ignored": [
+  {"field": "background_music", "reason": "unsupported"},
+  {"field": "brand_logo", "reason": "unsupported"},
+  {"field": "clip_duration", "reason": "unsupported"}
+]}
+```
+
+La pantalla muestra cada una con su motivo («Música de fondo · Todavía no agregamos música a los clips.», «Duración de los clips · Todavía no se puede pedir una duración: la ajustás clip por clip en la revisión.»). Un pedido que ni el modelo ni el vocabulario reconocen no está en ninguna de las dos listas. Por eso, con `ignored` vacío, la pantalla dice «No dejamos afuera nada de lo que entendimos.» y no «Aplicamos todo lo que pediste», y debajo de las dos listas siempre dice «Si algo de tu pedido no está en ninguna de las dos listas, no lo llegamos a interpretar: revisalo en «Ver toda la configuración».»
 
 ### Idempotencia
 
@@ -281,7 +317,9 @@ flowchart TD
 | `AI_PROMPT_MAX_CHARS` | `1000` | Largo máximo del prompt: el endpoint rechaza uno más largo y `clean_prompt` corta en ese largo |
 | `AI_DEFAULT_LLM_MODEL` | `gemini/gemini-3.8-flash` | Modelo primario del parser (el mismo de la selección V2) |
 | `AI_FALLBACK_LLM_MODEL` | `gemini/gemini-3.5-flash-lite` | Fallback, solo si es otro modelo y tiene key |
-| `AI_LLM_TIMEOUT_SECONDS` | `60.0` | Timeout de cada llamada al LLM |
+| `AI_LLM_TIMEOUT_SECONDS` | `60.0` | Timeout de cada llamada al LLM (el fallback, y el primario si no hay fallback) |
+| `AI_LLM_PRIMARY_TIMEOUT_SECONDS` | `20.0` | Timeout del intento del primario cuando hay fallback ([03](03-transcripcion-moderacion-seleccion.md)) |
+| `AI_PTE_MODEL_NOT_APPLIED` | `False` | `True`: además del vocabulario fijo, se le pide al modelo que informe en `not_applied` lo que ningún ajuste cubre. Probarlo en un ensayo antes de prenderlo |
 | `AI_CAPACITY_ENABLED` | `False` | Activa la reserva de capacidad del parser |
 | `AI_CAPACITY_LIMITS` | `{}` | Límites por modelo; con la capacidad activa, cada modelo que se reserva necesita los suyos |
 | `AI_CAPACITY_LLM_PROMPT_TOKENS` | `1500` | Tokens fijos de prompt en la reserva |
