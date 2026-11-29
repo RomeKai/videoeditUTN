@@ -19,7 +19,7 @@ PRIMARY = "gemini/gemini-3.8-flash"
 FALLBACK = "gemini/gemini-3.5-flash-lite"
 
 # What a speaker says before saying something (clip_validation._FILLERS).
-FILLER_OPENINGS = {3: ["Bueno,", "entonces"], 7: ["Eh,"], 11: ["Como", "les", "decía,"]}
+FILLER_OPENINGS = {3: ["Bueno,", "entonces,"], 7: ["Eh,"], 11: ["Como", "les", "decía,"]}
 
 
 def synthetic_words(sentences=60, word=0.4, gap=0.1, pause=0.8, fillers=None):

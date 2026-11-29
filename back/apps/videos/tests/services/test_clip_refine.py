@@ -71,15 +71,84 @@ class FillerTrimTests(SimpleTestCase):
         self.assertEqual((report.filler_trimmed, report.sentence_snapped), (0, 0))
 
     def test_trimming_never_leaves_the_clip_under_the_minimum(self):
-        # 3 sentences from the filler: 16.5 s. Trimmed it is 15.5 s: fine.
+        # 3 sentences from the filler: 16.5 s. Trimmed it is 16.0 s: fine.
         clips, _ = refined([clip(sentence_start(7), sentence_end(9))])
         self.assertEqual(clips[0].start, word(7, 1)["start"])
         self.assertGreaterEqual(clips[0].end - clips[0].start, 15.0)
-        # With a minimum of 16.4 s the trimmed clip would be short: the end
-        # moves to the next sentence end instead of leaving the filler in.
-        rules = ClipRules(min_seconds=16.4, max_seconds=60, snap_tolerance_seconds=1.0, pause_seconds=0.5).refined()
-        clips, _ = refined([clip(sentence_start(7), sentence_end(9))], rules=rules)
-        self.assertEqual((clips[0].start, clips[0].end), (word(7, 1)["start"], sentence_end(10)))
+        # With a minimum of 16.2 s the trimmed clip would be short, and the
+        # next sentence end is further than the margin: the filler stays
+        # rather than moving the end that far.
+        rules = ClipRules(min_seconds=16.2, max_seconds=60, snap_tolerance_seconds=1.0, pause_seconds=0.5).refined()
+        clips, report = refined([clip(sentence_start(7), sentence_end(9))], rules=rules)
+        self.assertEqual((clips[0].start, clips[0].end), (sentence_start(7), sentence_end(9)))
+        self.assertEqual(report.filler_trimmed, 0)
+
+
+def spoken(text, start=100.0, pause_after=None):
+    """Words of ``text`` 0.5 s apart; ``pause_after`` = index of a word followed by 0.6 s of silence."""
+    words, t = [], start
+    for index, piece in enumerate(text.split()):
+        words.append({"start": round(t, 3), "end": round(t + 0.4, 3), "text": piece})
+        t += 0.5 + (0.5 if index == pause_after else 0.0)
+    return words
+
+
+class FillerIsContentTests(SimpleTestCase):
+    """A filler word that is part of the sentence is never trimmed (review of #236)."""
+
+    TAIL = " ".join(f"relleno{i}" for i in range(60)) + " final."
+
+    def opening(self, text, pause_after=None):
+        words = synthetic_words(sentences=10) + spoken(f"{text} {self.TAIL}", pause_after=pause_after)
+        first = len(synthetic_words(sentences=10))
+        clips, report = sanitize_clips(
+            [clip(words[first]["start"], words[-1]["end"])], words[-1]["end"] + 1, words=words, rules=REFINED,
+        )
+        return words[first:], clips[0], report
+
+    def test_content_that_starts_like_a_filler_keeps_its_first_words(self):
+        for text in (
+            "Como decía mi abuela, el que madruga",
+            "A ver si entendemos esto",
+            "Entonces fue cuando llegamos",
+            "Bueno es el que ayuda",
+            "O sea que perdimos todo",
+            "Pues nada cambió desde entonces",
+            "Eh fue un grito de guerra",
+            "Digamos que no salió bien",
+        ):
+            with self.subTest(text=text):
+                words, kept, report = self.opening(text)
+                self.assertEqual(kept.start, words[0]["start"])
+                self.assertEqual(report.filler_trimmed, 0)
+
+    def test_the_same_words_set_off_by_punctuation_are_trimmed(self):
+        cases = {
+            "Bueno, es el que ayuda": 1,
+            "Entonces, fue cuando llegamos": 1,
+            "A ver, si entendemos esto": 2,
+            "O sea, perdimos todo": 2,
+            "Pues… nada cambió": 1,
+            "Eh. Fue un grito": 1,
+        }
+        for text, filler_words in cases.items():
+            with self.subTest(text=text):
+                words, kept, report = self.opening(text)
+                self.assertEqual(kept.start, words[filler_words]["start"])
+                self.assertEqual(report.filler_trimmed, 1)
+
+    def test_a_pause_sets_a_filler_off_too(self):
+        # "Bueno" [0.6 s of silence] "es el que ayuda": said as a filler.
+        words, kept, report = self.opening("Bueno es el que ayuda", pause_after=0)
+        self.assertEqual(kept.start, words[1]["start"])
+        # The pause after the second word says nothing about the first.
+        words, kept, report = self.opening("Bueno es el que ayuda", pause_after=1)
+        self.assertEqual(kept.start, words[0]["start"])
+
+    def test_only_the_set_off_part_of_a_run_of_fillers_goes(self):
+        # "Bueno," is set off; "entonces fue..." is the sentence.
+        words, kept, _ = self.opening("Bueno, entonces fue cuando llegamos")
+        self.assertEqual(kept.start, words[1]["start"])
 
 
 class SentenceSnapTests(SimpleTestCase):
@@ -103,11 +172,11 @@ class SentenceSnapTests(SimpleTestCase):
         clips, _ = refined([clip(sentence_start(20), word(24, 1)["end"])])
         self.assertEqual(clips[0].end, sentence_end(23))
 
-    def test_far_from_any_boundary_the_end_still_closes_a_sentence(self):
+    def test_far_from_any_boundary_the_end_stays_and_is_counted(self):
         # Four normal sentences and then 100 words without a pause. The clip
-        # ends in the middle of them, with no boundary within 3 s, and the
-        # end of the transcript is further than the maximum: the end goes
-        # back to the last sentence end, which still leaves 15 s.
+        # ends in the middle of them: the last sentence end is 21 s back and
+        # there is none ahead. The end never jumps that far (it would halve
+        # the clip): it stays on its word and is counted.
         words = synthetic_words(sentences=4)
         t = words[-1]["end"] + 0.8
         for i in range(100):
@@ -116,8 +185,40 @@ class SentenceSnapTests(SimpleTestCase):
         clips, report = sanitize_clips(
             [clip(0.0, words[80]["end"])], 80.0, words=words, rules=REFINED,
         )
-        self.assertEqual(clips[0].end, words[39]["end"])
+        self.assertEqual((clips[0].start, clips[0].end), (0.0, words[80]["end"]))
+        self.assertEqual(report.open_end, 1)
+
+    def test_the_end_never_moves_further_than_the_sentence_margin(self):
+        # Sentences of 30 words (15.7 s): a clip that ends 6 s into one has
+        # its sentence end 9 s ahead and the previous one 6.8 s back. Before,
+        # the end jumped to one of them (a 20 s clip became 29 s, more render
+        # to pay); now it stays, whatever the margin leaves out.
+        words, t = [], 0.0
+        for s in range(6):
+            for w in range(30):
+                words.append({"start": round(t, 3), "end": round(t + 0.4, 3), "text": f"p{s}x{w}" + ("." if w == 29 else "")})
+                t += 0.5 + (0.8 if w == 29 else 0.0)
+        start, end = words[0]["start"], words[41]["end"]
+        clips, report = sanitize_clips([clip(start, end)], 95.0, words=words, rules=REFINED)
+        self.assertEqual((clips[0].start, clips[0].end), (start, end))
+        self.assertEqual(report.open_end, 1)
+        # Inside the margin (2 words from the sentence end) it does move.
+        clips, report = sanitize_clips([clip(start, words[57]["end"])], 95.0, words=words, rules=REFINED)
+        self.assertEqual(clips[0].end, words[59]["end"])
         self.assertEqual(report.open_end, 0)
+
+    def test_a_clip_never_swallows_the_next_one_to_close_its_sentence(self):
+        # Two candidates in a stretch without boundaries, 6 s apart: the
+        # first one's end stays, so the second one is still there.
+        words = [{"start": round(i * 0.5, 3), "end": round(i * 0.5 + 0.4, 3), "text": f"w{i}"} for i in range(400)]
+        words[-1]["text"] = "fin."
+        clips, report = sanitize_clips(
+            [clip(words[0]["start"], words[39]["end"], 90), clip(words[52]["start"], words[99]["end"], 80)],
+            200.0, words=words, rules=REFINED,
+        )
+        self.assertEqual(len(clips), 2)
+        self.assertEqual(clips[0].end, words[39]["end"])
+        self.assertEqual(report.overlapping, 0)
 
     def test_without_any_boundary_the_clip_is_kept_and_counted(self):
         # No punctuation and no pauses at all: nothing to snap to.
@@ -179,7 +280,8 @@ class InvariantTests(SimpleTestCase):
         clips, _ = refined([candidate])
         self.assertEqual(clips[0].end, sentence_end(9))
 
-        # With that stretch taken by another clip, it closes one sentence earlier.
+        # With that stretch taken by another clip it cannot close there, and the
+        # sentence end before is further than the margin: the end stays.
         taken = [ViralClip(
             start=word(9, 8)["start"], end=sentence_end(13), title="t", virality_score=1, reasoning="r",
         )]
@@ -189,7 +291,8 @@ class InvariantTests(SimpleTestCase):
         ], taken=taken)
         self.assertEqual(len(clips), 1)
         self.assertEqual(report.overlapping, 1)
-        self.assertEqual(clips[0].end, sentence_end(8))
+        self.assertEqual(clips[0].end, word(9, 6)["end"])
+        self.assertEqual(report.open_end, 1)
 
 
 class OffTests(SimpleTestCase):

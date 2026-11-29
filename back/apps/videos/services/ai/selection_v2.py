@@ -22,14 +22,19 @@ selection is ``LiteLLMSelectionProvider`` as before.
 4. **Choice.** The best ``target_count`` candidates by rubric total, never
    two that overlap, with a penalty for a second clip about the same thing.
 
-At most 6 calls (2 + 2 + 2) and normally 2. Every call goes through
+At most 5 calls and normally 2: pass 1 is one or two, the top-up is one per
+model that has not failed yet (two only when pass 1 needed one), and the
+rubric is one or two. Every call goes through
 ``_call_llm`` (key per call, timeout, no LiteLLM retries, usage with its
 cost) and ends in ``attempts``, or in ``usage_attempts`` of the error raised,
 so the capacity buckets are settled and one ``AIUsageRecord`` is written per
 call, exactly like the single call of before.
 
-The result's ``metadata['rubrics']`` has one entry per chosen clip, in the
-clips' order (None for a clip that was not scored). Nothing the model or the
+The result's ``clip_rubrics`` (a field of ``AIExecutionResult`` only this
+module sets, never the model's own ``metadata``) has one entry per chosen
+clip, in the clips' order (None for a clip that was not scored). The clips
+keep the ``virality_score`` of pass 1, so that number is on one scale for
+every clip; the rubric total is in the rubric. Nothing the model or the
 user wrote is logged: counts and class names only.
 """
 
@@ -115,9 +120,15 @@ def _one_line(value: Any, limit: int) -> str:
 
 def _score_value(value: Any) -> Optional[int]:
     """A criterion score as an int in 0-3 (a float is rounded, out of range is clamped)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return max(0, min(RUBRIC_MAX_SCORE, int(round(value))))
+    try:
+        # A huge int makes isfinite raise: that item is dropped, not the answer.
+        if not math.isfinite(value):
+            return None
+        return max(0, min(RUBRIC_MAX_SCORE, int(round(value))))
+    except (OverflowError, ValueError):
+        return None
 
 
 def parse_rubric(raw: Any, candidate_count: int) -> Dict[int, Dict[str, Any]]:
@@ -219,10 +230,13 @@ def choose_clips(
 ) -> List[int]:
     """
     Indexes of the candidates to keep, in the candidates' order: the best
-    ``wanted`` by rubric total (a candidate without a rubric counts with the
-    score pass 1 gave it, on the same 0-15 scale), never two that overlap,
-    and with ``VARIETY_PENALTY`` for one about the same thing as a clip
-    already chosen (same ``topic``, or nearly the same words).
+    ``wanted`` by rubric total, never two that overlap, and with
+    ``VARIETY_PENALTY`` for one about the same thing as a clip already chosen
+    (same ``topic``, or nearly the same words). A candidate the rubric did not
+    score goes after every one it did, whatever pass 1 gave it (the two
+    scores are different scales); among themselves the unscored ones are
+    ordered by the score of pass 1. With no rubric at all that is the order
+    of pass 1.
     """
     texts = list(texts or [])
     words = [_vocabulary(texts[i]) if i < len(texts) else frozenset() for i in range(len(candidates))]
@@ -230,8 +244,12 @@ def choose_clips(
     def base(index: int) -> float:
         rubric = rubrics.get(index)
         if rubric is None:
-            return candidates[index].virality_score / 100.0 * RUBRIC_MAX_TOTAL
+            # Only compared with other unscored candidates (see ``scored``).
+            return float(candidates[index].virality_score)
         return rubric["total"] + (PREFERENCE_BONUS if rubric.get("matches_preference") else 0.0)
+
+    def scored(index: int) -> bool:
+        return index in rubrics
 
     def repeats(index: int, chosen: List[int]) -> bool:
         topic = (rubrics.get(index) or {}).get("topic")
@@ -246,7 +264,10 @@ def choose_clips(
         best = max(
             remaining,
             key=lambda i: (
-                base(i) - (VARIETY_PENALTY if repeats(i, chosen) else 0.0),
+                # A candidate the rubric scored always goes before one it did
+                # not: the score of pass 1 is another scale, never compared.
+                scored(i),
+                base(i) - (VARIETY_PENALTY if repeats(i, chosen) and scored(i) else 0.0),
                 candidates[i].virality_score,
                 -i,
             ),
@@ -339,35 +360,25 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
             self._mode, self._taken = None, ()
 
         kept = choose_clips(candidates, rubrics, wanted, texts)
-        clips, kept_rubrics = [], []
-        for index in kept:
-            clip, rubric = candidates[index], rubrics.get(index)
-            if rubric is not None:
-                rubric = {**rubric, "model_score": clip.virality_score}
-                clip = clip.model_copy(
-                    update={"virality_score": round(rubric["total"] / RUBRIC_MAX_TOTAL * 100)}
-                )
-            clips.append(clip)
-            kept_rubrics.append(rubric)
+        # The clips keep the score pass 1 gave them: ``virality_score`` stays on
+        # one scale (the model's 0-100) for every clip, scored or not. The
+        # rubric decides WHICH clips are kept and travels next to each one.
+        clips = [candidates[index] for index in kept]
+        kept_rubrics = [rubrics.get(index) for index in kept]
 
         logger.info(
             "selection_v2.completed wanted=%d asked=%d candidates=%d topped_up=%d scored=%d kept=%d calls=%d",
             wanted, asked, len(candidates), topped_up, len(rubrics), len(clips), len(attempts),
         )
-        result = first.data.model_copy(update={
-            "clips": clips,
-            "target_count": wanted,
-            "metadata": {
-                **(first.data.metadata or {}),
-                "rubrics": kept_rubrics,
-                "selection_v2": {
-                    "wanted": wanted, "asked": asked, "candidates": len(candidates),
-                    "topped_up": topped_up, "scored": len(rubrics), "calls": len(attempts),
-                },
-            },
-        })
+        # Nothing of the model's free ``metadata`` is carried over.
+        result = first.data.model_copy(update={"clips": clips, "target_count": wanted, "metadata": {}})
         return AIExecutionResult[ClipSelectionResult](
             data=result, usage=total_usage(attempts, first.usage), success=True, attempts=attempts,
+            clip_rubrics=kept_rubrics,
+            selection_stats={
+                "wanted": wanted, "asked": asked, "candidates": len(candidates),
+                "topped_up": topped_up, "scored": len(rubrics), "calls": len(attempts),
+            },
         )
 
     @staticmethod

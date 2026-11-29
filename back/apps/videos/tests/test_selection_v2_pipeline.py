@@ -106,7 +106,9 @@ class StageOnTests(SelectionProject, TestCase):
         self.assertEqual(len(fake.calls), 2)
         clips = self.clips(project)
         self.assertEqual([c.title for c in clips], ["C10", "C30"])
-        self.assertEqual([c.virality_score for c in clips], [87, 73])  # 13 and 11 of 15
+        # The score of pass 1 stays (one scale for every clip); the rubric is next to it.
+        self.assertEqual([c.virality_score for c in clips], [50, 50])
+        self.assertEqual([c.selection_rubric["total"] for c in clips], [13, 11])
         rubric_of_first = clips[0].selection_rubric
         self.assertEqual(rubric_of_first["total"], 13)
         self.assertEqual(rubric_of_first["max"], 15)
@@ -116,6 +118,21 @@ class StageOnTests(SelectionProject, TestCase):
         self.assertEqual(
             [s["rubric"]["total"] for s in project.ai_rationale_log["raw_ai_output"]], [13, 11],
         )
+
+    @ON
+    def test_on_a_rubric_in_the_models_own_metadata_is_not_the_stored_one(self):
+        project = self.make_project(max_clips=2)
+        forged = {"version": 1, "total": 15, "max": 15, "html": "<script>x</script>"}
+        candidates = llm_response({
+            "clips": [candidate(0), candidate(10), candidate(20), candidate(30)],
+            "metadata": {"rubrics": [forged] * 4},
+        })
+
+        self.select(project, candidates, two_pass_answers()[1])
+
+        clips = self.clips(project)
+        self.assertEqual([c.selection_rubric["total"] for c in clips], [13, 11])
+        self.assertNotIn("<script>", str([c.selection_rubric for c in clips]) + str(project.ai_rationale_log))
 
     @ON
     def test_each_call_is_a_usage_row_and_the_project_shows_the_total(self):
@@ -222,6 +239,52 @@ class StageOffTests(SelectionProject, TestCase):
         )
         self.assertEqual(AIUsageRecord.objects.filter(project=project, stage="selection").count(), 1)
         self.assertEqual(project.metadata["selection_usage"]["total_tokens"], 1200)
+
+    FORGED = {"version": 1, "total": 15, "max": 15, "html": "<script>x</script>", "criteria": {}}
+
+    def test_a_rubric_in_the_models_own_metadata_is_never_stored_nor_served(self):
+        # ``metadata`` is a free object of the model's response schema.
+        project = self.make_project(max_clips=2)
+        answer = llm_response({
+            "clips": [candidate(0, score=90), candidate(10, score=80)],
+            "metadata": {"rubrics": [self.FORGED, self.FORGED]},
+        })
+
+        self.select(project, answer)
+
+        clips = self.clips(project)
+        self.assertEqual(len(clips), 2)
+        self.assertEqual([c.selection_rubric for c in clips], [None, None])
+        self.assertNotIn("<script>", str(project.ai_rationale_log))
+        self.assertEqual(set(project.ai_rationale_log["raw_ai_output"][0]), {"start", "end", "title", "virality_score", "reasoning"})
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        client.credentials(HTTP_X_WORKSPACE_ID=str(self.workspace.pk))
+        body = client.get(reverse("project-detail", args=[project.pk]))
+        self.assertEqual(body.status_code, 200)
+        self.assertEqual([c["selection_rubric"] for c in body.data["clips"]], [None, None])
+        self.assertNotIn("<script>", body.content.decode())
+        self.assertNotIn('"html"', body.content.decode())
+
+    def test_a_result_that_carries_rubrics_is_not_read_with_the_setting_off(self):
+        # Even the dedicated field: the stage reads it only when selection v2 ran.
+        from apps.videos.services.ai.contracts import ClipSelectionResult, ViralClip
+
+        project = self.make_project(max_clips=2)
+        result = AIExecutionResult(
+            data=ClipSelectionResult(
+                clips=[ViralClip(start=0, end=20, title="t", virality_score=1, reasoning="r")],
+                metadata={"rubrics": [self.FORGED]},
+            ),
+            usage=ProviderUsage(provider="gemini", model=PRIMARY),
+            clip_rubrics=[self.FORGED],
+        )
+        with patch(
+            "apps.videos.services.selection_engine.SelectionEngine.select_viral_clips_detailed", return_value=result,
+        ), override_settings(AI_CORE_V2_ENABLED=True):
+            _stage_select_clips(project.pk)
+
+        self.assertIsNone(self.clips(project)[0].selection_rubric)
 
     def test_the_reservation_is_the_one_of_a_single_call(self):
         project = self.make_project(max_clips=2)
@@ -544,7 +607,7 @@ class CompareCommandTests(SelectionProject, TestCase):
         # Start, end, duration, score, title and first words of each side.
         self.assertIn("00:00.0 00:22.0  22.0  90 C0", row)
         self.assertIn("palabra0x0 palabra0x1", row)
-        self.assertIn("00:57.0 01:19.0  22.0  87 C10", row)
+        self.assertIn("00:57.0 01:19.0  22.0  50 C10", row)
         self.assertIn("palabra10x0 palabra10x1", row)
         self.assertIn("Antes: 2 clip(s), 44.0 s en total, 22.00 tokens de render; 1 llamada(s)", output)
         self.assertIn("V2:    2 clip(s), 44.0 s en total, 22.00 tokens de render; 2 llamada(s)", output)
@@ -610,6 +673,20 @@ class CompareCommandTests(SelectionProject, TestCase):
         self.assertNotIn("provider error", output)
         self.assertIn("V2:    2 clip(s)", output)
         self.assertEqual(AIUsageRecord.objects.filter(project=project, success=False).count(), 2)
+
+    def test_without_the_models_key_it_stops_before_anything(self):
+        project = self.make_project(max_clips=2)
+        fake = FakeLiteLLM()
+        out = StringIO()
+
+        with patch.dict("sys.modules", {"litellm": fake}), selection_settings(GEMINI_API_KEY=""), \
+                self.assertRaises(CommandError) as caught:
+            call_command("compare_selection", str(project.pk), stdout=out, stderr=out)
+
+        self.assertIn("No hay key configurada para el modelo de selección (gemini/gemini-3.8-flash", str(caught.exception))
+        self.assertEqual(fake.calls, [])
+        self.assertFalse(AIUsageRecord.objects.exists())
+        self.assertEqual(out.getvalue(), "")
 
     def test_a_project_without_a_transcript_or_that_does_not_exist_is_said(self):
         empty = self.make_project()
