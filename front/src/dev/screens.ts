@@ -86,7 +86,7 @@ export const ROUTELESS: Array<{ code: string; name: string; where: string; artbo
   { code: 'D4 (diálogo)', name: 'Borrar proyecto', where: '`<DeleteProjectDialog>` de `@/dialogs`.', artboards: ['02-Dialogos'], owner: 'base' },
   { code: 'D5 (diálogo)', name: 'Contenido bloqueado', where: '`<ContentBlockedDialog>` de `@/dialogs`.', artboards: ['02-Dialogos'], owner: 'base' },
   { code: 'D6 (diálogo)', name: 'Conectar red social', where: '`<ConnectNetworkDialog>` de `@/dialogs`.', artboards: ['02-Dialogos'], owner: 'base' },
-  { code: 'D7 (diálogo)', name: 'Invitar miembro', where: 'A construir en `src/features/ajustes/` con `<Dialog>`; hooks `useMembers` y `useInviteMembers`.', artboards: ['02-Dialogos'], owner: 'ajustes' },
+  { code: 'D7 (diálogo)', name: 'Invitar miembro', where: '`<InviteMemberDialog>` de `src/features/ajustes/`, abierto desde Miembros (H2); hooks `useMembers` y `useInviteMembers`.', artboards: ['02-Dialogos'], owner: 'ajustes' },
   { code: 'D8 (diálogo)', name: 'Cambios sin guardar', where: '`<UnsavedChangesDialog>` de `@/dialogs` y `useBeforeUnload()`.', artboards: ['02-Dialogos'], owner: 'base' },
   { code: 'D9 (diálogo)', name: 'Sesión vencida', where: '`<SessionExpiredDialog>`, montado en el layout raíz.', artboards: ['02-Dialogos'], owner: 'base' },
 ];

@@ -50,7 +50,7 @@ NEXT_PUBLIC_API_URL=http://localhost:8000
 
 (`NEXT_PUBLIC_API_MOCKS=false` sigue funcionando y significa lo mismo. Si están las dos variables, manda `NEXT_PUBLIC_API_MODE`.)
 
-Levantá el backend como dice [`back/README.md`](../back/README.md) y reiniciá `npm run dev`. Hoy el backend tiene los 82 endpoints del contrato: 79 enteros y 3 en parte (el detalle del proyecto y las dos lecturas de publicaciones). No queda ninguno propuesto. `src/api/CONTRACT.md` dice cuál es cuál y qué le falta a cada parcial.
+Levantá el backend como dice [`back/README.md`](../back/README.md) y reiniciá `npm run dev`. Hoy el backend tiene los 83 endpoints del contrato: 80 enteros y 3 en parte (el detalle del proyecto y las dos lecturas de publicaciones). No queda ninguno propuesto. `src/api/CONTRACT.md` dice cuál es cuál y qué le falta a cada parcial.
 
 En modo `real` no hay mocks, ni panel, ni `/dev/checkout`, ni `/dev/conectar-red`. Lo que pide un servicio de afuera necesita su configuración en el backend: conectar redes y publicar, una cuenta de Ayrshare (`AYRSHARE_API_KEY`); pagar, `PAYMENTS_PROVIDER` (ver `back/.env.example`).
 
@@ -83,7 +83,7 @@ El modo y la lista quedan fijos **al construir** (`env` en `next.config.ts`), en
 - **ids de endpoint** (`billing.plans`, `users.me`): solo ese endpoint.
 - **`existing`:** lo mismo que la lista vacía, para sumarle algo: `NEXT_PUBLIC_API_REAL=existing,users.me`.
 
-La lista de la demo está en `docker-compose.demo.yml` (`DEMO_API_REAL`): todo real menos `social`. `src/api/demo-list.test.ts` revisa que no le falte ningún endpoint de un dominio nombrado de a uno.
+La lista de la demo está en `docker-compose.demo.yml` (`DEMO_API_REAL`): todo real menos `social` (los 11 endpoints de Redes y Publicar). En la demo en la nube con una `AYRSHARE_API_KEY`, el instalador (`docker/cloud/instalar.sh`) le suma `social`: ahí no queda nada simulado y publicar publica de verdad. `src/api/demo-list.test.ts` revisa que no le falte ningún endpoint de un dominio nombrado de a uno.
 
 Con una lista, lo que no está en ella se simula. Un nombre que no es un dominio ni un endpoint del contrato (un error de tipeo) se ignora, con un aviso en la consola y en el panel. `auth` va siempre al backend en híbrido y no hace falta nombrarlo: el backend no acepta los tokens simulados, así que la sesión tiene que ser real. Por eso en híbrido se entra con un usuario del backend. Crear la cuenta, verificar el email y recuperar la contraseña también van al backend: con `backend.settings.dev` los emails salen por la consola del backend.
 
@@ -224,7 +224,7 @@ front/
 ## Cómo agregar una pantalla
 
 1. Si es nueva en el producto, agregala primero al mapa de pantallas y después a `src/dev/screens.ts` (código, ruta, artboards y dominio). Corré `npm run contract:doc` para actualizar `ROUTES.md`.
-2. Creá `src/app/(app)/<ruta>/page.tsx` (o en `(public)`). Si la ruta ya existe, tiene un cartel de «Pantalla pendiente»: reemplazalo.
+2. Creá `src/app/(app)/<ruta>/page.tsx` (o en `(public)`). Hoy todas las pantallas del registro están construidas; para una ruta que todavía no lo está, `<ScreenPlaceholder>` (`src/dev/ScreenPlaceholder.tsx`) muestra el cartel de «Pantalla pendiente».
 3. Poné el código de la pantalla en `src/features/<dominio>/` y dejá el `page.tsx` fino.
 4. Usá solo lo compartido:
    - **Componentes:** `import { Button, Card, Field, … } from '@/ui'`. Mirá `/dev/kit` antes de crear uno.

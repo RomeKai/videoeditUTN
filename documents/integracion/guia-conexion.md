@@ -1,14 +1,15 @@
 # Guía para conectar la web con el backend real
 
 > **Para:** Pedro (moyanop).
-> **Estado:** escrita con `dev` al 26/11/2026 (merge del PR #130). Repasada el 28/11/2026, con `dev` en el merge del PR #195: ver el recuadro de abajo.
+> **Estado:** escrita con `dev` al 26/11/2026 (merge del PR #130). Repasada el 29/11/2026, con `dev` en el merge del PR #235: ver el recuadro de abajo.
 > **Qué es:** cómo conectar la app web (`front/`) con Django (`back/`), un área por vez, sin pisarte con el resto.
 
-> **Cómo está hoy (28/11/2026).** La conexión está terminada: el contrato tiene **82 endpoints, 79 existen, 3 existen en parte y ninguno es propuesto**. Las tres partes son `projects.detail`, `social.posts` y `social.post`; qué les falta lo dice la nota de cada uno en `front/src/api/CONTRACT.md`.
+> **Cómo está hoy (29/11/2026).** La conexión está terminada: el contrato tiene **83 endpoints, 80 existen, 3 existen en parte y ninguno es propuesto**. Las tres partes son `projects.detail`, `social.posts` y `social.post`; qué les falta lo dice la nota de cada uno en `front/src/api/CONTRACT.md`.
 >
 > - **Siguen vigentes** las secciones 1 (cómo funciona la conexión), 2 (reglas del backend) y 7 (la lista para dar un área por conectada). Valen para cualquier endpoint nuevo.
 > - **Son historia** las secciones 3, 4 y 5 (qué faltaba, en qué orden y quién lo hacía) y buena parte de la 6. Quedan como registro de cómo se repartió el trabajo: las tablas dicen «propuesto» o «en curso» de endpoints que ya existen.
-> - **Lo que todavía no es real:** cobrar (no hay pasarela: `PAYMENTS_PROVIDER=simulated` usa el checkout de prueba) y publicar sin una cuenta de Ayrshare (`AYRSHARE_API_KEY`). La demo deja Redes y Publicar en mocks: [runbook de la demo](../runbooks/demo.md).
+> - **Lo último que se sumó** (no está en las tablas de la sección 3): `projects.stopRender` (`POST projects/:id/render/stop/`, detener un render), `aspect_ratios` en los `limits` de `social.accounts` (los formatos que acepta cada red) y, en `projects.rerender`, el formato (`aspect_ratio`) junto con el estilo, más `rerender` (`clip_ids`, `seconds`) en `projects.detail`.
+> - **Lo que todavía no es real:** cobrar (no hay pasarela: `PAYMENTS_PROVIDER=simulated` usa el checkout de prueba) y publicar sin una cuenta de Ayrshare (`AYRSHARE_API_KEY`). La demo local deja Redes y Publicar en mocks ([runbook de la demo](../runbooks/demo.md)); la [demo en la nube](../runbooks/demo-en-la-nube.md), con esa key, los manda al backend y publica de verdad.
 
 El frontend ya funciona entero contra mocks. Conectar un área es hacer que el backend responda lo que el contrato dice y apagar el mock de esa área. Esta guía te dice cómo, qué reglas tiene que cumplir cada endpoint nuevo, qué falta, en qué orden conviene y quién está con qué.
 
@@ -33,7 +34,7 @@ El frontend ya funciona entero contra mocks. Conectar un área es hacer que el b
 - **JSON en snake_case, con los nombres de campo exactos del backend.** Ids UUID. Fechas ISO 8601 en UTC. Rutas con la barra final de DRF.
 - Si el backend necesita otra forma, **se cambia primero el contrato** y después el mock y el hook. Nunca al revés.
 
-Hoy el contrato tiene **82 endpoints: 79 existen, 3 existen en parte y ninguno es propuesto.** `npm run contract:doc` lo confirma: imprime la cuenta al regenerar `CONTRACT.md`. (Cuando se escribió esta guía eran 80: 14, 3 y 63.)
+Hoy el contrato tiene **83 endpoints: 80 existen, 3 existen en parte y ninguno es propuesto.** `npm run contract:doc` lo confirma: imprime la cuenta al regenerar `CONTRACT.md`. (Cuando se escribió esta guía eran 80: 14, 3 y 63.)
 
 Cada endpoint tiene un bloque `backend`:
 

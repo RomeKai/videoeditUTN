@@ -49,7 +49,7 @@ Leyenda de API: ✅ existe · ⚠️ existe en parte · ❌ falta. Los huecos es
 - El saldo **disponible** (`Wallet.available_balance`) siempre está visible en la barra superior. Al pasar el mouse se ve también el **reservado** (`reserved_balance`).
 - **Toda acción paga muestra el costo antes de confirmarse.** Después de confirmar, el costo queda como "reservado" hasta que termina el trabajo.
 - **Si un trabajo falla, se informa la devolución** en la pantalla del proyecto ("Te devolvimos 120 tokens") y en Movimientos.
-- **Estimación del costo:** se calcula en el navegador con la misma fórmula del backend (`PricingEngine.calculate_render_cost`) y la duración que lee el navegador del archivo. El cobro real lo decide el backend al crear el proyecto. Para no copiar los valores de la fórmula, el frontend los lee de un endpoint de precios (❌, ver sección 8).
+- **Estimación del costo:** se calcula en el navegador con la misma fórmula del backend (`PricingEngine.calculate_render_cost`) y la duración que lee el navegador del archivo. El cobro real lo decide el backend al crear el proyecto. Para no copiar los valores de la fórmula, el frontend los lee de `GET /api/v1/pricing/` (✅).
 
 ### 1.6 Planes
 
@@ -98,6 +98,7 @@ Roles del workspace: **Dueño** (`Workspace.owner`) y los de `WorkspaceMember.ro
 - **Vacío:** una frase de qué va acá, una acción principal y nada más.
 - **Error de red:** un banner arriba del contenido que dice "No pudimos conectar" y tiene un botón Reintentar. Lo que ya se ve queda visible.
 - **Mensajes cortos (toasts):** abajo a la derecha, 5 s. Se usan para confirmar acciones ("Clip descargado") y errores puntuales.
+- **Tooltips y menús:** se dibujan por encima de todo lo demás (la capa superior del navegador). No los recorta una tarjeta, una tabla ni un panel con scroll, y se acomodan para no salirse de la ventana. Si su botón sale de la vista, el menú se cierra y el tooltip se esconde hasta que vuelve. Un diálogo que se abre después los tapa.
 
 ### 1.9 Móvil
 
@@ -131,7 +132,23 @@ Roles del workspace: **Dueño** (`Workspace.owner`) y los de `WorkspaceMember.ro
 - **Saldo bajo:** se avisa cuando una reserva deja el saldo disponible por debajo del umbral que ya usa la web (`low_balance_threshold` de `GET /wallet/`: 20 minutos a 720p con el descuento del plan). Se avisa una sola vez; vuelve a avisar recién después de que el saldo sube al umbral o más y cae otra vez.
 - **Publicación fallida:** se avisa cuando una publicación programada termina en error: la red la rechazó, no se sabe si salió, se agotaron los reintentos, la cuenta no está conectada, o falló el texto con IA de una que iba a salir sin texto. Una vez por falla; si se reintenta y vuelve a fallar, avisa de nuevo. El título nombra el clip y la red («La remontada: no se pudo publicar en TikTok»; «…: no sabemos si se publicó en TikTok» cuando pudo haber salido) y el cuerpo es el mismo texto que muestra Publicaciones para ese error. Si al desconectar una red fallan varias publicaciones, se avisa una sola vez por todas («Se desconectó TikTok: 3 publicaciones no van a salir»). Si fallan muchas seguidas, después de la tercera en 10 minutos hay un solo aviso más («Fallaron varias publicaciones en pocos minutos»).
 - **Los emails no llevan nada que haya escrito un usuario:** ni el título del proyecto, ni el nombre del workspace, ni nombres de personas. Dicen qué pasó, cuánto se devolvió (con el mismo texto que la campana) y llevan el link. Solo se mandan a cuentas con el email verificado. Sus links llevan el workspace (`?espacio=<id>`): la web cambia a ese workspace al abrirlos, si la persona es miembro.
-- **API:** ✅ la campana: `GET /api/v1/notifications/`, `POST /notifications/:id/read/` y `POST /notifications/read-all/`, y el email de cada una menos los pagos, según las preferencias. La campana avisa de: listo para revisar, render terminado, proyecto fallido, publicación fallida, saldo bajo y pagos.
+- **API:** ✅ la campana: `GET /api/v1/notifications/`, `POST /notifications/:id/read/` y `POST /notifications/read-all/`, y el email de cada una menos los pagos, según las preferencias. La campana avisa de: listo para revisar, render terminado, proyecto fallido, publicación fallida, saldo bajo y pagos. Un render que se detuvo entero no avisa.
+
+### 1.12 Qué es real en la demo
+
+La demo corre la web en modo híbrido: `DEMO_API_REAL` (`docker-compose.demo.yml`) dice qué responde el backend y qué responde un mock en el navegador.
+
+| Qué | Demo local | Demo en la nube con `AYRSHARE_API_KEY` |
+|---|---|---|
+| Cuenta, workspaces, miembros e invitaciones | Real | Real |
+| Proyectos, revisión, clips, render, detener el render, renderizar de nuevo, vista previa y descargas | Real | Real |
+| Brand kits, billetera, movimientos, planes y notificaciones | Real | Real |
+| Comprar tokens y cambiar de plan | Real, con el pago simulado: el checkout de prueba (`/dev/checkout`) aprueba o rechaza y no cobra nada | Igual |
+| Redes sociales (H3) y Conectar red (D6) | Mock: no conecta ninguna cuenta | Real: conecta la cuenta de verdad |
+| Publicar (E1) y Publicaciones (E2) | Mock: no sale nada a ninguna red, y Clips no cuenta esas publicaciones | Real: **publica de verdad**. En TikTok solo se puede elegir «Solo yo», salvo que se instale con `--tiktok-publico` |
+
+- El instalador de la nube (`docker/cloud/instalar.sh`) suma `social` a la lista cuando le das la key; con `--sin-redes` vuelve a los mocks.
+- El recorrido y lo que conviene decir al presentar están en los runbooks: [demo local](../runbooks/demo.md) y [demo en la nube](../runbooks/demo-en-la-nube.md).
 
 ---
 
@@ -179,8 +196,11 @@ flowchart TD
 
 - **Público:** `/login`, `/registro`, `/verificar`, `/recuperar`, `/invitacion` (en los tres links de email, verificar, recuperar e invitación, el token va en `#token=…`), `/precios`.
 - **Primera vez:** `/bienvenida`.
-- **Proyectos:** `/proyectos`, `/proyectos/nuevo`, `/proyectos/:id`, `/proyectos/:id/revision`, `/proyectos/:id/clips`, `/proyectos/:id/clips/:clipId`.
-- **Resto:** `/publicaciones`, `/brand-kits`, `/brand-kits/:id`, `/uso`, `/ajustes/*`, `/perfil/*`.
+- **Proyectos:** `/proyectos`, `/proyectos/nuevo`, `/proyectos/:id` (Resumen), `/proyectos/:id/revision`, `/proyectos/:id/clips`, `/proyectos/:id/clips/:clipId`, `/proyectos/:id/resultado` (solo "Editar el video completo"), `/proyectos/:id/transcripcion` y `/proyectos/:id/actividad`.
+- **Uso:** `/uso`, `/uso/movimientos`, `/uso/planes`, `/uso/comprar` y `/uso/comprar/resultado`.
+- **Ajustes y cuenta:** `/ajustes`, `/ajustes/miembros`, `/ajustes/redes`, `/perfil` y `/perfil/notificaciones`.
+- **Resto:** `/publicaciones`, `/brand-kits`, `/brand-kits/:id`, `/sin-permiso` y `/mantenimiento`.
+- La ruta y el archivo de cada pantalla están en [`front/ROUTES.md`](../../front/ROUTES.md).
 
 ---
 
@@ -207,6 +227,7 @@ El estado visible se arma con tres campos de `VideoProject`:
 | `failed` | Error | rojo | El mensaje que corresponde según la [sección 4](#4-errores-qué-mensaje-ve-el-usuario) y, si hubo devolución, "Te devolvimos X tokens". | **Crear de nuevo** (abre Nuevo proyecto con la misma configuración) |
 
 - La etapa `clips_selected` (despachando el render) se muestra como "Renderizando".
+- Mientras el proyecto renderiza, la cabecera suma el botón **Detener render** (ver el diálogo [Detener render](#detener-render)). No es la acción principal.
 - **Un proyecto que muestra "Listo para revisar" nunca vuelve atrás.** Si una etapa reintenta después de un error transitorio, la etiqueta sigue siendo la misma y el texto lo dice: «Paso 4 de 4 · Reintentando (2 de 4)… · faltan ≈ 45 s para revisar» en la cabecera del proyecto, «Reintentando» en el paso de la línea de tiempo y «Reintentando (2 de 4)…» en la fila de la lista (`retry` de la API). El estimado ya cuenta la espera hasta el próximo intento.
 
 ---
@@ -391,7 +412,7 @@ Otras respuestas:
   - ✅ tope de peso del archivo: `MAX_UPLOAD_BYTES` (2 GB), que `GET /api/v1/pricing/` da como `upload_max_size_bytes`. Más pesado es un 413 `file_too_large` con `limit_bytes`: el backend lo responde antes de leer el cuerpo (por el `Content-Length`) o al validar el archivo, siempre antes de reservar tokens.
   - ✅ `project_type` (`repurpose` o `single_edit`). `single_edit` solo acepta un archivo de hasta 10 min (`AI_SINGLE_EDIT_MAX_DURATION_SECONDS`); con un link o un archivo más largo da 400. No cambia después de crear.
   - ✅ `speaker_tracking=true` sin layout crea el proyecto con Quien habla (`render_layout=active`).
-  - ❌ falta el endpoint de precios para el estimado.
+  - ✅ `GET /api/v1/pricing/` da los valores de la fórmula y los topes de subida, y `POST /api/v1/pricing/estimate/` el costo y el tiempo estimado de un proyecto nuevo.
   - ✅ `POST /api/v1/projects/probe-link/` reconoce el link antes de crear (sitio, título y duración) y responde 400 `duration_app` si pasa las 3 h que procesa la app, con cualquier plan (también Gratis: ahí no se sugiere otro plan), o 403 `duration` si no las pasa pero supera el plan. Crear no pasa por el probe, pero la descarga aplica el mismo límite: un video más largo hace fallar el proyecto (`LinkTooLongError`, o `LinkTooLongForAppError` si pasa las 3 h que procesa la app con cualquier plan) y se devuelve la reserva.
   - ✅ solo se aceptan links de un video de YouTube, Vimeo, Twitch o Google Drive (hosts exactos, sin listas, canales ni vivos), nunca una IP ni una dirección interna.
 
@@ -402,7 +423,8 @@ Otras respuestas:
 - **Encabezado:**
   - Título (editable), estado y origen.
   - Duración, creado por, fecha y costo (reservado, cobrado o devuelto).
-  - Acciones: **Revisar clips** o **Ver clips** según el estado, y un menú con Renombrar, Duplicar configuración y Borrar.
+  - Acciones: **Revisar clips**, **Ver clips** o **Ver resultado** según el estado, y un menú con Renombrar, Duplicar configuración y Borrar.
+  - Mientras renderiza se suma **Detener render**. Si no hay nada que pueda detener, se ve deshabilitado con el motivo (ver [Detener render](#detener-render)).
 - **Pestañas:**
   - **Resumen:** una línea de tiempo del proceso, al estilo de un deploy.
     - Una fila por etapa (Preparar, Transcribir, Revisar contenido, Elegir clips, Renderizar), cada una con su estado, tiempo y duración.
@@ -420,9 +442,10 @@ Otras respuestas:
   - ✅ `GET /api/v1/projects/:id/`, que incluye `pipeline_stage`, `pipeline_stage_status`, `pipeline_error_code` y `metadata`.
   - ✅ `PATCH /api/v1/projects/:id/` con `brand_kit` cambia el kit gratis: no renderiza ni reserva. Solo un kit del mismo workspace (400 si no), como al crear.
   - ✅ `GET /api/v1/projects/:id/activity/`: la pestaña Actividad, armada con lo guardado (creación, prompt, revisión, aprobación, reservas, cobros, devoluciones, fin del render, falla y publicaciones). No trae renombres ni ediciones o reintentos de clips: no se guardan.
-  - ❌ no hay tiempos por etapa.
-  - ❌ no hay vínculo directo entre el proyecto y su transacción (la actividad la encuentra por las claves de la metadata).
-  - ❌ falta un estado "devuelto": hoy una devolución deja la transacción en `FAILED`.
+  - ✅ `POST /api/v1/projects/:id/render/stop/` detiene el render: responde cuántos clips detuvo, cuántos siguen terminando y los tokens devueltos o por devolver. 409 `not_rendering` si ya había terminado y 409 `whole_video_first_render` en el primer render de un video completo.
+  - ✅ tiempos por etapa (`stage_timings`), tiempo estimado (`eta_seconds`) y reintentos (`retry`).
+  - ✅ el costo del proyecto llega en `cost` (reservado, cobrado o devuelto) y cada reserva queda vinculada a su proyecto.
+  - ⚠️ una reserva devuelta queda como `SPEND` + `FAILED` y se muestra "Devuelto" (G2); nada escribe todavía una transacción `REFUND`.
 
 #### D2. Revisión de clips — `/proyectos/:id/revision`
 - **Para qué:** elegir y ajustar los clips antes de pagar el render. Es la pantalla más importante del producto.
@@ -473,7 +496,8 @@ Otras respuestas:
 - **Acciones generales:** **Descargar todo** (.zip) y **Publicar varios** (selección múltiple).
 - **Estados:**
   - Renderizando: una tarjeta con esqueleto y "Renderizando…".
-  - Error: una tarjeta neutra con **Reintentar** ("No se pudo generar y no se cobró. Reintentar cuesta tokens."). Reintentar es pago: cuando el clip falló se devolvió su parte del render, así que el reintento reserva de nuevo el render de ese clip y el clip se paga una vez en total. Como toda acción paga, primero muestra el diálogo de confirmar costo; sin saldo abre "No te alcanza el saldo". Mientras ese render está en curso el proyecto queda en `rendering` y no se puede empezar otro render pago del mismo proyecto.
+  - Error: una tarjeta neutra con **Reintentar** ("No se pudo generar y no se cobró. Reintentar cuesta tokens."). Reintentar es pago: cuando el clip falló se devolvió su parte del render, así que el reintento reserva de nuevo el render de ese clip y el clip se paga una vez en total. Como toda acción paga, primero muestra el diálogo de confirmar costo; sin saldo abre "No te alcanza el saldo". Mientras ese render está en curso el proyecto queda en `rendering` y no se puede empezar otro render pago del mismo proyecto: **Reintentar** queda deshabilitado con "Esperá a que terminen los clips que se están renderizando".
+  - Render detenido: un clip en cola que se detuvo con **Detener render** y nunca se había renderizado queda en Error, con **Reintentar**. Uno que ya tenía un render vuelve a ese archivo.
 - **Móvil:** dos columnas; las acciones se abren en una hoja inferior.
 - **API:**
   - ✅ los clips llegan dentro del proyecto: uno por segmento aprobado en D2, cada uno con su estado (`draft` mientras espera su render, `rendering`, `completed` o `failed`). El proyecto termina `completed`, o `partial` si algún clip falló.
@@ -483,15 +507,23 @@ Otras respuestas:
 
 #### D4. Editor de clip — `/proyectos/:id/clips/:clipId`
 - **Decisión del MVP:** el editor cambia **recorte y título** del clip y vuelve a renderizar con la configuración del proyecto.
-  - Cambiar el estilo (layout, subtítulos) se hace en el proyecto y aplica a todos sus clips ("Renderizar todo de nuevo", con costo).
+  - El formato y el estilo son del proyecto y aplican a todos sus clips. El editor los muestra, con el botón **Cambiar formato y estilo**, que abre [Renderizar todo de nuevo](#renderizar-de-nuevo-con-otro-formato-y-estilo) (con costo).
+  - **Cambiar formato y estilo** se ve deshabilitado con el motivo cuando no puede abrirse: el rol no alcanza, el proyecto o el clip se están renderizando, "Todavía no hay clips renderizados para cambiarles el formato.", "Guardá o descartá el recorte antes de cambiar el formato", o hay publicaciones programadas de un clip.
   - El brand kit no es parte del estilo: todavía no se aplica a los clips. Se cambia gratis en el proyecto (Resumen y Resultado) y nunca pide un render. El editor lo muestra con "Todavía no se aplica a los clips."
   - El estilo por clip y las capas (texto, imagen, música) quedan para después del MVP. El modelo `ClipLayer` ya existe.
 - **Qué muestra:**
-  - Reproductor del clip en su formato.
+  - Reproductor del clip en su formato, con **Pantalla completa**. Muestra el render actual; con una vista previa lista se elige entre "Render actual" y "Vista previa".
+  - **Vista previa gratis** (360p) del recorte guardado. Un video completo no tiene vista previa.
+  - El estilo del proyecto: formato y resolución, estilo, layout, Seguir caras, subtítulos, Quitar silencios y brand kit.
   - Línea de tiempo con forma de onda y bordes arrastrables.
   - Transcripción del tramo.
   - Título.
-- **Acciones:** **Guardar y renderizar** (muestra el costo), Descartar cambios y Descargar.
+- **Acciones:** **Guardar y renderizar** (muestra el costo), **Guardar título** cuando solo cambió el título, Descartar cambios y Descargar (el render actual, sin los cambios).
+- **Estados:**
+  - Mientras el proyecto renderiza no se cambia el recorte ("El proyecto se está renderizando: esperá a que termine para cambiarlo."); el título sí.
+  - Un clip con publicaciones programadas o en curso no cambia su recorte hasta que se cancelan o salen.
+  - Si el enlace del render venció, la app lo renueva una vez; si tampoco anda, muestra "No pudimos reproducir el render" con **Reintentar**.
+  - Lector: modo lectura, puede reproducir y descargar.
 - **Móvil:** versión simplificada, con el recorte por botones (±0,5 s) y el aviso de la sección 1.9.
 - **API:**
   - ✅ `GET/PATCH /api/v1/clips/:id/` lee el clip y guarda el título y el recorte.
@@ -512,14 +544,16 @@ Otras respuestas:
   - **Descargar** (principal).
   - **Publicar** (panel E1).
   - **Ajustar recorte** (como D4).
-  - "Volver a renderizar con otro estilo", con su costo (diálogo de confirmar costo). No incluye el brand kit, y lo dice: "El brand kit no cambia el video: todavía no se aplica a los clips. Cambiarlo es gratis, desde los detalles del proyecto."
+  - "Volver a renderizar con otro estilo", con su costo: abre [Renderizar de nuevo](#renderizar-de-nuevo-con-otro-formato-y-estilo), donde se eligen el formato, el estilo, el layout y los subtítulos. No incluye el brand kit, y lo dice: "El brand kit no cambia el video: todavía no se aplica a los clips. Cambiarlo es gratis, desde los detalles del proyecto."
+  - **Detener render**, en la cabecera, solo cuando el video se renderiza de nuevo: el primer render no se puede detener, porque ya está pago con la creación del proyecto.
 - **API:**
   - ✅ el pipeline crea un solo clip con el video entero y lo renderiza sin revisión. El resultado es ese clip (`clips[0]`).
   - ✅ se cobra cuando el video se entrega; si el render falla (proyecto `partial`), se devuelve.
   - ✅ un video sin voz (música, gameplay) se edita igual, sin subtítulos.
   - ✅ el archivo no se puede cambiar después de crear (400) y no hay vista previa (409): el render real sale enseguida.
   - ✅ solo se crea con archivo: por link, `POST /api/v1/projects/` da 400 en `project_type`.
-  - ✅ `POST /api/v1/projects/:id/rerender/` vuelve a renderizar los clips con otro estilo. Un pedido que solo cambia el brand kit es 400 `brand_kit_not_rendered` y no reserva nada; con otro cambio, el kit se guarda y el costo es el mismo que sin él.
+  - ✅ `POST /api/v1/projects/:id/rerender/` vuelve a renderizar los clips con otro formato y estilo (`aspect_ratio`, `editing_style`, `render_layout` con sus opciones, `use_facetracking`, `remove_silences` y los subtítulos). La resolución no cambia. Un pedido que solo cambia el brand kit es 400 `brand_kit_not_rendered` y no reserva nada; con otro cambio, el kit se guarda y el costo es el mismo que sin él.
+  - ✅ el proyecto trae `rerender` (`clip_ids` y `seconds`): qué clips renderizaría ahora y cuántos segundos suman. La web estima el costo con eso.
 
 ### E. Publicar
 
@@ -544,18 +578,24 @@ Otras respuestas:
      - El texto "Al publicar, aceptás la confirmación de uso de música de TikTok".
      - Vista previa del clip.
      - El botón Publicar queda deshabilitado hasta elegir la privacidad.
-  5. **Chequeo por red:** una lista corta de lo que cumple el clip para cada red (formato 9:16, duración máxima, texto dentro del límite).
+  5. **Chequeo por red:** una lista corta de lo que cumple el clip para cada red (formato, duración máxima, texto dentro del límite).
+     - **Formato por red:** TikTok e Instagram Reels aceptan 9:16, 1:1 y 16:9; YouTube Shorts, 9:16 y 1:1 (un video horizontal no es un Short). La lista la da la API (`limits.aspect_ratios`), con el recomendado primero.
+     - Un formato que la red acepta pero no recomienda no bloquea: se avisa ("formato 16:9 (TikTok recomienda 9:16: en horizontal se ve con bandas)"). Uno que no acepta sí: "el clip está en 16:9 y YouTube Shorts pide 9:16 o 1:1".
+     - Duración máxima: TikTok 10 min, Instagram Reels 15 min y YouTube Shorts 3 min.
 - **Botón:** **Publicar** o **Programar**. Al terminar se ve un toast y el clip muestra la red como "Programado" o "Publicando".
-- **Estados:** cuenta desconectada o vencida (pedir reconectar) y texto por encima del límite.
+  - Mientras se arma el texto sugerido de un clip que está a la vista, el botón espera con "Preparando el texto sugerido…": no se manda nada todavía.
+  - Lo que sale es lo que la pantalla mostró. Si el texto sugerido llega justo al tocar el botón, no se publica: aparece "Llegó el texto sugerido: revisalo y tocá Publicar de nuevo." (o "Programar").
+  - Si el texto con IA falló y no hay otro, pregunta antes: "¿Publicar sin texto?" (o "¿Programar sin texto?"), con **Publicar sin texto** y **Escribir el texto**. Vale para un clip y para varios.
+- **Estados:** cuenta desconectada o vencida (pedir reconectar), texto por encima del límite, formato que la red no acepta y clip sin renderizar.
 - **Móvil:** el panel ocupa toda la pantalla.
 - **API:**
-  - ✅ `POST /api/v1/scheduled-posts/` (con `draft: true` para el borrador que trae el texto con IA) y `POST /api/v1/scheduled-posts/bulk/` (todo o nada, hasta 60). Aceptan `Idempotency-Key`. Ninguno llama a la red: "Publicar" deja el post `SCHEDULED` para ahora y lo encola el beat (hasta 5 min).
+  - ✅ `POST /api/v1/scheduled-posts/` (con `draft: true` para el borrador que trae el texto con IA) y `POST /api/v1/scheduled-posts/bulk/` (todo o nada, hasta 60). Aceptan `Idempotency-Key`. Ninguno llama a la red: "Publicar" deja el post `SCHEDULED` para ahora y el despachador lo encola enseguida después del pedido (si no, el beat, hasta 5 min).
   - ✅ `PATCH /api/v1/scheduled-posts/:id/` manda un borrador (`publish_at`: fecha o `null`) y `POST .../regenerate-seo/` pide otro texto (`seo_status: "pending"` con el texto anterior hasta que llega el nuevo).
   - ✅ El servidor aplica el plan: programar (`code: "scheduling"`) y una sola red por clip sin crossposting (`code: "crossposting"`).
   - ✅ El beat que despacha los programados (`dispatch-scheduled-posts`, cada 5 min).
-  - ✅ conectar redes (hueco 10): `GET /api/v1/social-accounts/`, `POST .../connect/` y `DELETE .../:platform/`. Publicar mira cada red con la última lectura del proveedor: desconectada o vencida responde 409 `account_not_connected` con la red en el mensaje.
+  - ✅ conectar redes (hueco 10): `GET /api/v1/social-accounts/`, `POST .../connect/` y `DELETE .../:platform/`. Cada cuenta trae sus `limits` (largo del texto, hashtags, duración máxima y `aspect_ratios`). Publicar mira cada red con la última lectura del proveedor: desconectada o vencida responde 409 `account_not_connected` con la red en el mensaje.
   - ✅ el publicador manda lo que muestra la API (`caption` y `hashtags`, del usuario o de la IA) con las opciones de TikTok, guarda el link (`post_url`, nulo mientras TikTok procesa el video) y deja un código de error que la API traduce (`error_code`).
-  - ⚠️ una publicación sin texto propio todavía puede salir antes de que llegue el texto con IA: sale sin texto (en YouTube, con el título del clip).
+  - ✅ una publicación sin texto propio espera el texto con IA: queda `SCHEDULED` y sale cuando el texto se guarda. Si el texto falla o nunca llega, queda `FAILED`: nunca sale vacía. Mandarla sin texto a propósito es `allow_empty_text: true`; sin eso, 400 `post_text_missing`.
   - ✅ cuando el post existe, el SEO se genera solo (señal) y la publicación pasa por la capa de proveedores (hoy Ayrshare).
 
 #### E2. Publicaciones — `/publicaciones`
@@ -623,7 +663,7 @@ Solo Dueño y Admin. El resto ve únicamente el saldo, en la barra.
   - Gastado este mes.
   - Plan actual, con su renovación y **Cambiar plan**.
 - **Gráfico:** consumo por día del mes, con barras por tipo (proyectos, renders y SEO).
-- **API:** ❌ no hay endpoints de wallet ni de transacciones.
+- **API:** ✅ `GET /api/v1/wallet/` (saldos, reservas abiertas con su proyecto y gastado del mes), `GET /api/v1/wallet/usage/` (el gráfico; hoy el SEO se cobra dentro de la creación y su columna llega en 0) y `GET /api/v1/subscription/`.
 
 #### G2. Movimientos
 - **Tabla:** fecha, concepto (con link al proyecto), tipo y monto (+ o −, en Geist Mono).
@@ -639,23 +679,29 @@ Solo Dueño y Admin. El resto ve únicamente el saldo, en la barra.
 | `PENDING` | Pendiente |
 
 - **Filtros:** por tipo y por mes. Se puede exportar a CSV.
-- **API:** ❌.
+- **API:** ✅ `GET /api/v1/transactions/` (paginado, con totales por tipo) y `GET /api/v1/transactions/export/`. Nada escribe todavía una transacción `REFUND`: una reserva que se cae se ve como "Devuelto".
 
 #### G3. Planes
 - **Qué muestra:** igual que A6, con el plan actual marcado.
-  - Subir de plan se aplica al momento.
-  - Bajar de plan se aplica al fin del período, con aviso de qué se pierde.
+  - Pasar a otro plan pago (más caro o más barato) se paga y se aplica al momento, con un mes nuevo: lo que queda del período actual no se descuenta.
+  - Pasar a un plan gratis se aplica al fin del período, con aviso de qué se pierde.
   - Una bajada programada o un pago de plan sin terminar se avisan arriba ("Tu plan pasa a X el …", "Estás pasando al plan X: falta el pago") con el botón **Seguir con {plan actual}**.
 - **Seguir con {plan actual}:** solo cancela lo que el aviso muestra (la bajada, el pago o los dos). Nunca cambia el plan.
   - Si la pantalla quedó vieja (el pago se aprobó en otra pestaña, o empezó otro), no cancela nada: se relee la facturación y se muestra el plan de ahora con un aviso ("Tu plan cambió mientras tanto: ahora estás en el plan X. No cancelamos nada."), nunca "Listo: seguís con …".
   - Si lo que mostraba ya se resolvió en otro lado, la pantalla se pone al día sin aviso.
   - Mientras se confirma el pago al volver del checkout, el botón no aparece: el pago podría estar hecho.
-- **API:** ❌ (PAY-01/02/03 del backlog).
+- **Pasar a otro plan pago es una compra:** va al checkout y vuelve a `/uso/planes?compra=<id>`; el plan cambia cuando el pago se confirma.
+- **API:** ✅ `GET /api/v1/subscription/`, `POST /api/v1/subscription/change/` y `POST /api/v1/subscription/cancel-pending/`. ⚠️ todavía nada cobra la renovación (PAY-02): al terminar el período pago, el workspace pasa al plan por defecto.
 
 #### G4. Comprar tokens
 - **Qué muestra:** 3 paquetes fijos con el precio en moneda local y un campo de cantidad libre.
-- **Al pagar:** se va al checkout del proveedor de pagos y se vuelve a `/uso?compra=ok`, con un toast y el saldo actualizado.
-- **API:** ❌.
+- **Al pagar:** se va al checkout del proveedor de pagos y se vuelve a G5.
+- **API:** ✅ `GET /api/v1/token-packages/`, `POST /api/v1/token-purchases/` y `GET /api/v1/token-purchases/:id/`. El proveedor lo elige `PAYMENTS_PROVIDER`; sin proveedor responde 501 y no crea nada. Con `simulated` (desarrollo y demo) el checkout es `/dev/checkout`, que no cobra.
+
+#### G5. Resultado de la compra — `/uso/comprar/resultado?compra=<id>`
+- **Qué muestra:** el Resumen (G1) con el resultado arriba: "Compra acreditada: +N tokens" con un toast y el saldo actualizado, el pago rechazado, o "Estamos confirmando tu pago." mientras el proveedor responde.
+- **Si el pago era de un plan:** lleva a `/uso/planes?compra=<id>`.
+- **API:** ✅ `GET /api/v1/token-purchases/:id/`.
 
 ### H. Ajustes del workspace — `/ajustes`
 
@@ -666,13 +712,13 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 - **Zona de peligro** (solo el Dueño):
   - Transferir el workspace.
   - Borrar el workspace, escribiendo su nombre para confirmar.
-- **API:** ❌ no hay endpoints de workspace.
+- **API:** ✅ `GET/PATCH/DELETE /api/v1/workspaces/:id/` y `POST /api/v1/workspaces/:id/transfer/` (quien transfiere queda como Admin).
 
 #### H2. Miembros
 - **Tabla:** nombre, email, rol (editable por el Admin) y estado (Activo, Invitación pendiente).
 - **Acciones:** **Invitar** por email con rol, reenviar la invitación, quitar al miembro.
 - **Contador:** "4 de 10 miembros" según `max_members`.
-- **API:** ❌ (el modelo existe).
+- **API:** ✅ `GET /api/v1/workspaces/:id/members/`, `PATCH` y `DELETE .../members/:memberId/`, `POST .../invitations/` y `POST .../invitations/:memberId/resend/`.
 
 #### H3. Redes sociales
 - **Qué muestra:** una fila por red con estado (Conectada como @usuario, Vencida, Sin conectar) y la acción **Conectar**, **Reconectar** o **Desconectar**. Si el plan no incluye conectar redes (Gratis), en lugar de Conectar y Reconectar va el candado con el plan que lo incluye; Desconectar sigue.
@@ -735,7 +781,7 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 ## 6. Diálogos
 
 #### D1. Confirmar costo
-- **Se abre:** antes de renderizar, de volver a renderizar y de comprar extras.
+- **Se abre:** antes de renderizar, de volver a renderizar (un clip, o todo el proyecto con otro formato y estilo) y de reintentar un clip.
 - **Qué muestra:** el detalle (base × resolución + extras − descuento), el total, el saldo después y **Confirmar**.
 
 #### D2. Saldo insuficiente
@@ -781,6 +827,29 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 - **Varias pestañas:** la pestaña del login no borra la sesión guardada, así que otra pestaña con este diálogo abierto conserva su pantalla. Si la sesión desaparece del navegador (se cerró en otra pestaña), el diálogo se cierra y la app va al login.
 - **El email recordado:** el navegador guarda de quién es la sesión (`oc.auth.email`) cuando carga el perfil y lo borra al cerrar sesión. En una computadora compartida, si la persona nunca cerró sesión, su email aparece escrito en el login o en este diálogo cada vez que alguien entra, hasta que alguien inicie o cierre sesión.
 
+#### Detener render
+- **Se abre:** con **Detener render**, el botón que la cabecera del proyecto muestra mientras renderiza. Lo usan Dueño, Admin y Editor.
+- **Qué muestra:** "¿Detener el render?", con **Detener render** y **Seguir renderizando**.
+  - Los clips que todavía no empezaron a renderizarse se detienen y se devuelven sus tokens.
+  - Los que ya se están renderizando terminan y se cobran: un render nunca se corta por la mitad.
+  - Dice cuántos clips hay en cola y cuántos renderizándose.
+- **El botón se ve deshabilitado, con el motivo, cuando no puede detener nada:**
+  - "Los clips ya se están renderizando: terminan y se cobran" (no queda ninguno en cola).
+  - "El primer render del video completo no se puede detener: ya está pago con la creación del proyecto". Un video completo que se renderiza de nuevo sí se detiene, y queda el video anterior.
+- **Al terminar:** un toast dice qué pasó, por ejemplo "Detuviste el render: 3 clips sin renderizar. Te devolvimos 90 tokens." Si quedan clips terminando, la devolución llega cuando termina el último ("Cuando termine te devolvemos unos 90 tokens."). Si el render ya había terminado: "El render ya había terminado."
+- **Después:** un clip detenido que nunca se renderizó queda en Error y se renderiza con **Reintentar** o con "Renderizar todo de nuevo", pagando ese render. La pestaña Actividad lo registra ("Render detenido: N clips sin renderizar. Te devolvimos X tokens.").
+
+#### Renderizar de nuevo con otro formato y estilo
+- **Se abre:** con **Cambiar formato y estilo** en el editor de clip (D4), con el título "Renderizar todo de nuevo", y con "Volver a renderizar con otro estilo" en Resultado (D5).
+- **Qué se elige:** formato (9:16 Vertical, 1:1 Cuadrado o 16:9 Horizontal), estilo de edición, layout (con la esquina de la cámara en PiP, y el color del borde y el texto en Trending), Seguir caras, Quitar silencios y subtítulos (tamaño, posición, color y palabras por línea).
+- **Qué no cambia:** la resolución, el recorte de cada clip y el brand kit.
+- **Aplica a todo el proyecto:** se renderizan de nuevo todos sus clips, cada uno con su recorte guardado. No hay estilo por clip.
+- **Costo:** abajo se ve el costo estimado, que depende de la duración y de la resolución, no del formato ni del estilo. **Ver el costo** pasa a [confirmar costo](#d1-confirmar-costo); si el saldo no alcanza, abre [saldo insuficiente](#d2-saldo-insuficiente).
+- **No deja seguir, y dice por qué:**
+  - Un clip tiene publicaciones programadas o saliendo: "cancelalas o esperá a que salgan antes de cambiar el formato".
+  - La suma de los clips pasa lo que el plan renderiza por vez, con el link **Ver planes**.
+- **Sin cambios:** avisa "Todavía no cambiaste nada: saldría el mismo video."
+
 ---
 
 ## 7. Fuera del MVP (decidido)
@@ -794,7 +863,7 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 - Claves de API para integraciones.
 - App móvil nativa.
 - Landing de marketing (este mapa empieza en Precios y Login).
-- **Herramientas internas** (overrides de moderación, regenerar SEO, re-despachar proyectos): siguen en el admin de Django.
+- **Herramientas internas** (overrides de moderación, re-despachar proyectos): siguen en el admin de Django. La API ya tiene `POST /api/v1/projects/:id/redispatch/`, pero ninguna pantalla lo usa.
 
 ---
 
@@ -805,24 +874,24 @@ Lo que el frontend necesita y hoy no existe, en orden de prioridad. El detalle e
 | # | Qué falta | Pantallas que bloquea | Prioridad |
 |---|---|---|---|
 | 1 | ~~Registro, reenviar la verificación y recuperar contraseña~~ Resuelto: `POST /auth/register/`, `/auth/verify-email/resend/`, `/auth/password-reset/` y `/auth/password-reset/confirm/`. Sigue faltando: el 403 del login para la cuenta sin verificar | A2, A3, A4 | — |
-| 2 | ~~`GET/PATCH /me` con workspaces, rol en cada uno y workspace activo~~ Resuelto (PR #135): `GET/PATCH /me/` y `POST /me/password/`. Cerrar sesión ya está (`POST /auth/logout/`). Siguen faltando los endpoints de workspace (listar, crear, renombrar, borrar, transferir) | Barra, J3, H1, I1 | P1 |
+| 2 | ~~`GET/PATCH /me` con workspaces, rol en cada uno y workspace activo~~ Resuelto (PR #135): `GET/PATCH /me/` y `POST /me/password/`. Cerrar sesión ya está (`POST /auth/logout/`). Los endpoints de workspace también: `GET/POST /workspaces/`, `GET/PATCH/DELETE /workspaces/:id/`, `.../transfer/` y los de miembros | Barra, J3, H1, I1 | — |
 | 3 | ~~Roles aplicados en la API (tabla 1.7)~~ Resuelto: la API aplica los roles sobre el workspace de `X-Workspace-Id` y responde 403 con el motivo | Todas | — |
-| 4 | Wallet y transacciones (`GET /wallet`, `GET /transactions`), con vínculo al proyecto y estado "devuelto" visible | Barra, D1, G1, G2 | P0 |
+| 4 | ~~Wallet y transacciones, con vínculo al proyecto y estado "devuelto" visible~~ Resuelto: `GET /wallet/`, `GET /wallet/usage/`, `GET /transactions/` y `GET /transactions/export/`; cada reserva lleva su proyecto y una que se cae se muestra "Devuelto". Sigue faltando: nada escribe una transacción `REFUND` | Barra, D1, G1, G2 | — |
 | 5 | ~~Link de descarga firmado por clip~~ Resuelto: `GET /clips/:id/download/` | D3, D4 | — |
-| 6 | Endpoint de precios (la fórmula) para el estimado. Los planes ya están: `GET /plans/` | C1, A6, G3 | P0 |
+| 6 | ~~Endpoint de precios (la fórmula) para el estimado~~ Resuelto: `GET /pricing/` y `POST /pricing/estimate/`, además de `GET /plans/` | C1, A6, G3 | — |
 | 7 | ~~Campo `render_resolution` al crear, y alinear el render por defecto con el precio~~ Resuelto: se elige al crear y el render por defecto es 720p, como el precio | C1 | — |
-| 8 | ~~Crear, editar, cancelar y reintentar `ScheduledPost`~~ Resuelto: `POST /scheduled-posts/` y `/bulk/`, `PATCH /scheduled-posts/:id/`, `.../cancel/`, `.../retry/` y `.../regenerate-seo/`, además de listar y ver. Ninguno llama a la red. El publicador ya usa el texto del usuario y las opciones de TikTok, y guarda el link; sigue pendiente esperar el texto con IA antes de salir | E1, E2 | — |
+| 8 | ~~Crear, editar, cancelar y reintentar `ScheduledPost`~~ Resuelto: `POST /scheduled-posts/` y `/bulk/`, `PATCH /scheduled-posts/:id/`, `.../cancel/`, `.../retry/` y `.../regenerate-seo/`, además de listar y ver. Ninguno llama a la red. El publicador ya usa el texto del usuario y las opciones de TikTok, guarda el link y espera el texto con IA antes de salir | E1, E2 | — |
 | 9 | ~~Beat que corra `dispatch_scheduled_posts_batch`~~ Resuelto: `CELERY_BEAT_SCHEDULE` lo corre cada 5 min con el servicio `beat` | E1, E2 | — |
 | 10 | ~~Conectar redes por workspace (Ayrshare)~~ Resuelto: `GET /social-accounts/`, `POST /social-accounts/connect/` y `DELETE /social-accounts/:platform/`. Siguen pendientes: las opciones reales del creador de TikTok y el webhook del proveedor (una cuenta que se desvincula del lado de la red se ve en la próxima lectura) | E1, H3 | — |
 | 11 | ~~Endpoint de clip: renombrar, recortar, volver a renderizar y reintentar~~ Resuelto: `GET/PATCH/DELETE /clips/:id/`, `POST /clips/:id/render/` y `POST /clips/:id/retry/` | D3, D4 | — |
-| 12 | Suscripción, checkout y webhooks de pago (PAY-01/02/03). La lista de planes ya está: `GET /plans/` | G3, G4 | P1 |
+| 12 | ⚠️ Suscripción y compras: ya están `GET /subscription/`, `POST /subscription/change/`, `.../cancel-pending/`, `GET /token-packages/` y `POST /token-purchases/`, con el proveedor de `PAYMENTS_PROVIDER` (en desarrollo y en la demo, el simulado). Falta la pasarela real con sus webhooks y cobrar la renovación (PAY-02) | G3, G4, G5 | P1 |
 | 13 | ~~Invitaciones: crear, reenviar y aceptar~~ Resuelto: `POST /workspaces/:id/invitations/`, `.../invitations/:memberId/resend/`, `POST /invitations/preview/` y `POST /invitations/accept/` | A5, H2 | — |
 | 14 | ~~Paginación y filtro por estado en proyectos~~ Resuelto: `GET /projects/` pagina de a 25, con `status_group`, `search`, `ordering` y `status_counts` | B2 | — |
-| 15 | Tiempos por etapa del pipeline | D1 | P2 |
+| 15 | ~~Tiempos por etapa del pipeline~~ Resuelto: `stage_timings` en `GET /projects/:id/` | D1 | — |
 | 16 | ~~Notificaciones~~ Resuelto: la campana (`GET /notifications/`, `POST /notifications/:id/read/`, `POST /notifications/read-all/`) avisa de listo para revisar, render terminado, proyecto fallido, publicación fallida, saldo bajo y pagos; las preferencias de email: `GET/PATCH /me/notification-preferences/` | J2 | — |
 | 17 | ~~Descargar todo en .zip~~ Resuelto: `POST /projects/:id/clips/download/` | D3 | — |
-| 18 | Tiempo estimado del proceso ("Listo para revisar en ≈ 12 min") | C1, D1 | P2 |
-| 19 | Total reservado del workspace con el detalle por proyecto | G1, barra | P1 |
+| 18 | ~~Tiempo estimado del proceso ("Listo para revisar en ≈ 12 min")~~ Resuelto: `eta_seconds` en `POST /pricing/estimate/` y en el proyecto mientras se procesa | C1, D1 | — |
+| 19 | ~~Total reservado del workspace con el detalle por proyecto~~ Resuelto: `reserved_balance` y `reservations` en `GET /wallet/` | G1, barra | — |
 | 20 | ~~Pipeline propio para `single_edit`: un solo video de salida, sin revisión~~ Resuelto: el video entero es un solo clip que se renderiza sin revisión; solo con archivo subido | C1, D5 | — |
 | 21 | ✅ Envío de los emails transaccionales en texto y HTML simple (verificar, recuperar, invitación, listo para revisar, render terminado, fallo con devolución, publicación fallida, saldo bajo). Faltan las plantillas con el diseño de N1 a N8 | A2–A5, J2, I2 | P1 |
 | 22 | ~~Tope de peso del archivo al subir~~ Resuelto: `MAX_UPLOAD_BYTES` (2 GB, en `GET /pricing/` como `upload_max_size_bytes`). Más pesado es un 413 `file_too_large`, antes de leer el cuerpo y de reservar tokens | C1 | — |
@@ -836,7 +905,7 @@ Están tomadas para poder diseñar. Si alguien no está de acuerdo, se cambian a
 
 1. **Barra superior sin barra lateral.** Hay solo cinco secciones, así que no hace falta más.
 2. **Oscuro por defecto.**
-3. **El editor de clip del MVP solo recorta y renombra.** El estilo se cambia en el proyecto.
+3. **El editor de clip del MVP solo recorta y renombra.** El formato y el estilo son del proyecto: se cambian para todos sus clips, con un render pago, desde el botón **Cambiar formato y estilo** del editor o desde Resultado.
 4. **"Renderizar sin revisar" viene apagado**, así el usuario siempre ve los clips antes de pagar el render.
 5. **Lo que el plan no incluye se muestra bloqueado, no oculto.**
 6. **Al borrar un proyecto no se devuelve lo cobrado.**
@@ -851,7 +920,7 @@ Se agregaron en la segunda ronda del canvas, después de una revisión de diseñ
    - Una fila "Punto de partida" con "Mi última configuración" (la regla de recordar de C1) más Podcast, Gaming, Clase y Vlog. Cada preset define estilo, layout, subtítulos e inteligencia.
    - Estilo, Subtítulos e Inteligencia quedan plegados bajo "Personalizar", con el valor actual a la vista.
    - Ninguna opción del spec se quitó: solo se plegó.
-2. **Tiempo estimado.** El resumen de C1 y la cabecera de D1 muestran "Listo para revisar en ≈ X min". Necesita el hueco 18. La cabecera lo muestra también mientras el proyecto está en cola, y la lista de proyectos (B2) lo resume como "≈ X min". El mismo estimado se escribe igual en las tres pantallas: en segundos por debajo del minuto ("≈ 40 s") y en minutos desde ahí.
+2. **Tiempo estimado.** El resumen de C1 y la cabecera de D1 muestran "Listo para revisar en ≈ X min" (hueco 18, resuelto). La cabecera lo muestra también mientras el proyecto está en cola, y la lista de proyectos (B2) lo resume como "≈ X min". El mismo estimado se escribe igual en las tres pantallas: en segundos por debajo del minuto ("≈ 40 s") y en minutos desde ahí.
 3. **Lista de proyectos (B2).**
    - Filas de alto fijo (72 px).
    - El estado va en una sola línea: la etiqueta de la sección 3 más un texto corto ("Hay mucha demanda. Arranca solo.", "Te devolvimos 1.755 tokens"). El texto completo de la sección 3 queda en el tooltip y en la pantalla del proyecto.
