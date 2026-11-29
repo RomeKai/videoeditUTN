@@ -59,6 +59,39 @@ class AyrshareLinkTests(SimpleTestCase):
 
         self.assertEqual(link, PostLink(failed=True))
 
+    def test_a_failed_video_is_read_whatever_the_top_level_status_says(self):
+        """Review of #218: `status: "error"` on top made it a rejection, and the failure was never seen."""
+        for top in ("error", "success", None):
+            with self.subTest(top=top):
+                body = {"id": "ayr-post-1", "postIds": [{"platform": "tiktok", "id": "failed", "status": "error"}],
+                        "errors": [{"platform": "tiktok", "code": 531, "message": "Texto del proveedor"}]}
+                if top:
+                    body["status"] = top
+
+                link, _ = self.ask(answer(body=body))
+
+                self.assertEqual(link, PostLink(failed=True))
+
+    def test_a_link_is_read_whatever_the_top_level_status_says(self):
+        body = {"status": "error", "postIds": [{"platform": "tiktok", "id": "73", "postUrl": URL, "status": "success"}]}
+
+        link, _ = self.ask(answer(body=body))
+
+        self.assertEqual(link, PostLink(post_url=URL))
+
+    def test_an_error_without_lines_is_still_an_error(self):
+        for body in ({"status": "error", "code": 221, "postIds": []}, {"status": "error", "message": "x"}):
+            with self.subTest(body=body):
+                error, _ = self.ask(answer(200, body))
+                self.assertIsInstance(error, PermanentError)
+
+    def test_an_error_status_with_lines_is_not_read_as_the_post(self):
+        """Only a 2xx is the post: a 4xx or 5xx with `postIds` in its body is the error it says."""
+        body = {"status": "error", "postIds": [{"platform": "tiktok", "id": "failed"}]}
+
+        self.assertIsInstance(self.ask(answer(400, body))[0], PermanentError)
+        self.assertIsInstance(self.ask(answer(503, body))[0], RetryableError)
+
     def test_only_the_line_of_the_posts_network_counts(self):
         body = {"status": "success", "postIds": [{"platform": "instagram", "postUrl": "https://www.instagram.com/reel/x/"}]}
 
@@ -131,6 +164,14 @@ class UploadPostLinkTests(SimpleTestCase):
 
     def test_an_upload_it_no_longer_knows_has_no_link(self):
         self.assertEqual(self.ask({"status": "not_found", "results": []})[0], PostLink())
+
+    def test_an_upload_that_is_not_there_is_not_called_a_missing_profile(self):
+        from apps.integrations.social.errors import PROVIDER_REJECTED
+
+        error, _ = self.ask({"success": False, "message": "Not found"}, status=404)
+
+        self.assertIsInstance(error, PermanentError)
+        self.assertEqual((error.code, error.detail), (PROVIDER_REJECTED, "upload-post http=404 upload not found"))
 
     def test_upload_post_down_is_retryable(self):
         self.assertIsInstance(self.ask(None, status=502)[0], RetryableError)

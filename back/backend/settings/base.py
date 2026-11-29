@@ -786,6 +786,28 @@ SOCIAL_PROFILE_TITLE_PREFIX = env('SOCIAL_PROFILE_TITLE_PREFIX', default='onecre
 SOCIAL_MAX_PROFILES = env.int('SOCIAL_MAX_PROFILES', default=10)
 # A profile no network was ever linked to is deleted after this many days (clean_social_profiles).
 SOCIAL_UNLINKED_PROFILE_DAYS = env.int('SOCIAL_UNLINKED_PROFILE_DAYS', default=7)
+# The TikTok privacy levels this environment lets a post go out with, comma-separated (of
+# PUBLIC_TO_EVERYONE, MUTUAL_FOLLOW_FRIENDS, FOLLOWER_OF_CREATOR, SELF_ONLY). Empty: all of them.
+# A demo that publishes for real sets SELF_ONLY, so nobody publishes publicly by mistake: the API
+# offers only these (`tiktok.privacy_options` of GET /social-accounts/), refuses any other with a
+# 400, and the publisher fails a post that carries another one without calling the provider.
+SOCIAL_TIKTOK_PRIVACY_LEVELS = [
+    level.strip() for level in env.list('SOCIAL_TIKTOK_PRIVACY_LEVELS', default=[]) if level.strip()
+]
+_unknown_privacy_levels = sorted(
+    set(SOCIAL_TIKTOK_PRIVACY_LEVELS)
+    - {'PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'}
+)
+if _unknown_privacy_levels:
+    # A typo must not read as "all of them": this setting is a safety limit.
+    raise ImproperlyConfigured(
+        f"SOCIAL_TIKTOK_PRIVACY_LEVELS has values that are not TikTok privacy levels: {_unknown_privacy_levels}."
+    )
+# How long before its time a post whose AI text is on its way is queued all the same
+# (services/scheduled_posts.holding_for_ai_text). Until then the dispatcher leaves it SCHEDULED, so
+# the text still lands on it. Long enough for the dispatcher to get a turn on a worker that is
+# busy ingesting or rendering; 60 or more turns the hold off (the dispatcher's window is one hour).
+POST_AI_TEXT_HOLD_MINUTES = env.int('POST_AI_TEXT_HOLD_MINUTES', default=30)
 AYRSHARE_API_KEY = env('AYRSHARE_API_KEY', default=None)
 # Ayrshare's API, with its /api path. Change it only to point at a local stand-in (a rehearsal
 # against a fake provider): every call carries AYRSHARE_API_KEY and a Profile-Key, so

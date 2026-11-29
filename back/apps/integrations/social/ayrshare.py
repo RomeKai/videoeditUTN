@@ -225,12 +225,19 @@ class AyrshareProvider(SocialProvider):
         if not external_id:
             return None
         network = NETWORK[platform]
-        body = self._call(
-            'get', f"/history/{quote(str(external_id), safe='')}", 'post_link', profile_key=key,
-            timeout=LINK_TIMEOUT_SECONDS,
+        response = self._send(
+            'get', f"/history/{quote(str(external_id), safe='')}", 'post_link', key, None, LINK_TIMEOUT_SECONDS,
         )
+        body = _json(response) or {}
+        lines = _entry(body).get('postIds')
+        if not (200 <= response.status_code < 300 and isinstance(lines, list) and lines):
+            # Not the post: an error (221, the key, Ayrshare down) or an answer with no lines.
+            body = self._answer(response, 'post_link')
+            lines = _entry(body).get('postIds')
+        # The post, whatever its top-level `status` says: the history of a video the network could
+        # not process may say "error", and its line (`id: "failed"`) is what this call is for.
         line = next(
-            (item for item in _list(_entry(body).get('postIds')) if isinstance(item, dict) and item.get('platform') == network),
+            (item for item in _list(lines) if isinstance(item, dict) and item.get('platform') == network),
             None,
         )
         if line is None:
@@ -242,6 +249,10 @@ class AyrshareProvider(SocialProvider):
     def _call(self, method, path, op, profile_key=None, json=None, unknown_if_maybe_sent=False, timeout=ADMIN_TIMEOUT_SECONDS):
         """A call other than publishing: its answer's body, or the error by HTTP status and Ayrshare's code."""
         response = self._send(method, path, op, profile_key, json, timeout, unknown_if_maybe_sent)
+        return self._answer(response, op, unknown_if_maybe_sent)
+
+    def _answer(self, response, op, unknown_if_maybe_sent=False):
+        """The body of a response that says it worked, or the error it means."""
         body = _json(response) or {}
         codes = _codes([body])
         if 200 <= response.status_code < 300 and body.get('status') != 'error':

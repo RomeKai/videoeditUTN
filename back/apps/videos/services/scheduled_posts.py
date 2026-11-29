@@ -289,21 +289,27 @@ def waiting_for_ai_text(now):
     )
 
 
-# How close to its time a post with an AI text on its way is queued all the same: two runs of the
-# beat, so the run that queues it always comes before its time and its ETA is exact.
-AI_TEXT_HOLD = timedelta(minutes=10)
+def ai_text_hold():
+    """
+    How close to its time a post with an AI text on its way is queued all the same
+    (POST_AI_TEXT_HOLD_MINUTES, 30 by default). The dispatcher shares its worker with ingestion and
+    renders: this is the slack it has to get a turn before the post's time, so the post is queued
+    early and goes out at its exact ETA. Without the hold that slack was up to an hour; ten minutes
+    were too few (review of #218: a busy worker queued the post after its time).
+    """
+    return timedelta(minutes=max(0, settings.POST_AI_TEXT_HOLD_MINUTES))
 
 
 def holding_for_ai_text(now):
     """
     A filter for the dispatcher: posts it leaves SCHEDULED for a later run although they are inside
     its window (the next hour), because an AI text is on its way (seo_request_pending) and their time
-    is more than AI_TEXT_HOLD away. Queued now, their text would be final an hour early, and the
+    is more than ai_text_hold() away. Queued now, their text would be final an hour early, and the
     hashtags the AI adds to a caption of the user's would be thrown away (the #212 review). Unlike
-    waiting_for_ai_text this never delays a post: within AI_TEXT_HOLD of its time (or past it) it is
-    queued with what it has, as before. Until then it stays editable, and the API shows `pending`.
+    waiting_for_ai_text this never delays a post: within ai_text_hold() of its time (or past it) it is
+    queued with what it has, with its exact ETA, as before. Until then it stays editable, and the API shows `pending`.
     """
-    return Q(seo_requested_at__gt=now - seo_request_window(), publish_at__gt=now + AI_TEXT_HOLD)
+    return Q(seo_requested_at__gt=now - seo_request_window(), publish_at__gt=now + ai_text_hold())
 
 
 def publish_lock_key(post_id):
@@ -477,10 +483,16 @@ def _check_duration(clip, platform, index=None):
 
 
 def _check_tiktok(platform, options, index=None):
-    from apps.videos.serializers_social import TIKTOK_PRIVACY_MISSING
+    from apps.videos.serializers_social import TIKTOK_PRIVACY_MISSING, tiktok_privacy_refusal
 
-    if platform == Platform.TIKTOK and not options:
+    if platform != Platform.TIKTOK:
+        return
+    if not options:
         raise PostRefused.invalid('tiktok', TIKTOK_PRIVACY_MISSING, index)
+    # A post stored before this environment limited the levels (a draft sent now, a retry).
+    refusal = tiktok_privacy_refusal(options.get('privacy_level') if isinstance(options, dict) else None)
+    if refusal:
+        raise PostRefused.invalid('tiktok', refusal, index)
 
 
 def _check_has_text(post, allowed, now, index=None):
@@ -923,17 +935,21 @@ def update_post(workspace, post_id, data):
         # never removed by a form that did not show it; one already removed stays removed, so the old
         # tab's edit form, which sends both parts empty as it showed them, does not bring it back.
         replaces = data.get('replaces_ai_text', False)
+        # The AI text the screen could be editing over: the one the post has, or the one on its way.
+        # The panel lets the person write while the text is generated: a part they left empty then
+        # (`replaces_ai_text`) is theirs, and the text that lands later never fills it (review of
+        # #222: a caption typed before the text landed went out with AI hashtags nobody saw).
+        # With neither a text nor a request, `replaces_ai_text` is ignored, as before.
+        on_its_way = seo_request_pending(post, now)
         if 'caption' in data:
             post.caption = data['caption']
-            post.caption_cleared = (
-                not post.caption and bool(post.generated_caption) and (replaces or post.caption_cleared)
-            )
+            over_ai_text = replaces and (bool(post.generated_caption) or on_its_way)
+            post.caption_cleared = not post.caption and (over_ai_text or post.caption_cleared)
             fields += ['caption', 'caption_cleared']
         if 'hashtags' in data:
             post.hashtags = data['hashtags']
-            post.hashtags_cleared = (
-                not post.hashtags and bool(post.generated_hashtags) and (replaces or post.hashtags_cleared)
-            )
+            over_ai_text = replaces and (bool(post.generated_hashtags) or on_its_way)
+            post.hashtags_cleared = not post.hashtags and (over_ai_text or post.hashtags_cleared)
             fields += ['hashtags', 'hashtags_cleared']
         edited = 'caption' in data or 'hashtags' in data
         if edited:

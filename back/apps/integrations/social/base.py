@@ -91,6 +91,20 @@ class TikTokOptions:
         return cls(value['privacy_level'], **{flag: value.get(flag) is True for flag in TIKTOK_FLAGS})
 
 
+def allowed_tiktok_privacy_levels():
+    """
+    The TikTok privacy levels this environment lets a post go out with, in the contract's order:
+    all of them, or the ones of SOCIAL_TIKTOK_PRIVACY_LEVELS (a demo that publishes for real allows
+    only SELF_ONLY). The one rule of what the API offers, what it accepts and what the publisher sends.
+    """
+    from django.conf import settings
+
+    chosen = set(getattr(settings, 'SOCIAL_TIKTOK_PRIVACY_LEVELS', None) or ())
+    if not chosen:
+        return TIKTOK_PRIVACY_LEVELS
+    return tuple(level for level in TIKTOK_PRIVACY_LEVELS if level in chosen)
+
+
 @dataclass(frozen=True)
 class PublishRequest:
     """

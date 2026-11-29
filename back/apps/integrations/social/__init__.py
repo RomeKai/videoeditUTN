@@ -32,6 +32,7 @@ from .base import (  # noqa: F401  (the package's API)
     PublishResult,
     SocialProvider,
     TikTokOptions,
+    allowed_tiktok_privacy_levels,
     idempotency_key,
 )
 from .errors import (  # noqa: F401

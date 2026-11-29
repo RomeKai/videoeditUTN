@@ -61,6 +61,13 @@ class PostLinkHarness(TestCase):
         publish.assert_not_called()  # it never publishes
         return link, result
 
+    def mark_seconds(self, post=None):
+        """How long until the post is asked about again (the in-memory cache of the tests keeps the expiry)."""
+        import time
+
+        key = cache.make_key(tasks._post_link_key((post or self.post).pk))
+        return cache._expire_info[key] - time.time()
+
     def state(self, post=None):
         post = post or self.post
         post.refresh_from_db()
@@ -158,6 +165,46 @@ class FillPostLinksTests(PostLinkHarness):
 
         self.assertEqual(self.state(), (Status.PUBLISHED, None))
         self.assertIn("publish.link_network_failed", "\n".join(logs.output))
+
+    def test_a_failed_video_is_logged_once_and_not_asked_about_again(self):
+        """Review of #218: the warning was written on every ask, about 40 times in the window."""
+        self.run_sweep(PostLink(failed=True))
+
+        # Its mark lasts as long as the window: longer than any pause.
+        self.assertGreater(self.mark_seconds(), tasks.POST_LINK_WINDOW.total_seconds() - 60)
+        with self.assertNoLogs("apps.videos.tasks.social", level="WARNING"):
+            link, _ = self.run_sweep(PostLink(failed=True))
+        link.assert_not_called()
+
+    def test_a_link_that_was_not_stored_is_not_reported_as_filled(self):
+        def moved_meanwhile(profile, platform, external_id):
+            ScheduledPost.objects.filter(pk=self.post.pk).update(status=Status.FAILED)
+            return PostLink(post_url=URL)
+
+        with self.assertLogs("apps.videos.tasks.social", level="INFO") as logs:
+            _, result = self.run_sweep(moved_meanwhile)
+
+        self.assertEqual(result, "Asked 1, filled 0.")
+        self.assertNotIn("publish.link_filled", "\n".join(logs.output))
+        self.assertIn("publish.link_not_stored", "\n".join(logs.output))
+
+    def test_after_a_provider_that_did_not_answer_an_old_post_is_asked_about_on_the_next_run(self):
+        """Review of #218: its mark, taken before the call, cost it up to two hours for a blip."""
+        ScheduledPost.objects.filter(pk=self.post.pk).update(updated_at=timezone.now() - timedelta(hours=30))
+        for failure in (RetryableError(detail="ayrshare http=503"), ValueError("boom")):
+            with self.subTest(failure=type(failure).__name__):
+                cache.clear()
+                self.run_sweep(failure)
+
+                self.assertLessEqual(self.mark_seconds(), tasks.POST_LINK_RETRY_SECONDS)
+                self.assertLess(tasks.POST_LINK_RETRY_SECONDS, 5 * 60)  # shorter than the beat's interval
+
+    def test_a_post_the_provider_refuses_keeps_its_long_pause(self):
+        ScheduledPost.objects.filter(pk=self.post.pk).update(updated_at=timezone.now() - timedelta(hours=30))
+
+        self.run_sweep(PermanentError(PROVIDER_REJECTED, "ayrshare http=400 code=221"))
+
+        self.assertGreater(self.mark_seconds(), 3600)
 
     def test_a_run_asks_about_a_bounded_number_of_posts_newest_first(self):
         older = [self.out(age=timedelta(hours=1 + index), external_id=f"ayr-old-{index}") for index in range(4)]

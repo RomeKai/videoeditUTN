@@ -95,7 +95,7 @@ class RegenerateOverTheUsersCaptionTests(QueuedPostHarness, TestCase):
     def test_a_caption_saved_after_the_regeneration_no_longer_waits(self):
         """The user's text after the request wins over it (_generate_post_metadata keeps it)."""
         self.captioned_post_due_soon()
-        self.set_post(publish_at=timezone.now() + timedelta(minutes=5))  # close to its time: not held (AI_TEXT_HOLD)
+        self.set_post(publish_at=timezone.now() + timedelta(minutes=5))  # close to its time: not held (ai_text_hold)
         self.regenerate()
         response = self.api.patch(
             reverse("scheduled-post-detail", args=[self.post.pk]), {"caption": "Mejor así"}, format="json", **self.headers,
@@ -156,7 +156,7 @@ class HeldUntilItsTimeIsCloseTests(QueuedPostHarness, TestCase):
     """
     Review of #212: a post scheduled within the hour with the person's caption was queued by the next
     run, an hour early, and the hashtags the AI wrote a minute later were thrown away. While its text
-    is on its way it now stays SCHEDULED until its time is close (scheduled_posts.AI_TEXT_HOLD).
+    is on its way it now stays SCHEDULED until its time is close (scheduled_posts.ai_text_hold).
     """
 
     def captioned_post(self, minutes, **fields):
@@ -182,12 +182,35 @@ class HeldUntilItsTimeIsCloseTests(QueuedPostHarness, TestCase):
 
     def test_close_to_its_time_it_is_queued_with_what_it_has(self):
         """Never late because of a text that only adds hashtags."""
-        from apps.videos.services.scheduled_posts import AI_TEXT_HOLD
+        from apps.videos.services.scheduled_posts import ai_text_hold
 
-        self.captioned_post(AI_TEXT_HOLD.total_seconds() / 60 - 1)
+        self.captioned_post(ai_text_hold().total_seconds() / 60 - 1)
 
         self.assertEqual(self.dispatch(), Status.QUEUED)
         self.assertEqual(self.publish(), "Mío")
+
+    def test_it_is_queued_half_an_hour_before_its_time_with_its_exact_eta(self):
+        """Review of #218: ten minutes left the dispatcher no slack on a worker busy with renders."""
+        from apps.videos.services.scheduled_posts import ai_text_hold
+
+        self.assertEqual(ai_text_hold(), timedelta(minutes=30))
+        self.captioned_post(31)
+        self.assertEqual(self.dispatch(), Status.SCHEDULED)
+
+        self.captioned_post(29)
+        with patch.object(upload_to_social_network, "apply_async") as queued:
+            dispatch_scheduled_posts_batch()
+
+        self.post.refresh_from_db()
+        self.assertEqual(self.post.status, Status.QUEUED)
+        queued.assert_called_once_with(args=[self.post.pk], eta=self.post.publish_at)
+
+    def test_the_hold_is_a_setting(self):
+        self.captioned_post(20)
+        with self.settings(POST_AI_TEXT_HOLD_MINUTES=10):
+            self.assertEqual(self.dispatch(), Status.SCHEDULED)
+        with self.settings(POST_AI_TEXT_HOLD_MINUTES=60):  # as long as the dispatcher's window: off
+            self.assertEqual(self.dispatch(), Status.QUEUED)
 
     def test_an_overdue_post_is_queued_with_what_it_has(self):
         self.captioned_post(-5)
@@ -227,6 +250,110 @@ class HeldUntilItsTimeIsCloseTests(QueuedPostHarness, TestCase):
 
         with patch.object(ScheduledPost.objects, "select_for_update", side_effect=regenerar_meanwhile):
             self.assertEqual(self.dispatch(), Status.SCHEDULED)
+
+
+class TypedWhileTheTextIsGeneratedTests(QueuedPostHarness, TestCase):
+    """
+    Review of #222: the panel lets the person write while the AI text is generated. A caption typed
+    then, with no hashtags, went out with the AI hashtags that landed later and the screen never
+    showed. With `replaces_ai_text`, a part left empty while the text is on its way is the person's.
+    """
+
+    def draft_with_its_text_on_its_way(self):
+        self.set_post(status=Status.DRAFT, seo_requested_at=timezone.now())
+        self.assertEqual(self.seo_status()["seo_status"], "pending")
+
+    def save(self, **body):
+        response = self.api.patch(
+            reverse("scheduled-post-detail", args=[self.post.pk]), body, format="json", **self.headers,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.post.refresh_from_db()
+        return response.json()
+
+    def test_typed_then_scheduled_before_the_text_lands_goes_out_exactly_as_typed(self):
+        self.draft_with_its_text_on_its_way()
+        later = timezone.now() + timedelta(days=2)
+
+        shown = self.save(caption="Mi texto", hashtags=[], replaces_ai_text=True, publish_at=later.isoformat())
+        self.assertEqual((shown["status"], shown["caption"], shown["hashtags"]), ("SCHEDULED", "Mi texto", []))
+
+        self.assertEqual(self.run_task(), "SEO Success")  # the text lands on the scheduled post
+        shown = self.seo_status()
+        self.assertEqual((shown["caption"], shown["hashtags"]), ("Mi texto", []))
+        self.assertEqual(shown["generated_hashtags"], TAGS)  # kept apart, never what goes out
+
+        self.set_post(publish_at=timezone.now())
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+        self.assertEqual(self.publish(), "Mi texto")
+
+    def test_typed_then_published_now_goes_out_exactly_as_typed(self):
+        self.draft_with_its_text_on_its_way()
+
+        with patch.object(dispatch_scheduled_posts_batch, "apply_async"):
+            shown = self.save(caption="Mi texto", hashtags=[], replaces_ai_text=True, publish_at=None)
+        self.assertEqual((shown["caption"], shown["hashtags"]), ("Mi texto", []))
+
+        self.run_task()  # whatever the generation does now
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+        self.assertEqual(self.publish(), "Mi texto")
+
+    def test_hashtags_typed_with_no_caption_keep_the_caption_empty(self):
+        self.draft_with_its_text_on_its_way()
+        later = timezone.now() + timedelta(days=2)
+
+        self.save(caption="", hashtags=["mio"], replaces_ai_text=True, publish_at=later.isoformat())
+        self.run_task()
+
+        shown = self.seo_status()
+        self.assertEqual((shown["caption"], shown["hashtags"]), ("", ["mio"]))
+
+    def test_without_the_flag_an_empty_part_still_means_the_ais(self):
+        """A form opened while the text was generated (review of #214) must not erase it."""
+        self.draft_with_its_text_on_its_way()
+        later = timezone.now() + timedelta(days=2)
+
+        self.save(caption="Mi texto", hashtags=[], publish_at=later.isoformat())
+        self.assertEqual(self.run_task(), "SEO Success")
+
+        shown = self.seo_status()
+        self.assertEqual((shown["caption"], shown["hashtags"]), ("Mi texto", TAGS))
+
+    def test_the_flag_with_no_text_and_no_request_is_ignored(self):
+        self.set_post(status=Status.DRAFT, seo_requested_at=None)
+
+        self.save(caption="Mi texto", hashtags=[], replaces_ai_text=True)
+
+        self.assertEqual((self.post.caption_cleared, self.post.hashtags_cleared), (False, False))
+
+    def test_a_request_that_was_lost_is_not_a_text_on_its_way(self):
+        from apps.videos.services.scheduled_posts import seo_request_window
+
+        self.set_post(status=Status.DRAFT, seo_requested_at=timezone.now() - seo_request_window() - timedelta(minutes=1))
+
+        self.save(caption="Mi texto", hashtags=[], replaces_ai_text=True)
+
+        self.assertFalse(self.post.hashtags_cleared)
+
+    def test_a_later_save_without_the_flag_does_not_bring_the_ais_back(self):
+        self.draft_with_its_text_on_its_way()
+        self.save(caption="Mi texto", hashtags=[], replaces_ai_text=True)
+
+        self.save(caption="Mi texto, mejor", hashtags=[])  # a tab of the earlier web app sends both parts
+        self.run_task()
+
+        self.assertEqual(self.seo_status()["hashtags"], [])
+
+    def test_regenerar_brings_the_ai_text_back(self):
+        self.draft_with_its_text_on_its_way()
+        self.save(caption="Mi texto", hashtags=[], replaces_ai_text=True)
+        self.run_task()
+
+        self.regenerate()
+        self.assertEqual(self.run_task(regenerate=True), "SEO Success")
+
+        shown = self.seo_status()
+        self.assertEqual((shown["caption"], shown["hashtags"]), (CAPTION, TAGS))
 
 
 class PublishNowWithACaptionTests(QueuedPostHarness, TestCase):

@@ -328,6 +328,11 @@ def upload_to_social_network(self, post_id):
                     tiktok = social.TikTokOptions.from_post(post.tiktok)
                 except social.PermanentError as exc:
                     failure = exc
+                else:
+                    if tiktok.privacy_level not in social.allowed_tiktok_privacy_levels():
+                        # Scheduled before this environment limited the levels (SOCIAL_TIKTOK_PRIVACY_LEVELS):
+                        # it never goes out wider than the limit, whatever the API accepted then.
+                        failure = social.PermanentError(codes.TIKTOK_OPTIONS_MISSING, 'privacy level not allowed here')
             if failure is not None:
                 post.status = ScheduledPost.Status.FAILED
                 post.error_log = str(failure)
@@ -525,6 +530,9 @@ POST_LINK_CANDIDATES = 500
 # A run stops asking after this long: a provider that answers slowly must not hold the worker
 # (the one that ingests) for the whole batch.
 POST_LINK_RUN_SECONDS = 60
+# After a provider that did not answer (or an unexpected error): asked again on the next run, not
+# after the pause of a post whose provider said «no link yet».
+POST_LINK_RETRY_SECONDS = 4 * 60
 
 
 def _post_link_key(post_id):
@@ -544,6 +552,16 @@ def _post_link_pause(age):
     return 119 * 60
 
 
+def _post_link_mark(post_id, seconds):
+    """The post is not asked about again for ``seconds``, whatever its mark said. Best effort."""
+    from django.core.cache import cache
+
+    try:
+        cache.set(_post_link_key(post_id), 1, seconds)
+    except Exception as exc:
+        logger.warning("publish.link_mark_failed error=%s", type(exc).__name__)
+
+
 @celery_app.task(name='apps.videos.tasks.fill_post_links')
 def fill_post_links():
     """
@@ -559,7 +577,8 @@ def fill_post_links():
       post just asked about is not asked again until _post_link_pause passed (a mark in the
       cache, taken with `add`: two runs at once ask once; with the cache down, nobody asks).
     - A provider that does not answer (or is not configured) is left alone for the rest of the
-      run. Posts sent straight to the network (`publish_route` direct) have no provider to ask.
+      run, and the post it was asked about is asked about again on the next one. A video the
+      network could not process is logged once and not asked about again. Posts sent straight to the network (`publish_route` direct) have no provider to ask.
     """
     from django.core.cache import cache
 
@@ -600,9 +619,11 @@ def fill_post_links():
         try:
             link = social.provider_for(profile).post_link(profile, platform, external_id)
         except social.RetryableError as exc:
-            # The provider is not answering: the rest of its posts wait for the next run.
+            # The provider is not answering: the rest of its posts wait for the next run, and this
+            # one is asked about again soon (its mark was taken for a provider that answers).
             logger.warning("publish.link_unavailable provider=%s detail=%s", profile.provider, exc.detail)
             down.add(profile.provider)
+            _post_link_mark(post_id, POST_LINK_RETRY_SECONDS)
             continue
         except social.SocialProviderError as exc:
             logger.warning(
@@ -614,19 +635,27 @@ def fill_post_links():
             continue
         except Exception as exc:
             logger.error("publish.link_not_read post_id=%s provider=%s error=%s", post_id, profile.provider, type(exc).__name__)
+            _post_link_mark(post_id, POST_LINK_RETRY_SECONDS)
             continue
         if link is None:
             continue  # this provider cannot tell later
         if link.post_url:
             # Only the link, and only on the post as it was read: never a status, never a second link.
-            filled += ScheduledPost.objects.filter(
+            written = ScheduledPost.objects.filter(
                 missing, id=post_id, status=ScheduledPost.Status.PUBLISHED, external_id=external_id,
             ).update(post_url=link.post_url)
-            logger.info("publish.link_filled post_id=%s provider=%s", post_id, profile.provider)
+            if written:
+                filled += 1
+                logger.info("publish.link_filled post_id=%s provider=%s", post_id, profile.provider)
+            else:
+                # It moved on, or got its link, while the provider answered: nothing was written.
+                logger.info("publish.link_not_stored post_id=%s provider=%s", post_id, profile.provider)
         elif link.failed:
-            # The network could not process the video after accepting it. It may still change its
-            # mind (Ayrshare's docs), so the post stays PUBLISHED: this line is for a person to look.
+            # The network could not process the video after accepting it. The post stays PUBLISHED
+            # (a «Reintentar» would publish it again): this line, written once, is for a person to
+            # look. Nobody asks about that post again: its mark lasts as long as the window.
             logger.warning("publish.link_network_failed post_id=%s provider=%s", post_id, profile.provider)
+            _post_link_mark(post_id, int(POST_LINK_WINDOW.total_seconds()))
     logger.info("publish.links_asked asked=%d filled=%d", asked, filled)
     return f"Asked {asked}, filled {filled}."
 
@@ -1006,11 +1035,16 @@ def _generate_post_metadata(task, post, capacity_waited_s, regenerate=False):
     from apps.videos.services.seo_engine import SocialMetadata
 
     pending = _seo_pending_get(post.id)
+    # The clip the text was written for, with the trim it had then: only when this run generated it.
+    # A run that picks up a pending generation (a moderation retry) has not read the clip, and
+    # reading it later can find it gone (deleted with its post while the moderation answered).
+    clip = None
     if pending is None:
         outcome = _generate_social_metadata(task, post, capacity_waited_s, regenerate)
         if isinstance(outcome, str):  # waiting for capacity, or the post already failed
             return outcome
         pending = outcome
+        clip = post.video_clip  # read by _generate_social_metadata: no query here
         _seo_pending_set(post.id, pending)
 
     metadata = SocialMetadata.model_validate(pending)
@@ -1056,11 +1090,11 @@ def _generate_post_metadata(task, post, capacity_waited_s, regenerate=False):
         # Queued or publishing since this run read it (its text is final, _SEO_FROZEN_STATUSES), or its
         # request is over.
         over = served is not None and not ScheduledPost.objects.filter(id=post.id, seo_requested_at__gte=served).exists()
-        if not ScheduledPost.objects.filter(id=post.id).exists():
+        if clip is not None and not ScheduledPost.objects.filter(id=post.id).exists():
             # Its draft was discarded while the model answered: the text is paid for and moderated, so
             # the next draft of this clip and network takes it instead of generating again
             # (scheduled_posts.reusable_ai_text), as with a draft cancelled after its text landed.
-            keep_ai_text(post.video_clip, post.platform, metadata.caption, metadata.hashtags, post.id)
+            keep_ai_text(clip, post.platform, metadata.caption, metadata.hashtags, post.id)
         _seo_pending_clear(post.id)
         _end_seo_request(post.id)
         logger.info("seo.skipped post_id=%s reason=%s", post.id, 'request_over' if over else 'publishing')

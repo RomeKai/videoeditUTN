@@ -408,10 +408,17 @@ class UploadPostProvider(SocialProvider):
         _username(profile)
         if not external_id:
             return None
-        body = self._call(
-            'get', '/api/uploadposts/status', 'post_link', params={'request_id': str(external_id)},
-            timeout=LINK_TIMEOUT_SECONDS,
-        )
+        try:
+            response = self._send(
+                'get', '/api/uploadposts/status', 'post_link', params={'request_id': str(external_id)},
+                timeout=LINK_TIMEOUT_SECONDS,
+            )
+        except _NoAnswer as exc:
+            raise RetryableError(detail=exc.detail, maybe_sent=True) from exc
+        if response.status_code == 404:
+            # The upload, not the profile (what _body_or_raise would call any 404).
+            raise PermanentError(PROVIDER_REJECTED, 'upload-post http=404 upload not found')
+        body = self._body_or_raise(response, 'post_link')
         entry = _entry(body.get('results'), NETWORK[platform])
         if entry is None:
             return PostLink()
