@@ -145,6 +145,54 @@ describe('E1 · Publicar', () => {
   });
 
   it.each([
+    ['el borrador llega con el panel abierto: vuelve «Generando texto…»', false],
+    ['«Publicar» antes de que el borrador llegue', true],
+  ])('escribir y borrar antes de que exista el borrador no deja un texto propio vacío: %s (revisión de #222)', async (_case, submitFirst) => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let asked = false;
+    server.use(
+      // Holds the helper draft's creation, then lets the mocked API answer.
+      http.post('http://localhost:8000/api/v1/scheduled-posts/', async ({ request }) => {
+        if (!((await request.clone().json()) as { draft?: boolean }).draft) return undefined;
+        asked = true;
+        await held;
+        return undefined;
+      }),
+    );
+    const { panel, onClose } = await openPanel([CLIPS.third], undefined, ['TIKTOK']);
+    await waitFor(() => expect(asked).toBe(true));
+    fireEvent.change(within(panel).getByLabelText('Caption'), { target: { value: 'x' } });
+    fireEvent.change(within(panel).getByLabelText('Caption'), { target: { value: '' } });
+    fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
+    const sent: Array<Record<string, unknown>> = [];
+    const listener = ({ request }: { request: Request }) => {
+      if (request.method === 'PATCH') void request.clone().json().then((body: Record<string, unknown>) => sent.push(body));
+    };
+    server.events.on('request:start', listener);
+    if (submitFirst) {
+      fireEvent.click(publishButton());
+      release();
+    } else {
+      release();
+      // The draft arrives pending: the empty text is not the person's, so the panel waits for the AI's.
+      expect(await within(panel).findByText('Generando texto…')).toBeInTheDocument();
+      fireEvent.click(publishButton());
+    }
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
+    server.events.removeListener('request:start', listener);
+    expect(sent).toHaveLength(1);
+    // No empty text of their own goes with it: the backend waits for the AI text.
+    expect(sent[0]).not.toHaveProperty('caption');
+    expect(sent[0]).not.toHaveProperty('hashtags');
+    expect(sent[0]).not.toHaveProperty('replaces_ai_text');
+    finishSeo();
+    const out = db().posts.find((post) => post.video_clip === CLIPS.third && post.platform === 'TIKTOK');
+    expect(out?.caption).toMatch(/^Lo mejor de «/);
+    expect(out?.hashtags.length).toBeGreaterThan(0);
+  });
+
+  it.each([
     ['antes de que el texto de la IA llegue', false],
     ['cuando el texto ya llegó al servidor y el panel todavía no lo leyó', true],
   ])('un caption escrito mientras se genera, programado %s, sale sin los hashtags de la IA que la pantalla nunca mostró (revisión de #222)', async (_when, landed) => {

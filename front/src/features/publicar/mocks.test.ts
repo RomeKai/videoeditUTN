@@ -138,6 +138,19 @@ describe('contrato de publicar: borradores y texto con IA', () => {
     expect(back.hashtags.length).toBeGreaterThan(0);
   });
 
+  it('las dos partes vacías mientras el texto está en camino no marcan nada: el texto de la IA llega igual (revisión de #218)', async () => {
+    const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'YOUTUBE_SHORTS', draft: true } });
+    expect(draft.seo_status).toBe('pending');
+
+    await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: '', hashtags: [], replaces_ai_text: true } });
+    advance(3000);
+
+    const landed = await apiCall(social.getPost, { params: { id: draft.id } });
+    expect(landed.caption).toBe(landed.generated_caption);
+    expect(landed.caption).not.toBe('');
+    expect(landed.hashtags.length).toBeGreaterThan(0);
+  });
+
   it('una pestaña con la web anterior (sin `replaces_ai_text`) no trae de vuelta lo que se quitó (re-revisión de #214)', async () => {
     const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'INSTAGRAM_REELS', draft: true } });
     advance(3000);

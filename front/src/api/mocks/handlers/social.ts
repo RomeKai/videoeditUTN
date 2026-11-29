@@ -375,8 +375,9 @@ export const socialHandlers = [
     // web app sends both parts, empty as it showed them).
     const replaces = Boolean(body.replaces_ai_text);
     // With the AI text still on its way, an empty part sent with `replaces_ai_text` is cleared too: the text that
-    // lands does not fill it (the backend's rule after the review of #222).
-    const awaited = post.seo_status === 'pending';
+    // lands does not fill it (the backend's rule after the review of #222). Not when both parts end up empty:
+    // nothing is the person's, and the post keeps waiting for the AI text instead of going out empty (review of #218).
+    const awaited = post.seo_status === 'pending' && (Boolean(caption) || hashtags.length > 0);
     if (body.caption !== undefined) {
       const cleared = (replaces || Boolean(post._cleared?.caption)) && !body.caption && (Boolean(post.generated_caption) || awaited);
       post._cleared = { ...post._cleared, caption: cleared };

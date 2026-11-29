@@ -165,17 +165,25 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
   );
   const drafts = usePanelDrafts({ clipIds, wanted, enabled: wantsSeo && !submitting });
   const { draftOf } = drafts;
-  const textOf = (clipId: string, platform: Platform): TextValue => {
+  /**
+   * What the person wrote for the pair. An empty text while the draft's AI text is on its way is not theirs:
+   * typed and erased before the helper draft existed (`setText` could not know it would be pending), it would
+   * hide «Generando texto…» and send the post out with an empty text nobody chose (review of #222).
+   * `draft`: the rendered one, or the cache's (`drafts.read`) when submitting.
+   */
+  const ownOf = (clipId: string, platform: Platform, draft = draftOf(clipId, platform)): TextValue | undefined => {
     const own = texts[pairKey(clipId, platform)];
+    if (own && !own.caption && own.hashtags.length === 0 && draft && seoPending(draft) && !hasAiText(draft)) return undefined;
+    return own;
+  };
+  const textOf = (clipId: string, platform: Platform, draft = draftOf(clipId, platform)): TextValue => {
+    const own = ownOf(clipId, platform, draft);
     if (own) return own;
-    const draft = draftOf(clipId, platform);
     return draft ? { caption: draft.caption, hashtags: draft.hashtags } : EMPTY_TEXT;
   };
-  const isGenerating = (clipId: string, platform: Platform): boolean => {
-    const key = pairKey(clipId, platform);
-    const draft = draftOf(clipId, platform);
-    if (texts[key] || !draft || !seoPending(draft)) return false;
-    return !draft.caption || regenerating.has(key);
+  const isGenerating = (clipId: string, platform: Platform, draft = draftOf(clipId, platform)): boolean => {
+    if (ownOf(clipId, platform, draft) || !draft || !seoPending(draft)) return false;
+    return !draft.caption || regenerating.has(pairKey(clipId, platform));
   };
   /**
    * The AI text of the pair failed (`seo_status: 'failed'`) and the text that would go out is empty: the
@@ -189,7 +197,7 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
   };
   const originOf = (clipId: string, platform: Platform): TextOrigin => {
     const draft = draftOf(clipId, platform);
-    if (texts[pairKey(clipId, platform)]) return draft?.generated_caption ? 'edited' : 'manual';
+    if (ownOf(clipId, platform)) return draft?.generated_caption ? 'edited' : 'manual';
     return draft?.generated_caption && draft.caption === draft.generated_caption ? 'ai' : 'manual';
   };
   const setText = (clipId: string, platform: Platform, value: TextValue) => {
@@ -296,8 +304,12 @@ export function PublishPanel({ clipIds, platforms: initialPlatforms, onClose }: 
     const { creates, updates } = buildSubmission({
       pairs,
       dates,
-      textOf,
-      hasText: (clipId, platform) => Boolean(texts[pairKey(clipId, platform)]) || (Boolean(drafts.read(clipId, platform)) && !isGenerating(clipId, platform)),
+      // With the drafts as they are now: one created while this waited is not in this render's `draftOf`.
+      textOf: (clipId, platform) => textOf(clipId, platform, drafts.read(clipId, platform)),
+      hasText: (clipId, platform) => {
+        const draft = drafts.read(clipId, platform);
+        return Boolean(ownOf(clipId, platform, draft)) || (Boolean(draft) && !isGenerating(clipId, platform, draft));
+      },
       draftOf: drafts.read,
       tiktok: tiktokOptions(tiktok, accountOf(accounts, 'TIKTOK')),
       allowEmptyText: (clipId, platform) => allowedKeys.has(pairKey(clipId, platform)),

@@ -940,7 +940,10 @@ def update_post(workspace, post_id, data):
         # (`replaces_ai_text`) is theirs, and the text that lands later never fills it (review of
         # #222: a caption typed before the text landed went out with AI hashtags nobody saw).
         # With neither a text nor a request, `replaces_ai_text` is ignored, as before.
-        on_its_way = seo_request_pending(post, now)
+        # Both parts empty while the text is on its way is not a text of the person's (typed and erased
+        # before the draft's text landed): nothing is marked, so the post keeps waiting for the AI text
+        # (waits_for_ai_text) instead of going out empty without `allow_empty_text` (review of #218).
+        on_its_way = seo_request_pending(post, now) and bool(caption or hashtags)
         if 'caption' in data:
             post.caption = data['caption']
             over_ai_text = replaces and (bool(post.generated_caption) or on_its_way)

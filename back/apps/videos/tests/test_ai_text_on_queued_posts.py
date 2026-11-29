@@ -18,7 +18,9 @@ from rest_framework.test import APIClient
 from apps.integrations.models import SocialProfile
 from apps.integrations.tests.helpers import PUBLISH, PUBLISHED, give_social_profile
 from apps.videos.models import ScheduledPost, VideoClip
+from apps.videos.services.seo_engine import compose_caption
 from apps.videos.tasks import dispatch_scheduled_posts_batch, process_video_seo, upload_to_social_network
+from apps.videos.tasks.social import _fail_seo_post
 from apps.videos.tests.test_publisher import PRESIGN
 from apps.videos.tests.test_seo_regenerate_state import SeoStateHarness
 from apps.videos.tests.test_seo_task import CAPTION, TAGS
@@ -307,6 +309,42 @@ class TypedWhileTheTextIsGeneratedTests(QueuedPostHarness, TestCase):
 
         shown = self.seo_status()
         self.assertEqual((shown["caption"], shown["hashtags"]), ("", ["mio"]))
+
+    def test_both_parts_empty_published_now_waits_for_the_ai_text(self):
+        """Review of #218: typed and erased before the text landed, it went out with `''` and no
+        `allow_empty_text`. Nothing is the person's, so the post waits for the text and goes out with it."""
+        self.draft_with_its_text_on_its_way()
+
+        with patch.object(dispatch_scheduled_posts_batch, "apply_async"):
+            shown = self.save(caption="", hashtags=[], replaces_ai_text=True, publish_at=None)
+        self.assertEqual((shown["status"], shown["seo_status"]), ("SCHEDULED", "pending"))
+        self.assertEqual((self.post.caption_cleared, self.post.hashtags_cleared), (False, False))
+
+        self.assertEqual(self.dispatch(), Status.SCHEDULED)  # waits: it has no text to go out with
+
+        self.assertEqual(self.run_task(), "SEO Success")
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+        self.assertEqual(self.publish(), compose_caption(CAPTION, TAGS))
+
+    def test_both_parts_empty_then_the_text_fails_never_goes_out_empty(self):
+        self.draft_with_its_text_on_its_way()
+        with patch.object(dispatch_scheduled_posts_batch, "apply_async"):
+            self.save(caption="", hashtags=[], replaces_ai_text=True, publish_at=None)
+
+        _fail_seo_post(str(self.post.pk), "seo_generation_failed")
+
+        self.post.refresh_from_db()
+        self.assertEqual(self.post.status, Status.FAILED)
+
+    def test_the_caption_erased_after_the_hashtags_were_removed_waits_too(self):
+        self.draft_with_its_text_on_its_way()
+        self.save(caption="Mi texto", hashtags=[], replaces_ai_text=True)
+
+        with patch.object(dispatch_scheduled_posts_batch, "apply_async"):
+            self.save(caption="", replaces_ai_text=True, publish_at=None)
+
+        self.assertFalse(self.post.caption_cleared)
+        self.assertEqual(self.dispatch(), Status.SCHEDULED)
 
     def test_without_the_flag_an_empty_part_still_means_the_ais(self):
         """A form opened while the text was generated (review of #214) must not erase it."""
