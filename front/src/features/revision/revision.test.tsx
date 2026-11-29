@@ -98,6 +98,12 @@ describe('D2 · Revisión de clips', () => {
     expect(screen.getByRole('button', { name: 'Renderizar 5 clips' })).toBeEnabled();
   });
 
+  it('el reproductor de la revisión se puede ampliar a pantalla completa', async () => {
+    renderScreen(<ReviewScreen projectId={REVIEW} />);
+    const player = await screen.findByRole('group', { name: /^Reproductor: / });
+    expect(within(player).getByRole('button', { name: 'Pantalla completa' })).toBeInTheDocument();
+  });
+
   it('al abrir, el reproductor está en el inicio del clip elegido y el contador lo dice (tiempos del video completo)', async () => {
     renderScreen(<ReviewScreen projectId={REVIEW} />);
     const player = await screen.findByRole('group', { name: /^Reproductor:/ });
@@ -783,6 +789,62 @@ describe('D4 · Editor de clip', () => {
     renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
     const player = await screen.findByRole('group', { name: /^Reproductor: / });
     await waitFor(() => expect(player.querySelector('video')).toHaveAttribute('src', 'https://media.test/videos/clip.mp4?X-Amz-Expires=3600'));
+  });
+
+  it('el render que ya existe se mira directo, sin pedir una vista previa, y se puede ampliar; con el recorte cambiado avisa que es el render anterior', async () => {
+    const user = userEvent.setup();
+    const asked: string[] = [];
+    server.events.on('request:start', ({ request }) => {
+      if (request.url.includes('/preview/')) asked.push(`${request.method} ${new URL(request.url).pathname}`);
+    });
+    editDb((db) => {
+      const clip = db.projects.find((entry) => entry.id === READY)?.clips.find((entry) => entry.id === CLIP);
+      if (!clip) throw new Error('falta el clip');
+      clip.preview_url = 'https://media.test/videos/clip.mp4?X-Amz-Signature=1';
+    });
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const player = await screen.findByRole('group', { name: /^Reproductor: / });
+    await waitFor(() => expect(player.querySelector('video')).toHaveAttribute('src', 'https://media.test/videos/clip.mp4?X-Amz-Signature=1'));
+    expect(within(player).getByRole('button', { name: 'Pantalla completa' })).toBeInTheDocument();
+    expect(within(player).getByText(/^Render actual/)).toBeInTheDocument();
+    expect(screen.getByRole('note')).toHaveTextContent('Estás viendo el render actual.');
+    expect(asked).toEqual([]);
+    // The cut changed: the file on screen is still the old render, and the editor says so and offers the free preview.
+    await user.click(screen.getByRole('button', { name: 'Mover el inicio 0,5 segundos antes' }));
+    expect(screen.getByRole('note')).toHaveTextContent('Estás viendo el render actual. El recorte nuevo se ve cuando termina el render.');
+    expect(screen.getByRole('button', { name: 'Guardar y ver vista previa' })).toBeInTheDocument();
+    expect(asked).toEqual([]);
+    server.events.removeAllListeners();
+  });
+
+  it('con el enlace del render vencido lee el clip de nuevo una sola vez; si el enlace nuevo tampoco anda, lo dice y ofrece «Reintentar»', async () => {
+    const user = userEvent.setup();
+    const setUrl = (url: string) =>
+      editDb((db) => {
+        const clip = db.projects.find((entry) => entry.id === READY)?.clips.find((entry) => entry.id === CLIP);
+        if (!clip) throw new Error('falta el clip');
+        clip.preview_url = url;
+      });
+    setUrl('https://media.test/videos/clip.mp4?X-Amz-Signature=1');
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const video = () => screen.getByRole('group', { name: /^Reproductor: / }).querySelector('video');
+    await waitFor(() => expect(video()).toHaveAttribute('src', 'https://media.test/videos/clip.mp4?X-Amz-Signature=1'));
+    let reads = 0;
+    server.events.on('request:start', ({ request }) => {
+      if (request.method === 'GET' && new URL(request.url).pathname.endsWith(`/clips/${CLIP}/`)) reads += 1;
+    });
+    setUrl('https://media.test/videos/clip.mp4?X-Amz-Signature=2');
+    fireEvent.error(video() as HTMLVideoElement);
+    await waitFor(() => expect(video()).toHaveAttribute('src', 'https://media.test/videos/clip.mp4?X-Amz-Signature=2'));
+    expect(reads).toBe(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.error(video() as HTMLVideoElement);
+    expect(await screen.findByRole('alert')).toHaveTextContent('No pudimos reproducir el render');
+    expect(reads).toBe(1);
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(reads).toBe(2);
+    server.events.removeAllListeners();
   });
 
   it('sin preview_url (null) el reproductor se queda con el dibujo y no arma un video', async () => {
