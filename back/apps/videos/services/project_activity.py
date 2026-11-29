@@ -435,7 +435,9 @@ def stopped_render_text(txn, outcome, whole_video):
     returned = reserved if txn.status == Transaction.Status.FAILED else reserved - txn.amount
     refund = f" Te devolvimos {_tokens(returned)}." if returned > 0 else ""
     if whole_video:
-        return f"Render detenido: el video quedó sin renderizar.{refund}"
+        # Only a render asked for later is stopped: the video it had, if any, stays.
+        what = "quedó el video anterior" if outcome['kept'] else "el video quedó sin renderizar"
+        return f"Render detenido: {what}.{refund}"
     fresh = max(0, outcome['ready'] - outcome['kept'])
     parts = [_plural(outcome['stopped'], 'clip sin renderizar', 'clips sin renderizar')]
     if fresh:

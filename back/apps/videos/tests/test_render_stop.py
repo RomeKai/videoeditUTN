@@ -10,16 +10,18 @@ starts the clip at the same time never both win.
 """
 
 import threading
+import uuid
 from decimal import Decimal
 from io import StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, transaction
 from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
 
 from apps.notifications.models import Notification
 from apps.payments.models import SubscriptionPlan
+from apps.payments.services.wallet_service import reserve_funds
 from apps.users.models import Workspace, WorkspaceMember
 from apps.videos.models import VideoClip, VideoProject
 from apps.videos.services.ai.pipeline_state import PipelineStage
@@ -185,7 +187,126 @@ class StopQueuedAndRunningTests(CapturedTaskFailures, StopHarness, APITestCase):
         self.assertEqual((clip.status, clip.s3_object_key), (DONE, "videos/whole-old.mp4"))
         self.assertEqual(self.state(project), COMPLETED)
         self.assertEqual(self.render_line(project)["description"],
+                         "Render detenido: quedó el video anterior. Te devolvimos 15 tokens.")
+
+    def test_a_failed_whole_video_rendered_again_and_stopped_is_left_without_a_video(self):
+        project, clip = self.whole_video(clip_status=FAILED, stage=PipelineStage.PARTIAL, creation=REFUNDED)
+        response, _delay = self.post(project_url(project, "rerender"))
+        self.assertEqual(response.status_code, 202, response.content[:300])
+
+        response = self.stop(project)
+
+        self.assertEqual((response.data["stopped"], response.data["refunded"]), (1, Decimal("15.00")))
+        self.assertEqual(self.statuses([clip]), [FAILED])
+        self.assertEqual(self.render_line(project)["description"],
                          "Render detenido: el video quedó sin renderizar. Te devolvimos 15 tokens.")
+
+    def test_the_first_render_of_a_whole_video_is_not_stopped(self):
+        """Its creation pays the processing and the render together: stopping it would give the processing back too."""
+        creation = reserve_funds(self.wallet.id, Decimal("25.00"))
+        project = VideoProject.objects.create(
+            workspace=self.workspace, uploaded_by=self.user, title="Entero", source_file="videos/raw/w.mp4",
+            project_type=VideoProject.Type.SINGLE_EDIT, add_subtitles=False,
+            status=VideoProject.Status.RENDERING, pipeline_stage=PipelineStage.RENDER_DISPATCHED,
+            metadata={"priced_duration_s": 30, "duration": 30.0, "reservation_id": str(creation.id)},
+        )
+        clip = VideoClip.objects.create(project=project, title="Entero", start_time=0, end_time=30)
+
+        response = self.stop(project)
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data["code"], "whole_video_first_render")
+        self.assertIn("no se puede detener", response.data["error"])
+        self.assertEqual(self.statuses([clip]), [DRAFT])
+        self.assertEqual(self.state(project), RENDERING_PROJECT)
+        creation.refresh_from_db()
+        self.assertEqual(creation.status, RESERVED)
+        self.assertEqual(self.balances(), (Decimal("75.00"), Decimal("25.00")))
+        self.assertNotIn(RENDER_STOPS_KEY, project.metadata)
+        # Its message still renders it, and the creation is charged whole.
+        self.render_with(clip)
+        creation.refresh_from_db()
+        self.assertEqual((creation.status, creation.amount), (CHARGED, Decimal("25.00")))
+        self.assertEqual(self.statuses([clip]), [DONE])
+
+
+class StopByReservationKindTests(CapturedTaskFailures, StopHarness, APITestCase):
+    """The renders the pipeline pays: the approval of the review and «renderizar sin revisar»."""
+
+    def open_render(self, kind, clips=3):
+        """A project at render_dispatched with DRAFT clips (10 s, 5 tokens each) paid by a reservation still RESERVED."""
+        project = VideoProject.objects.create(
+            workspace=self.workspace, uploaded_by=self.user, title="Abierto", source_file="videos/raw/s.mp4",
+            original_r2_key="videos/1/original/source.mp4", add_subtitles=False,
+            status=VideoProject.Status.RENDERING, pipeline_stage=PipelineStage.RENDER_DISPATCHED,
+            metadata={"duration": 120.0},
+        )
+        rows = [
+            VideoClip.objects.create(project=project, title=f"C{n}", start_time=n * 20, end_time=n * 20 + 10)
+            for n in range(clips)
+        ]
+        txn = reserve_funds(self.wallet.id, Decimal("5.00") * clips)
+        prefix = {"approval": "render", "auto": "auto_render"}[kind]
+        VideoProject.objects.filter(pk=project.pk).update(metadata={
+            **project.metadata, f"{prefix}_reservation_id": str(txn.id),
+            f"{prefix}_clip_ids": [str(clip.pk) for clip in rows], f"{prefix}_seconds": 10.0 * clips,
+        })
+        project.refresh_from_db()
+        return project, rows, txn
+
+    def test_an_approval_with_one_done_one_rendering_that_fails_and_one_queued(self):
+        project, clips, txn = self.open_render("approval")
+        suggested = VideoClip.objects.create(project=project, title="Sugerido", start_time=90, end_time=95, status=DRAFT)
+        self.render_with(clips[0])
+        claim = _claim_clip_for_render(clips[1].pk)
+
+        response = self.stop(project)
+
+        self.assertEqual((response.data["stopped"], response.data["finishing"]), (1, 1))
+        self.assertEqual((response.data["refunded"], response.data["refund_pending"]), (Decimal("0"), Decimal("5.00")))
+        self.assertEqual(self.statuses([*clips, suggested]), [DONE, RENDERING, FAILED, DRAFT])
+        txn.refresh_from_db()
+        self.assertEqual(txn.status, RESERVED)
+
+        # The one that was rendering fails for good (what on_failure writes) and the render closes.
+        VideoClip.objects.filter(pk=clips[1].pk, render_claim_token=claim.token).update(
+            status=FAILED, render_claim_token=None,
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            finalize_project_render(project.pk)
+            finalize_project_render(project.pk)
+
+        txn.refresh_from_db()
+        self.assertEqual((txn.status, txn.amount), (CHARGED, Decimal("5.00")))  # 10 of 30 s
+        self.assertEqual(self.balances(), (Decimal("95.00"), Decimal("0")))
+        self.assertEqual(self.state(project), PARTIAL)
+        expected = "Render detenido: 1 clip sin renderizar, 1 clip listo y 1 con error. Te devolvimos 10 tokens."
+        self.assertEqual(self.render_line(project)["description"], expected)
+        notices = list(Notification.objects.filter(project=project, user=self.user))
+        self.assertEqual([(notice.title, notice.body, notice.reason) for notice in notices],
+                         [("Abierto: terminó el render", expected, "")])
+
+    def test_an_auto_render_all_queued_comes_back_whole_and_can_be_rendered_later(self):
+        project, clips, txn = self.open_render("auto")
+
+        response = self.stop(project)
+
+        self.assertEqual((response.data["stopped"], response.data["finishing"], response.data["refunded"]),
+                         (3, 0, Decimal("15.00")))
+        txn.refresh_from_db()
+        self.assertEqual(txn.status, REFUNDED)
+        self.assertEqual(self.balances(), (Decimal("100.00"), Decimal("0")))
+        self.assertEqual(self.state(project), PARTIAL)
+        self.assertEqual(self.statuses(clips), [FAILED] * 3)
+        self.assertFalse(Notification.objects.filter(project=project).exists())
+
+        again, delay = self.post(project_url(project, "rerender"))
+
+        self.assertEqual(again.status_code, 202, again.content[:300])
+        self.assertEqual(again.data["final_cost"], Decimal("15.00"))
+        self.assertEqual(delay.call_count, 3)
+        self.assertEqual(self.balances(), (Decimal("85.00"), Decimal("15.00")))
+        self.assertEqual(self.statuses(clips), [DRAFT] * 3)
 
 
 class WorkerSkipsStoppedClipTests(CapturedTaskFailures, StopHarness, APITestCase):
@@ -472,7 +593,12 @@ class StopRacesTaskStartTests(CapturedTaskFailures, StopHarness, APITransactionT
             self.assert_one_won(project, clip, bool(rendered), responses[0])
 
     def test_a_stop_that_commits_while_the_worker_is_about_to_claim_wins(self):
-        """The task already read the clip as DRAFT and payable; the stop commits before its claim."""
+        """
+        In sequence, not overlapped: the task already read the clip as DRAFT and
+        payable, the stop commits whole, and only then the task claims. The claim
+        reads the row again and finds nothing. (The overlap of the two
+        transactions is test_the_claim_waits_for_an_open_stop_and_finds_nothing.)
+        """
         from apps.videos.tasks import render as render_module
 
         project, clip = self.one_queued_clip()
@@ -505,8 +631,12 @@ class StopRacesTaskStartTests(CapturedTaskFailures, StopHarness, APITransactionT
         self.assertEqual(rendered, [])
         self.assert_one_won(project, clip, False, responses[0])
 
-    def test_a_stop_that_waits_for_the_claim_finds_the_clip_rendering(self):
-        """The worker holds the clip's row inside its claim; the stop waits for it and leaves the clip alone."""
+    def test_a_stop_after_the_claim_finds_the_clip_rendering(self):
+        """
+        In sequence, not overlapped: the claim already committed and the clip
+        renders when the stop arrives; it reads RENDERING and leaves it alone.
+        (The overlap is test_the_stop_waits_for_an_open_claim_and_finds_the_clip_rendering.)
+        """
         from apps.videos.tasks import render as render_module
 
         project, clip = self.one_queued_clip()
@@ -536,6 +666,94 @@ class StopRacesTaskStartTests(CapturedTaskFailures, StopHarness, APITransactionT
 
         self.assertEqual((responses[0].data["stopped"], responses[0].data["finishing"]), (0, 1))
         self.assert_one_won(project, clip, True, responses[0])
+
+    def test_the_stop_waits_for_an_open_claim_and_finds_the_clip_rendering(self):
+        """
+        True overlap: the worker's claim transaction is open, with the clip's row
+        locked and RENDERING not committed yet. The stop blocks on that row, and
+        when the claim commits it reads RENDERING: nothing stopped, nothing returned.
+        Without the row locks (or the DRAFT guard of its update) it would fail a
+        clip that is rendering.
+        """
+        project, clip = self.one_queued_clip()
+        holding, release = threading.Event(), threading.Event()
+        token = uuid.uuid4()
+
+        def claim_slowly():
+            # _claim_clip_for_render, held open before its commit.
+            try:
+                with transaction.atomic():
+                    VideoClip.objects.select_for_update().filter(pk=clip.pk, status=DRAFT).first()
+                    VideoClip.objects.filter(pk=clip.pk).update(
+                        status=RENDERING, render_claim_token=token, render_unfinished_starts=1,
+                    )
+                    holding.set()
+                    release.wait(20)
+            finally:
+                connection.close()
+
+        worker = threading.Thread(target=claim_slowly)
+        worker.start()
+        self.assertTrue(holding.wait(20))
+        responses = []
+        stopper = self.stop_in_thread(project, responses)
+        stopper.start()
+        stopper.join(1.5)
+        blocked = stopper.is_alive()
+        release.set()
+        worker.join(20)
+        stopper.join(20)
+
+        self.assertTrue(blocked, "the stop did not wait for the claim's row lock")
+        self.assertEqual(responses[0].status_code, 200, responses[0].content[:300])
+        self.assertEqual((responses[0].data["stopped"], responses[0].data["finishing"]), (0, 1))
+        self.assertEqual(responses[0].data["refunded"], Decimal("0"))
+        clip.refresh_from_db()
+        self.assertEqual((clip.status, clip.render_claim_token), (RENDERING, token))
+        self.assertEqual(self.clip_render(project).status, RESERVED)
+        self.assertEqual(self.balances(), (Decimal("95.00"), Decimal("5.00")))
+
+    def test_the_claim_waits_for_an_open_stop_and_finds_nothing(self):
+        """
+        True overlap: the stop's transaction is open after it marked the clip
+        (held while it writes RENDER_STOPS_KEY). The worker's claim blocks on the
+        clip's row, and when the stop commits it finds nothing to claim: nothing
+        rendered, the reservation returned whole.
+        """
+        from apps.videos.tasks import ingestion
+
+        project, clip = self.one_queued_clip()
+        real = ingestion._metadata_with_render_stop
+        marked, release = threading.Event(), threading.Event()
+        rendered, responses = [], []
+
+        def slow(*args, **kwargs):
+            marked.set()
+            release.wait(20)
+            return real(*args, **kwargs)
+
+        def work():
+            try:
+                with patch(RENDER_CLIP, side_effect=lambda *a, **k: rendered.append(a) or True):
+                    render_clip_task.apply(args=[str(clip.pk)])
+            finally:
+                connection.close()
+
+        with patch.object(ingestion, "_metadata_with_render_stop", side_effect=slow):
+            stopper = self.stop_in_thread(project, responses)
+            stopper.start()
+            self.assertTrue(marked.wait(20))
+            worker = threading.Thread(target=work)
+            worker.start()
+            worker.join(1.5)
+            blocked = worker.is_alive()
+            release.set()
+            stopper.join(20)
+            worker.join(20)
+
+        self.assertTrue(blocked, "the claim did not wait for the stop's row lock")
+        self.assertEqual(rendered, [])
+        self.assert_one_won(project, clip, False, responses[0])
 
     def test_two_stops_at_the_same_time_return_the_reservation_once(self):
         project, clips = self.finished(statuses=(FAILED, FAILED))

@@ -889,6 +889,7 @@ class RenderStopResponseSerializer(serializers.Serializer):
 
 
 NOT_RENDERING = "El proyecto no se está renderizando."
+WHOLE_VIDEO_FIRST_RENDER = "El primer render del video completo no se puede detener: ya está pago con la creación del proyecto."
 
 
 class ProjectRenderStopView(_WorkspaceScoped):
@@ -918,21 +919,29 @@ class ProjectRenderStopView(_WorkspaceScoped):
     A stopped clip is never delivered, so its share goes back in that settle,
     once (only a RESERVED transaction is settled): now when nothing is left
     rendering (``refunded``), or when the clips that are rendering finish
-    (``refund_pending``, an estimate: the share of the stopped seconds). A
+    (``refund_pending``, an estimate: the share of the stopped seconds). The
+    first render of a whole video is the exception: its creation reservation
+    pays the processing and the render together, all or nothing, so it is not
+    stopped (409 ``whole_video_first_render``); one rendered again later
+    (CLIP_RENDER) is stopped like any other. A
     clip rendered again that the stop took out goes back to the file it had
     (``_restore_rerendered_clips``); one never rendered stays FAILED and is
     rendered again with a retry or «renderizar todo de nuevo».
 
     200 ``{message, stopped, finishing, refunded, refund_pending,
-    project_status}``; 409 ``{error, code: not_rendering}`` when the project
-    is not rendering (a second click after everything stopped).
+    project_status}``; 409 ``{error, code}``: ``not_rendering`` when the
+    project is not rendering (a second click after everything stopped), or
+    ``whole_video_first_render``.
     """
 
     workspace_actions = {'POST': 'project.review'}
 
     @extend_schema(request=None, responses={
         200: RenderStopResponseSerializer,
-        409: OpenApiResponse(description='El proyecto no se está renderizando: `{ error, code: not_rendering }`.'),
+        409: OpenApiResponse(description=(
+            '`{ error, code }`: `not_rendering` (el proyecto no se está renderizando) o '
+            '`whole_video_first_render` (el primer render de un video completo, pago con su creación, no se detiene).'
+        )),
     })
     def post(self, request, pk):
         from decimal import ROUND_HALF_UP, Decimal
@@ -960,6 +969,11 @@ class ProjectRenderStopView(_WorkspaceScoped):
                     ).order_by('pk')
                 )
                 paying = _open_render_reservation(project, metadata)
+                if paying is not None and paying[1] is None:
+                    # The first render of a whole video is paid by its creation, all or nothing
+                    # with its one clip: stopping it would give back the processing too (and a
+                    # retry would then pay only the render). It is not stopped.
+                    raise _Refused(_error(409, WHOLE_VIDEO_FIRST_RENDER, 'whole_video_first_render'))
                 # Only under a reservation still RESERVED that pays this render. Without one
                 # (an approval from before the clip-by-clip renders, whose drafts are the
                 # suggestions of its review) nothing waits for a worker that would charge it.
@@ -1024,13 +1038,10 @@ class ProjectRenderStopView(_WorkspaceScoped):
         """
         What the stopped clips should give back when the render closes: their
         share of the seconds the reservation priced. An estimate: the settle
-        charges what the clips still rendering deliver. A whole video's
-        creation is all or nothing with its one clip: nothing is pending.
+        charges what the clips still rendering deliver.
         """
         from decimal import Decimal
 
-        if paid is None:
-            return Decimal('0')
         try:
             reserved_seconds = float(metadata.get(paid.seconds_key) or 0)
         except (TypeError, ValueError):
