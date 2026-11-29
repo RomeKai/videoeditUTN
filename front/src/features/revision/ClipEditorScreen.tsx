@@ -16,7 +16,7 @@ import { useIsMobile } from '@/lib/hooks';
 import { NO_ACCESS_REASON } from '@/lib/permissions';
 import { estimateCost, planAllowsResolution } from '@/lib/pricing';
 import { CLIP_STATUS } from '@/lib/project-status';
-import { RerenderDialog, rerenderSeconds } from '@/features/proyecto/RerenderDialog';
+import { RerenderDialog, rerenderPostsBlock, rerenderSeconds } from '@/features/proyecto/RerenderDialog';
 import { useLeaveGuard } from '@/shell/leaveGuard';
 import { LoadError } from '@/shell/LoadError';
 import { usePermissions, usePlan, useSession } from '@/shell/session';
@@ -401,7 +401,14 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
   // The format and the style are the project's: changing them renders every clip again (paid, with its own cost dialog).
   const restyleBlocked =
     gate('project.review').disabledReason ??
-    (projectRendering || clipRendering ? PROJECT_RENDERING_MESSAGE : rerenderSeconds(project) === 0 ? 'Todavía no hay clips renderizados para cambiarles el formato.' : undefined);
+    (projectRendering || clipRendering
+      ? PROJECT_RENDERING_MESSAGE
+      : rerenderSeconds(project) === 0
+        ? 'Todavía no hay clips renderizados para cambiarles el formato.'
+        : // The rerender reads the saved trim: what is on screen and not saved would be left out of a paid render.
+          dirty
+          ? 'Guardá o descartá el recorte antes de cambiar el formato'
+          : rerenderPostsBlock(project));
   const status = CLIP_STATUS[clip.status];
   const renderLabel = estimate ? formatTokens(estimate.total) : '';
   const costLine = estimate ? (

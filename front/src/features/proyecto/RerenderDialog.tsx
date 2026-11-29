@@ -1,16 +1,21 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useId, useState } from 'react';
-import type { AspectRatio, EditingStyle, Layout, PipCorner, Project, RerenderRequest, SubtitlePosition, SubtitleSize } from '@/api/contracts/projects';
+import type { Plan } from '@/api/contracts/billing';
+import type { AspectRatio, Clip, EditingStyle, Layout, PipCorner, Project, RerenderRequest, SubtitlePosition, SubtitleSize } from '@/api/contracts/projects';
+import { ApiError } from '@/api/errors';
 import { usePricing, useRerenderProject, useWallet } from '@/api/hooks';
 import { ConfirmCostDialog, useBillingDialogs } from '@/dialogs';
 import { LAYOUT_HINTS, PIP_CORNERS, SUBTITLE_COLORS, TRENDING_COLORS, TRENDING_TEXT_MAX, WORDS_PER_LINE } from '@/features/proyectos/new-project-config';
 import { BRAND_KIT_RERENDER_NOTE } from '@/lib/brand-kit';
-import { errorMessage } from '@/lib/error-messages';
+import { billedSeconds } from '@/features/revision/lib/time';
+import { errorMessage, planLimitKind } from '@/lib/error-messages';
+import { formatDuration, normalizeHex } from '@/lib/format';
 import { estimateCost } from '@/lib/pricing';
 import { LABELS } from '@/lib/project-status';
 import { usePlan } from '@/shell/session';
-import { Button, Dialog, Field, Input, SegmentedControl, Select, Stepper, Switch, Tokens, useToast } from '@/ui';
+import { Banner, Button, Dialog, Field, Input, SegmentedControl, Select, Stepper, Switch, Tokens, useToast } from '@/ui';
 import { clipDuration } from './model';
 import styles from './ResultScreen.module.css';
 
@@ -48,15 +53,16 @@ export function styleOfProject(project: Project): RerenderStyle {
     editing_style: project.editing_style,
     render_layout: project.render_layout,
     pip_corner: project.pip_corner,
-    trending_color: project.trending_color.toUpperCase(),
+    // #RRGGBB as the contract asks: a color saved another way ('#fff', a name) would not pass the request.
+    trending_color: normalizeHex(project.trending_color, TRENDING_COLORS[0].value),
     trending_text: project.trending_text.slice(0, TRENDING_TEXT_MAX),
     use_facetracking: project.use_facetracking,
     remove_silences: project.remove_silences,
     add_subtitles: project.add_subtitles,
     subtitle_size: project.subtitle_size,
     subtitle_position: project.subtitle_position,
-    subtitle_color: project.subtitle_color.toUpperCase(),
-    subtitle_words_per_segment: project.subtitle_words_per_segment,
+    subtitle_color: normalizeHex(project.subtitle_color, SUBTITLE_COLORS[0].value),
+    subtitle_words_per_segment: Math.max(WORDS_PER_LINE.min, Math.round(project.subtitle_words_per_segment) || WORDS_PER_LINE.min),
   };
 }
 
@@ -94,13 +100,44 @@ export function changesStyle(project: Project, body: RerenderRequest): boolean {
 }
 
 /**
- * Seconds a rerender of the project renders: its one clip in a whole video; in a clips project, the clips that
- * were rendered or failed and the drafts a render already paid for, never a suggestion of the review
- * (ProjectRerenderView).
+ * The clips a rerender of the project renders. The backend says it (`project.rerender`, the rule of
+ * ProjectRerenderView): its one clip in a whole video; in a clips project, the delivered and the failed ones
+ * and the drafts a render paid for and never delivered, never a suggestion of the review. A backend from
+ * before the field: what the clips let us know (a paid draft only shows while it is queued).
  */
-export function rerenderSeconds(project: Pick<Project, 'project_type' | 'clips'>): number {
-  const clips = project.project_type === 'single_edit' ? project.clips : project.clips.filter((clip) => clip.status !== 'draft' || clip.render_queued === true);
-  return clips.reduce((total, clip) => total + clipDuration(clip), 0);
+export function rerenderClipsOf(project: Pick<Project, 'project_type' | 'clips' | 'rerender'>): Clip[] {
+  if (project.rerender) {
+    const ids = new Set(project.rerender.clip_ids);
+    return project.clips.filter((clip) => ids.has(clip.id));
+  }
+  return project.project_type === 'single_edit' ? project.clips : project.clips.filter((clip) => clip.status !== 'draft' || clip.render_queued === true);
+}
+
+/** Seconds a rerender prices: the backend's number when it sends it. */
+export function rerenderSeconds(project: Pick<Project, 'project_type' | 'clips' | 'rerender'>): number {
+  return project.rerender?.seconds ?? rerenderClipsOf(project).reduce((total, clip) => total + clipDuration(clip), 0);
+}
+
+const PENDING_POSTS = ['SCHEDULED', 'QUEUED', 'PROCESSING'];
+
+/**
+ * Why the project cannot be rendered again now, known before asking: a clip with a file has a publication
+ * scheduled or going out (409 `posts_pending`: that post goes out with the file it was confirmed with).
+ */
+export function rerenderPostsBlock(project: Pick<Project, 'project_type' | 'clips' | 'rerender'>): string | undefined {
+  const waiting = rerenderClipsOf(project).filter(
+    (clip) => (clip.s3_object_key || clip.status === 'completed' || clip.status === 'published') && (clip.posts ?? []).some((post) => PENDING_POSTS.includes(post.status)),
+  );
+  const first = waiting[0];
+  if (!first) return undefined;
+  const more = waiting.length - 1;
+  return `Hay publicaciones programadas de «${first.title}»${more > 0 ? ` (y ${more} más)` : ''}: cancelalas o esperá a que salgan antes de cambiar el formato.`;
+}
+
+/** The plan renders up to `max_video_duration_seconds` at once, and a rerender is the sum of its clips (403 `duration`). */
+export function rerenderPlanBlock(seconds: number, plan: Pick<Plan, 'name' | 'max_video_duration_seconds'> | null | undefined): string | undefined {
+  if (!plan || billedSeconds(seconds) <= plan.max_video_duration_seconds) return undefined;
+  return `Tu plan ${plan.name} renderiza hasta ${formatDuration(plan.max_video_duration_seconds)} por vez y esto suma ${formatDuration(billedSeconds(seconds))}. Acortá o borrá clips, o cambiá de plan.`;
 }
 
 export interface RerenderDialogProps {
@@ -114,9 +151,10 @@ export interface RerenderDialogProps {
 /** Cost of rendering `durationSeconds` again at the project's resolution, with the plan's discount. Null until prices load. */
 export function useRerenderEstimate(project: Pick<Project, 'metadata'>, durationSeconds: number) {
   const pricing = usePricing();
-  const { plan } = usePlan();
+  const { plan, isLoading } = usePlan();
   const resolution = project.metadata.render_resolution ?? '720p';
-  const estimate = pricing.data ? estimateCost({ durationSeconds: Math.ceil(durationSeconds), resolution }, pricing.data, plan) : null;
+  // Not before the plan is known: its discount is part of the price, and the number would change on screen.
+  const estimate = pricing.data && !isLoading ? estimateCost({ durationSeconds: billedSeconds(durationSeconds), resolution }, pricing.data, plan) : null;
   return { estimate, resolution, plan, pricing: pricing.data ?? null };
 }
 
@@ -182,6 +220,9 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
   const single = project.project_type === 'single_edit';
   const title = single ? 'Volver a renderizar con otro estilo' : 'Renderizar todo de nuevo';
   const facesForced = style.render_layout === 'active';
+  const postsBlock = rerenderPostsBlock(project);
+  const planBlock = rerenderPlanBlock(seconds, plan);
+  const blocked = postsBlock ?? planBlock;
   const styleOptions = (STYLES.includes(style.editing_style) || style.editing_style !== project.editing_style ? STYLES : [...STYLES, project.editing_style]).map((value) => ({
     value,
     label: LABELS.editing_style[value],
@@ -194,7 +235,7 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
         onClose={close}
         title={single ? 'Volver a renderizar' : 'Renderizar todo de nuevo'}
         subtitle={`${project.title} · ${style.aspect_ratio} · estilo ${LABELS.editing_style[style.editing_style]} · ${LABELS.render_layout[style.render_layout]}`}
-        durationSeconds={Math.ceil(seconds)}
+        durationSeconds={billedSeconds(seconds)}
         resolution={resolution}
         estimate={estimate}
         planName={plan?.name}
@@ -210,7 +251,16 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
               onClose();
             },
             onError: (error) => {
-              if (billing.handleError(error, { concept: 'volver a renderizar' })) close();
+              // Over the plan: the backend's own sentence (it is about these clips), not the one of a new video.
+              if (error instanceof ApiError && error.isPlanLimit) {
+                billing.showPlanLimit({
+                  kind: planLimitKind(error),
+                  detail: error.message,
+                  ...(planLimitKind(error) === 'duration' ? { title: 'Estos clips superan lo que tu plan renderiza por vez' } : {}),
+                  dismissLabel: 'Cerrar',
+                });
+                close();
+              } else if (billing.handleError(error, { concept: 'Costo del render' })) close();
             },
           })
         }
@@ -226,8 +276,8 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
       title={title}
       description={
         single
-          ? 'Se genera el video de nuevo con lo que elijas acá. El recorte y la resolución no cambian.'
-          : 'Se renderizan de nuevo todos los clips del proyecto con lo que elijas acá: el formato y el estilo son del proyecto, no de un clip. Los recortes y la resolución no cambian.'
+          ? 'Se genera el video de nuevo con lo que elijas acá, con el recorte que tiene guardado. La resolución no cambia.'
+          : 'Se renderizan de nuevo todos los clips del proyecto con lo que elijas acá: el formato y el estilo son del proyecto, no de un clip. Cada clip sale con su recorte guardado (si lo cambiaste y no lo renderizaste, sale el nuevo). La resolución no cambia.'
       }
       footer={
         <>
@@ -236,10 +286,10 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
           </Button>
           <Button
             variant="primary"
-            disabled={!estimate || !wallet.data}
+            disabled={!estimate || !wallet.data || Boolean(blocked)}
             data-autofocus
             onClick={() => {
-              if (!estimate || !wallet.data) return;
+              if (!estimate || !wallet.data || blocked) return;
               // The estimate already says it does not fit: straight to "No te alcanza el saldo" (D2).
               if (estimate.total > wallet.data.available_balance) {
                 billing.showInsufficientBalance({ required: estimate.total, concept: 'Costo del render' });
@@ -254,7 +304,8 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
         </>
       }
     >
-      <div className={styles.form}>
+      <div className={styles.formScroll}>
+        <div className={styles.form}>
         <div className={styles.swatchField}>
           <span className={styles.swatchLabel}>Formato</span>
           <SegmentedControl<AspectRatio>
@@ -343,6 +394,24 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
             </div>
           </>
         ) : null}
+        {!changed ? <p className="t-small muted">Todavía no cambiaste nada: saldría el mismo video.</p> : null}
+        {/* The kit is not part of this paid render: no render reads it yet, and the project changes it for free. */}
+        <p className="t-small muted">{BRAND_KIT_RERENDER_NOTE}</p>
+        </div>
+      </div>
+      {postsBlock ? <Banner tone="warn">{postsBlock}</Banner> : null}
+      {!postsBlock && planBlock ? (
+        <Banner
+          tone="warn"
+          action={
+            <Link className="lnk" href="/uso/planes">
+              Ver planes
+            </Link>
+          }
+        >
+          {planBlock}
+        </Banner>
+      ) : null}
         <p className={styles.formCost} aria-live="polite">
           <span>Costo estimado</span>
           {estimate ? <Tokens value={estimate.total} /> : <span className="muted">Calculando…</span>}
@@ -350,10 +419,6 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
             Depende de la duración y de la resolución (<span className="num">{resolution}</span>), no del formato ni del estilo.
           </small>
         </p>
-        {!changed ? <p className="t-small muted">Todavía no cambiaste nada: saldría el mismo video.</p> : null}
-        {/* The kit is not part of this paid render: no render reads it yet, and the project changes it for free. */}
-        <p className="t-small muted">{BRAND_KIT_RERENDER_NOTE}</p>
-      </div>
     </Dialog>
   );
 }

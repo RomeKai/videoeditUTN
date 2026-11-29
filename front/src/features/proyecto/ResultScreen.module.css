@@ -202,6 +202,14 @@
 }
 
 /* «Volver a renderizar» / «Renderizar todo de nuevo» (RerenderDialog). */
+/* The options scroll inside the dialog; the cost and the buttons stay in sight when it opens. */
+.formScroll {
+  max-height: max(180px, calc(90vh - 350px));
+  overflow-y: auto;
+  /* Room for the focus rings of the controls at the edges. */
+  margin: -4px;
+  padding: 4px;
+}
 .formGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

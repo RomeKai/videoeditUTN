@@ -12,7 +12,7 @@ import { formatTime } from '@/lib/format';
 import { ActivityScreen } from './ActivityScreen';
 import { ClipsScreen } from './ClipsScreen';
 import { ProjectShell } from './ProjectShell';
-import { RerenderDialog, rerenderSeconds } from './RerenderDialog';
+import { RerenderDialog, rerenderClipsOf, rerenderPostsBlock, rerenderSeconds } from './RerenderDialog';
 import { ResultScreen } from './ResultScreen';
 import { SummaryScreen } from './SummaryScreen';
 import { projectId, renderScreen, signIn } from './test-utils';
@@ -1224,5 +1224,120 @@ describe('Volver a renderizar: formato, layout, caras y subtítulos', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Los clips del proyecto', hidden: true }));
     expect(rerenderSeconds(project)).toBeGreaterThan(120);
     await waitFor(() => expect(amount()).toBeGreaterThan(oneMinute * 2));
+  });
+
+  describe('en un proyecto de clips', () => {
+    const published = (db: MockDb) => {
+      for (const post of db.posts) if (post.status !== 'PUBLISHED' && post.status !== 'FAILED') post.status = 'PUBLISHED';
+    };
+    /** The dialog over «Vlog Mendoza» as the API serves it now. */
+    async function openClips(edit?: (project: MockProject, db: MockDb) => void) {
+      signIn('estudio-norte');
+      if (edit) change('Vlog Mendoza', edit);
+      const project = await apiCall(getProject, { params: { id: projectId('Vlog Mendoza') } });
+      renderScreen(<RerenderDialog open onClose={() => {}} project={project} />);
+      const dialog = await screen.findByRole('dialog', { name: 'Renderizar todo de nuevo' });
+      return { project, dialog, user: userEvent.setup() };
+    }
+    const shownCost = (dialog: HTMLElement) =>
+      Number(((within(dialog).getByText('Costo estimado').closest('p') as HTMLElement).textContent ?? '').split('Depende')[0]?.replace(/[^\d,]/g, ' ').trim().split(/\s+/)[0]?.replace(',', '.'));
+    const toCost = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) => {
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Ver el costo' })).toBeEnabled());
+      await user.click(within(dialog).getByRole('button', { name: 'Ver el costo' }));
+      return screen.findByRole('dialog', { name: 'Renderizar todo de nuevo' });
+    };
+
+    it('con publicaciones programadas (el proyecto del escenario, sin tocar) avisa de cuáles y no deja seguir', async () => {
+      const { dialog, project } = await openClips();
+      const waiting = project.clips.filter((clip) => (clip.posts ?? []).some((post) => ['SCHEDULED', 'QUEUED', 'PROCESSING'].includes(post.status)));
+      expect(waiting.length).toBeGreaterThan(1);
+      expect(rerenderPostsBlock(project)).toBe(
+        `Hay publicaciones programadas de «${waiting[0]?.title}» (y ${waiting.length - 1} más): cancelalas o esperá a que salgan antes de cambiar el formato.`,
+      );
+      expect(within(dialog).getByText(rerenderPostsBlock(project) as string)).toBeInTheDocument();
+      await waitFor(() => expect(shownCost(dialog)).toBeGreaterThan(0));
+      expect(within(dialog).getByRole('button', { name: 'Ver el costo' })).toBeDisabled();
+    });
+
+    it('el costo estimado es el que reserva el render', async () => {
+      const { user, dialog } = await openClips((_project, db) => published(db));
+      const answers: Array<{ final_cost: string }> = [];
+      server.events.on('response:mocked', ({ request, response }) => {
+        if (request.method === 'POST' && /\/rerender\/$/.test(new URL(request.url).pathname)) void response.clone().json().then((body) => answers.push(body));
+      });
+      await waitFor(() => expect(shownCost(dialog)).toBeGreaterThan(0));
+      const estimate = shownCost(dialog);
+      await user.click(within(dialog).getByRole('button', { name: '1:1 Cuadrado' }));
+      const cost = await toCost(user, dialog);
+      await user.click(within(cost).getByRole('button', { name: 'Renderizar' }));
+      await waitFor(() => expect(answers).toHaveLength(1));
+      expect(Number(answers[0]?.final_cost)).toBe(estimate);
+    });
+
+    it('lo que se renderiza lo dice el backend: un borrador que un render pagó y no entregó cuenta, aunque no esté en cola', async () => {
+      const { project } = await openClips((_project, db) => published(db));
+      const [done, ...rest] = project.clips;
+      const drafts = rest.slice(0, 2).map((clip) => ({ ...clip, status: 'draft' as const, render_queued: false }));
+      const clips = [done as (typeof project.clips)[number], ...drafts];
+      const seconds = clips.reduce((sum, clip) => sum + (clip.end_time - clip.start_time), 0);
+      const paid = { ...project, clips, rerender: { clip_ids: clips.map((clip) => clip.id), seconds } };
+      expect(rerenderClipsOf(paid).map((clip) => clip.id)).toEqual(clips.map((clip) => clip.id));
+      expect(rerenderSeconds(paid)).toBe(seconds);
+      // Only drafts, all paid: there is something to render.
+      const onlyDrafts = { ...project, clips: drafts, rerender: { clip_ids: drafts.map((clip) => clip.id), seconds: 12 } };
+      expect(rerenderSeconds(onlyDrafts)).toBe(12);
+      // A backend from before the field: what the clips say.
+      expect(rerenderClipsOf({ ...paid, rerender: undefined }).map((clip) => clip.id)).toEqual([done?.id]);
+    });
+
+    it('más segundos de los que el plan renderiza por vez: lo dice antes de pasar al costo', async () => {
+      const { dialog } = await openClips((_project, db) => {
+        published(db);
+        for (const plan of db.plans) plan.max_video_duration_seconds = 60;
+      });
+      expect(await within(dialog).findByText(/renderiza hasta 1:00 por vez y esto suma \d+:\d\d\. Acortá o borrá clips, o cambiá de plan\./)).toBeInTheDocument();
+      expect(within(dialog).getByRole('link', { name: 'Ver planes' })).toHaveAttribute('href', '/uso/planes');
+      await waitFor(() => expect(shownCost(dialog)).toBeGreaterThan(0));
+      expect(within(dialog).getByRole('button', { name: 'Ver el costo' })).toBeDisabled();
+    });
+
+    it('un 409 al confirmar (alguien programó una publicación mientras tanto) muestra la frase del proyecto y deja el diálogo', async () => {
+      const { user, dialog } = await openClips((_project, db) => published(db));
+      const cost = await toCost(user, dialog);
+      change('Vlog Mendoza', (_project, db) => {
+        const post = db.posts.find((item) => item.status === 'PUBLISHED');
+        if (post) post.status = 'SCHEDULED';
+      });
+      await user.click(within(cost).getByRole('button', { name: 'Renderizar' }));
+      expect(
+        await within(cost).findByText('Hay clips con publicaciones programadas o en curso: cancelalas o esperá a que se publiquen antes de renderizar todo de nuevo.'),
+      ).toBeInTheDocument();
+      expect(loadDb().projects.find((item) => item.title.startsWith('Vlog Mendoza'))?.status).toBe('completed');
+    });
+
+    it('un 403 por duración al confirmar abre «Límite del plan» con la frase del backend', async () => {
+      const { user, dialog } = await openClips((_project, db) => published(db));
+      const cost = await toCost(user, dialog);
+      const db = loadDb();
+      for (const plan of db.plans) plan.max_video_duration_seconds = 60;
+      saveDb(db);
+      await user.click(within(cost).getByRole('button', { name: 'Renderizar' }));
+      const limit = await screen.findByRole('alertdialog');
+      expect(limit).toHaveTextContent('Tu plan permite renderizar hasta 60 segundos por vez. Acortá los clips o cambiá de plan.');
+      expect(limit).toHaveTextContent('Estos clips superan lo que tu plan renderiza por vez');
+      expect(limit).not.toHaveTextContent('Este video supera');
+      expect(within(limit).queryByRole('button', { name: 'Cambiar opciones' })).toBeNull();
+      expect(within(limit).getByRole('button', { name: 'Cerrar' })).toBeInTheDocument();
+    });
+
+    it('un 402 al confirmar abre «No te alcanza el saldo»', async () => {
+      const { user, dialog } = await openClips((_project, db) => published(db));
+      const cost = await toCost(user, dialog);
+      const db = loadDb();
+      for (const wallet of db.wallets) wallet.available_balance = 1;
+      saveDb(db);
+      await user.click(within(cost).getByRole('button', { name: 'Renderizar' }));
+      expect(await screen.findByRole('alertdialog', { name: /No te alcanza el saldo/ })).toBeInTheDocument();
+    });
   });
 });

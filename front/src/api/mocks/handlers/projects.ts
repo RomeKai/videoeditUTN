@@ -7,6 +7,7 @@ import { adoptProject } from '../hybrid';
 import { priceOf, PRICING, stageStatusFor } from '../seed';
 import { planOf, serializeClip, serializeProject, serializeProjectRow } from '../serialize';
 import { startPaidRender } from '../render';
+import { rerenderClips } from '../rerender';
 import { keepRenderedStyle, normalizeColor, storedStyle, styleValue } from '../style';
 import { addActivity, InsufficientFunds, reserveAutoRender, reserveFunds, serveActivity, startRender } from '../sim';
 import { linkProvider } from '@/features/proyectos/project-view';
@@ -515,7 +516,7 @@ export const projectsHandlers = [
     // While it renders, a second click is the 409 of any render (startPaidRender), not «no cuesta tokens».
     if (kit !== undefined && changes.length === 0 && project.status !== 'rendering') throw new MockHttpError(400, { error: BRAND_KIT_NOT_RENDERED, code: 'brand_kit_not_rendered' });
     // A whole video is its one clip; a clips project, the clips it delivered or failed (never a suggested draft; a draft a render paid for is one of them).
-    const clips = project.project_type === 'single_edit' ? project.clips : project.clips.filter((clip) => clip.status !== 'draft' || clip.render_queued);
+    const clips = rerenderClips(project);
     if (clips.length === 0) throw conflict('El proyecto no tiene clips para renderizar.', 'no_clips');
     const transaction = startPaidRender(db, project, clips, { userId: user.id, description: `Render con otro estilo: ${project.title}`, now, wholeProject: true });
     // This render may fail and leave a clip with its old file: it keeps the style of that file.
