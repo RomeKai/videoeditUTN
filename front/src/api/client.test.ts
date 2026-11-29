@@ -826,6 +826,77 @@ describe('503 y 502 que no son mantenimiento', () => {
   });
 });
 
+describe('un 502, 503 o 504 de un proxy en una escritura', () => {
+  /** What a POST (or a GET) answered `status` with `body` gives: the error, and what the maintenance listener heard. */
+  async function answered(method: 'POST' | 'GET', status: number, body: unknown): Promise<{ seen: boolean[]; error: ApiError }> {
+    setTokens({ access: 'acceso-1', refresh: 'refresh-1' });
+    const seen: boolean[] = [];
+    const off = onMaintenance((active) => seen.push(active));
+    const answer = () => (typeof body === 'string' ? new HttpResponse(body, { status, headers: { 'Content-Type': 'text/html' } }) : HttpResponse.json(body as Record<string, unknown>, { status }));
+    server.use(http.post(`${API_URL}/api/v1/things/`, answer), http.get(`${API_URL}/api/v1/things/:id/`, answer));
+    const error = (await (method === 'POST' ? apiCall(createThing, { body: { name: 'x' } }) : apiCall(getThing, { params: { id: '1' } })).catch((caught: unknown) => caught)) as ApiError;
+    off();
+    return { seen, error };
+  }
+  const GATEWAY_HTML = '<html><body><h1>504 Gateway Time-out</h1></body></html>';
+  const UNKNOWN = 'No recibimos la respuesta. Puede que se haya hecho igual: revisá antes de probar de nuevo.';
+
+  it.each([502, 503, 504])('un POST con %i que no es el JSON de la API puede haberse hecho: no dice «probá de nuevo»', async (status) => {
+    const { error } = await answered('POST', status, GATEWAY_HTML);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.outcomeUnknown).toBe(true);
+    expect(isOutcomeUnknown(error)).toBe(true);
+    expect(errorMessage(error, 'No pudimos crear el proyecto. Probá de nuevo.')).toBe(UNKNOWN);
+  });
+
+  it('también con un cuerpo JSON que no es de la API (sin `error`, `detail` ni `code`) o vacío', async () => {
+    expect((await answered('POST', 502, { message: 'Bad Gateway' })).error.outcomeUnknown).toBe(true);
+    expect((await answered('POST', 504, '')).error.outcomeUnknown).toBe(true);
+  });
+
+  it('un GET con 504 no cambió nada: es el error de siempre', async () => {
+    const { error } = await answered('GET', 504, GATEWAY_HTML);
+    expect(error.outcomeUnknown).toBe(false);
+    expect(errorMessage(error, 'No pudimos cargar esto.')).toBe('No pudimos cargar esto.');
+  });
+
+  it('un 502 o un 503 que dice la API (`error` y `code`) es una negativa: no se hizo', async () => {
+    for (const status of [502, 503]) {
+      const { error } = await answered('POST', status, { error: 'No pudimos abrir la conexión. Probá de nuevo en unos minutos.', code: 'provider_unavailable' });
+      expect(error.outcomeUnknown).toBe(false);
+      expect(errorMessage(error, 'No pudimos abrir la conexión.')).toBe('No pudimos abrir la conexión.');
+    }
+  });
+
+  it('un 500 tampoco: lo contestó Django', async () => {
+    expect((await answered('POST', 500, '<h1>Server Error (500)</h1>')).error.outcomeUnknown).toBe(false);
+  });
+
+  it('en un POST, el 503 de mantenimiento (`{detail}`) gana: pasa a mantenimiento y no dice que puede haberse hecho', async () => {
+    // The middleware answers before any view runs (back/apps/core/maintenance.py): nothing was done.
+    const { seen, error } = await answered('POST', 503, { detail: 'Estamos haciendo mantenimiento. Volvé en un rato.' });
+    expect(seen).toEqual([true]);
+    expect(error.outcomeUnknown).toBe(false);
+  });
+
+  it('en un POST, un 503 que no es JSON es las dos cosas: mantenimiento y resultado incierto', async () => {
+    const { seen, error } = await answered('POST', 503, '<html><body>503 Service Unavailable</body></html>');
+    expect(seen).toEqual([true]);
+    expect(error.outcomeUnknown).toBe(true);
+  });
+
+  it('lee todo de nuevo, como con una escritura que venció', async () => {
+    const client = createQueryClient();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const run = (error: unknown) => new MutationObserver(client, { mutationFn: () => Promise.reject(error) }).mutate().catch(() => undefined);
+    await run(new ApiError(502, 'projects.create', { error: 'No pudimos crear el proyecto.', code: 'storage_unavailable' }, 'POST'));
+    await run(new ApiError(504, 'projects.list', undefined, 'GET'));
+    expect(invalidate).not.toHaveBeenCalled();
+    await run(new ApiError(504, 'projects.create', undefined, 'POST'));
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('toFormData', () => {
   it('arma el formulario como lo espera DRF', () => {
     const file = new File(['x'], 'clase.mp4', { type: 'video/mp4' });

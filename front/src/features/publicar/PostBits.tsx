@@ -7,7 +7,7 @@ import { formatTime } from '@/lib/format';
 import { POST_STATUS } from '@/lib/project-status';
 import { Badge, Icon, NETWORKS, VideoThumb, cx, type IconName, type Tone, type VideoThumbProps } from '@/ui';
 import styles from './Publicaciones.module.css';
-import { shortDay, type PostGroup } from './posts';
+import { UNCONFIRMED_LABEL, mayBeOut, shortDay, type PostGroup } from './posts';
 
 const TONE_CLASS: Record<string, string | undefined> = {
   neutral: styles.stNeutral,
@@ -33,11 +33,11 @@ export function statusIcon(status: PostStatus): IconName {
 }
 
 /** Publication state as a badge: icon and word, never color alone. */
-export function StatusBadge({ status, size }: { status: PostStatus; size?: 'sm' | 'md' }) {
+export function StatusBadge({ status, size, unconfirmed = false }: { status: PostStatus; size?: 'sm' | 'md'; /** A failure that may be out (`mayBeOut`): «Sin confirmar», not «Error». */ unconfirmed?: boolean }) {
   const meta = POST_STATUS[status];
   return (
-    <Badge tone={meta.tone as Tone} icon={statusIcon(status)} size={size}>
-      {meta.label}
+    <Badge tone={unconfirmed ? 'warn' : (meta.tone as Tone)} icon={statusIcon(status)} size={size}>
+      {unconfirmed ? UNCONFIRMED_LABEL : meta.label}
     </Badge>
   );
 }
@@ -54,7 +54,7 @@ export function StatusGlyph({ status, className }: { status: PostStatus; classNa
 
 /** "mar 24 nov, 09:00. El precio se defiende. YouTube: Error; TikTok: Publicado" */
 export function groupLabel(group: PostGroup): string {
-  const states = group.posts.map((post) => `${NETWORKS[post.platform].shortName}: ${POST_STATUS[post.status].label}`).join('; ');
+  const states = group.posts.map((post) => `${NETWORKS[post.platform].shortName}: ${mayBeOut(post) ? UNCONFIRMED_LABEL : POST_STATUS[post.status].label}`).join('; ');
   return `${shortDay(group.at)}, ${formatTime(group.at)}. ${group.title}. ${states}`;
 }
 

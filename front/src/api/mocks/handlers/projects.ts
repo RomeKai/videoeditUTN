@@ -326,6 +326,10 @@ export const projectsHandlers = [
     if (project._reservations.some((id) => db.transactions.find((item) => item.id === id)?.status === 'RESERVED')) {
       throw conflict('El proyecto tiene tokens reservados que todavía no se liquidaron. Probá de nuevo en unos minutos.', 'reservation_open');
     }
+    // As `clips.delete`: a post going out right now would stay in the network with nothing here that knows it.
+    if (db.posts.some((post) => post.clip.project_id === project.id && post.status === 'PROCESSING')) {
+      throw conflict('Una publicación de este proyecto se está subiendo: esperá a que termine para borrarlo.', 'post_processing');
+    }
     db.projects = db.projects.filter((item) => item.id !== project.id);
     // Scheduled publications of its clips go with it; nothing already charged comes back.
     db.posts = db.posts.filter((post) => post.clip.project_id !== project.id);

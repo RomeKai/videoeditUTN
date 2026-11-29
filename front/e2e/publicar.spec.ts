@@ -102,7 +102,8 @@ test.describe('E1 · Publicar y E2 · Publicaciones', () => {
     const atThatTime = page.getByRole('row').filter({ has: page.getByRole('cell', { name: time, exact: true }) });
     await expect(page.getByText(/no salió en TikTok/)).toBeVisible();
     await expect(atThatTime).toHaveCount(0);
-    await page.getByRole('table').getByRole('button', { name: /^Reintentar «/ }).click();
+    // The failed one, by its name: with the clock fixed the one «Publicando» counts as stuck and offers «Reintentar» too.
+    await page.getByRole('table').getByRole('button', { name: 'Reintentar «El formato que sí funcionó» en TikTok' }).click();
     await expect(page.getByText(/^Reintentando «/)).toBeVisible();
     await expect(page.getByText(/no salió en TikTok/)).toBeHidden();
 
