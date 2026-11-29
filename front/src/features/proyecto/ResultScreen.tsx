@@ -152,6 +152,7 @@ export function ResultScreen({ projectId }: { projectId: string }) {
                 duration={duration}
                 captionColor={project.add_subtitles ? project.subtitle_color : undefined}
                 label={`Reproductor: ${project.title}`}
+                fullscreen
               />
             </div>
           ) : (

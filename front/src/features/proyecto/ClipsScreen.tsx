@@ -1,8 +1,10 @@
 'use client';
 
+import { useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import type { Clip, Project } from '@/api/contracts/projects';
-import { useDeleteClip, useDownloadAllClips } from '@/api/hooks';
+import { scopedKey, useDeleteClip, useDownloadAllClips } from '@/api/hooks';
+import { keys } from '@/api/query';
 import { ConfirmDialog, useRetryClipFlow } from '@/dialogs';
 import { downloadUrl } from '@/lib/download';
 import { errorMessage } from '@/lib/error-messages';
@@ -30,6 +32,7 @@ import {
 } from '@/ui';
 import { ActionSheet, type SheetAction } from './ActionSheet';
 import { ClipPreviewDialog } from './ClipPreviewDialog';
+import { ClipWatchDialog, WatchThumbButton } from './ClipWatchDialog';
 import styles from './ClipsScreen.module.css';
 import { clipCounts, clipDuration, clipGroups, describeClip, previewBlockedReason, shortDateTime, sortClips, type ClipDisplay, type ClipFilter } from './model';
 import { useCurrentProject } from './project-context';
@@ -40,6 +43,8 @@ interface TileHandlers {
   onDownload: (clip: Clip) => void;
   onCopyLink: (clip: Clip) => void;
   onPreview: (clip: Clip) => void;
+  /** Opens the rendered file big, with sound. */
+  onWatch: (clip: Clip) => void;
   onRetry: (clip: Clip) => void;
   /** What the retry costs, for the hint of the action ("12,5 tokens"). */
   retryCost: (clip: Clip) => string;
@@ -56,6 +61,8 @@ function useClipActionList(project: Project, handlers: TileHandlers) {
     const actions: SheetAction[] = [];
     if (display.ready) {
       actions.push({ key: 'publish', label: 'Publicar', icon: 'send', primary: true, onSelect: () => handlers.onPublish(clip), ...gate('post.publish') });
+      // The file that is already rendered: free, nothing to wait for.
+      if (clip.preview_url) actions.push({ key: 'watch', label: 'Ver', icon: 'play', hint: 'En grande, con sonido', onSelect: () => handlers.onWatch(clip) });
       actions.push({ key: 'download', label: 'Descargar', icon: 'download', hint: `${resolution} · MP4`, onSelect: () => handlers.onDownload(clip) });
     } else {
       actions.push({
@@ -148,7 +155,9 @@ function ClipTile({ clip, project, actions, display, touch, selecting, picked, o
   const main = byKey('publish') ?? byKey('preview');
   const download = byKey('download');
   const edit = byKey('edit');
-  const more = actions.filter((action) => !['publish', 'preview', 'download', 'edit', 'retry'].includes(action.key) || (action.key === 'preview' && main?.key !== 'preview'));
+  // «Ver» has no icon in the tray (it does not fit in the card): the thumbnail and the phone sheet open it.
+  const watch = byKey('watch');
+  const more = actions.filter((action) => !['publish', 'preview', 'watch', 'download', 'edit', 'retry'].includes(action.key) || (action.key === 'preview' && main?.key !== 'preview'));
   const tray =
     hasThumb && !selecting && !touch ? (
       <div className={styles.tray}>
@@ -193,6 +202,7 @@ function ClipTile({ clip, project, actions, display, touch, selecting, picked, o
             {hovering && clip.preview_url && !isPlaceholderSource(clip.preview_url) && !selecting ? (
               <video className={styles.hoverVideo} src={clip.preview_url} muted loop autoPlay playsInline aria-hidden="true" />
             ) : null}
+            {watch && !selecting ? <WatchThumbButton title={clip.title} onClick={() => watch.onSelect?.()} /> : null}
             {tray}
           </>
         }
@@ -263,6 +273,8 @@ export function ClipsScreen({ projectId }: { projectId: string }) {
   const [picked, setPicked] = useState<string[]>([]);
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [watchId, setWatchId] = useState<string | null>(null);
+  const queryClient = useQueryClient();
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
   const clips = useMemo(() => sortClips(project?.clips ?? []), [project?.clips]);
@@ -273,6 +285,7 @@ export function ClipsScreen({ projectId }: { projectId: string }) {
     onDownload: (clip) => void downloadClip(clip),
     onCopyLink: (clip) => void copyLink(`/proyectos/${projectId}/clips/${clip.id}`),
     onPreview: (clip) => setPreviewId(clip.id),
+    onWatch: (clip) => setWatchId(clip.id),
     // Paid like a render: the cost is confirmed first (dialog D1).
     onRetry: (clip) => retryClip.ask(clip),
     retryCost: (clip) => retryClip.costHint(clip),
@@ -467,6 +480,23 @@ export function ClipsScreen({ projectId }: { projectId: string }) {
         actions={sheetClip ? actionsFor(sheetClip, describeClip(sheetClip, project.status)) : []}
       />
       <ClipPreviewDialog clip={find(previewId)} project={project} onClose={() => setPreviewId(null)} />
+      <ClipWatchDialog
+        clip={find(watchId)}
+        project={project}
+        onClose={() => setWatchId(null)}
+        onRefresh={async (clip) => {
+          const key = scopedKey(keys.projects.detail(projectId));
+          await queryClient.refetchQueries({ queryKey: key, exact: true }, { throwOnError: true });
+          return queryClient.getQueryData<Project>(key)?.clips.find((item) => item.id === clip.id)?.preview_url;
+        }}
+        onDownload={(clip) => void downloadClip(clip)}
+        downloading={watchId !== null && downloadingIds.includes(watchId)}
+        onPublish={(clip) => {
+          setWatchId(null);
+          publish([clip.id]);
+        }}
+        publishDisabledReason={gate('post.publish').disabledReason}
+      />
       {retryClip.dialog}
       <ConfirmDialog
         open={deleting !== null}

@@ -27,8 +27,11 @@ export interface DialogProps {
   /** Icon tile above the title (D2 warn, D5 err…). */
   icon?: IconName;
   iconTone?: 'neutral' | 'warn' | 'err' | 'ok';
-  /** sm 400 · md 480 (kit default) · lg 640 · xl 880 px. */
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  /**
+   * sm 400 · md 480 (kit default) · lg 640 · xl 880 px. fit: as wide as its content and centered, up to the
+   * window; the whole screen on phones (the dialogs that show a video).
+   */
+  size?: 'sm' | 'md' | 'lg' | 'xl' | 'fit';
   /** alertdialog for confirmations and errors that interrupt. */
   role?: 'dialog' | 'alertdialog';
   /** Buttons, right aligned; the primary action goes last. */
@@ -66,7 +69,7 @@ export function Dialog({
   if (!open || !isClient) return null;
   return createPortal(
     <div
-      className={styles.backdrop}
+      className={cx(styles.backdrop, size === 'fit' && styles.backdropFit)}
       onMouseDown={(event) => {
         if (dismissable && event.target === event.currentTarget) onClose();
       }}

@@ -19,8 +19,12 @@ export function serializeClip(db: MockDb, clip: MockClip): Clip {
   void _renderFails;
   void _renderedStyle;
   const project = db.projects.find((item) => item.id === clip.project);
+  // As VideoClipSerializer.get_preview_url: a rendered clip with a file has a link to play it. There is no
+  // real media in the mocks: a `mock:` URL, which <VideoPlayer> shows as its placeholder frame.
+  const rendered = (clip.status === 'completed' || clip.status === 'published') && Boolean(clip.s3_object_key);
   return {
     ...rest,
+    preview_url: clip.preview_url ?? (rendered ? `mock://clips/${clip.id}.mp4` : null),
     style_outdated: project ? styleOutdated(project, clip, db.brandKits) : false,
     posts: db.posts
       .filter((post) => post.video_clip === clip.id)
