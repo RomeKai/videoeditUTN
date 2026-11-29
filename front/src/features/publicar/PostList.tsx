@@ -3,17 +3,17 @@
 import type { Platform } from '@/api/contracts/common';
 import type { ScheduledPost, SocialAccount } from '@/api/contracts/social';
 import { formatDuration, formatTime } from '@/lib/format';
-import { Badge, Button, Card, NETWORKS, NetworkChip, Num, Table, VideoThumb, cx } from '@/ui';
-import { StatusBadge } from './PostBits';
+import { Badge, Button, Card, NETWORKS, NetworkChip, Num, Table, cx } from '@/ui';
+import { PostThumb, StatusBadge } from './PostBits';
 import styles from './Publicaciones.module.css';
-import { accountOf, failureMessage, groupByDay, isStuck, needsReconnect, sameDay, shortDayTitle } from './posts';
+import { accountLabel, failureMessage, groupByDay, isStuck, mayBeOut, needsReconnect, sameDay, shortDayTitle } from './posts';
 
 export interface PostActions {
   open: (post: ScheduledPost, mode?: 'view' | 'edit') => void;
+  /** Retries the post; when it may be out already (`retryMayDuplicate`) it asks first. */
   retry: (post: ScheduledPost) => void;
   askCancel: (post: ScheduledPost) => void;
   reconnect: (platform: Platform) => void;
-  /** Opens the publish panel for the clip (a draft becomes a publication there). */
   /** Opens the publish panel for the clip; with a network, only that one comes ticked. */
   publish: (clipId: string, platform?: Platform, draftId?: string) => void;
   /** Props that disable an action the role cannot do, with its reason. */
@@ -69,16 +69,12 @@ export function RowAction({ post, accounts, actions, touch = false }: { post: Sc
   }
   if (isStuck(post)) {
     return (
-      <Button variant="ghost" size={size} iconLeft="retry" loading={busy} onClick={() => actions.retry(post)} {...actions.publishGate}>
+      <Button variant="ghost" size={size} iconLeft="retry" loading={busy} aria-label={`Reintentar «${post.clip.title}» en ${network}`} onClick={() => actions.retry(post)} {...actions.publishGate}>
         Reintentar
       </Button>
     );
   }
   return null;
-}
-
-function accountName(accounts: SocialAccount[] | undefined, platform: Platform): string {
-  return accountOf(accounts, platform)?.username ?? 'Sin cuenta';
 }
 
 export interface PostListProps {
@@ -97,7 +93,7 @@ export function PostTable({ posts, accounts, now, selectedId, actions }: PostLis
       <thead>
         <tr>
           <th>Clip</th>
-          <th style={{ width: 136 }}>Red</th>
+          <th style={{ width: 160 }}>Red</th>
           <th style={{ width: 64 }}>Hora</th>
           <th style={{ width: 120 }}>Estado</th>
           <th style={{ width: 156 }}>
@@ -128,7 +124,7 @@ export function PostTable({ posts, accounts, now, selectedId, actions }: PostLis
               <tr key={post.id} className={cx(selected && styles.rowSelected)} aria-selected={selected || undefined}>
                 <td>
                   <div className={styles.clipcell}>
-                    <VideoThumb ratio="9:16" xs seed={post.video_clip} className={styles.lthumb} />
+                    <PostThumb clip={post.clip} xs className={styles.lthumb} />
                     <span className={styles.cliptxt}>
                       <button type="button" className={styles.ltitle} aria-expanded={selected} onClick={() => actions.open(post)}>
                         {post.clip.title}
@@ -144,7 +140,10 @@ export function PostTable({ posts, accounts, now, selectedId, actions }: PostLis
                     <NetworkChip platform={post.platform} size="sm" hideName />
                     <span className={styles.netcol}>
                       <span>{NETWORKS[post.platform].shortName}</span>
-                      <span className="t-label subtle">{accountName(accounts, post.platform)}</span>
+                      {/* A long account name is cut, never drawn over the next column: the whole name is in the tooltip. */}
+                      <span className="t-label subtle" title={accountLabel(post, accounts) || undefined}>
+                        {accountLabel(post, accounts)}
+                      </span>
                     </span>
                   </span>
                 </td>
@@ -158,7 +157,7 @@ export function PostTable({ posts, accounts, now, selectedId, actions }: PostLis
                   )}
                 </td>
                 <td>
-                  <StatusBadge status={post.status} />
+                  <StatusBadge status={post.status} unconfirmed={mayBeOut(post)} />
                 </td>
                 <td className={styles.act}>
                   <RowAction post={post} accounts={accounts} actions={actions} />
@@ -196,7 +195,7 @@ export function PostCards({ posts, accounts, now, actions }: PostListProps) {
               return (
                 <li key={post.id} className={styles.mItem}>
                   <button type="button" className={styles.mOpen} aria-label={`Ver el detalle de «${post.clip.title}» en ${network}`} onClick={() => actions.open(post)}>
-                    <VideoThumb ratio="9:16" xs seed={post.video_clip} className={styles.mThumb} />
+                    <PostThumb clip={post.clip} xs className={styles.mThumb} />
                     <span className={styles.mBody}>
                       <span className={styles.mTitle}>{post.clip.title}</span>
                       <span className={styles.mSub}>
@@ -204,14 +203,16 @@ export function PostCards({ posts, accounts, now, actions }: PostListProps) {
                       </span>
                       <span className={styles.mNet}>
                         <NetworkChip platform={post.platform} size="sm" hideName />
-                        {network} · {accountName(accounts, post.platform)}
+                        <span className={styles.mNetName} title={accountLabel(post, accounts) || undefined}>
+                          {[network, accountLabel(post, accounts)].filter(Boolean).join(' · ')}
+                        </span>
                       </span>
                     </span>
                     {post.status === 'DRAFT' ? null : <span className={cx(styles.mTime, 'num')}>{formatTime(post.publish_at)}</span>}
                   </button>
                   {post.status === 'FAILED' ? <p className={styles.mErr}>{failureMessage(post, accounts)}</p> : null}
                   <div className={styles.mFoot}>
-                    <StatusBadge status={post.status} />
+                    <StatusBadge status={post.status} unconfirmed={mayBeOut(post)} />
                     <RowAction post={post} accounts={accounts} actions={actions} touch />
                   </div>
                 </li>

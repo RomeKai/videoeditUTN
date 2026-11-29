@@ -30,8 +30,8 @@ def _other_user(email="otro@test.com"):
 
 
 def _link_token(message):
-    link = next(word for word in message.body.split() if "/verificar?" in word)
-    query = parse_qs(urlparse(link).query)
+    link = next(word for word in message.body.split() if "/verificar#" in word)
+    query = parse_qs(urlparse(link).fragment)
     return query["token"][0], query["siguiente"][0], link
 
 
@@ -56,7 +56,9 @@ def test_a_new_email_waits_for_verification_and_gets_a_link(client, user):
     message = mail.outbox[0]
     assert message.to == [NEW_EMAIL]
     token, next_page, link = _link_token(message)
-    assert link.startswith("http://localhost:3000/verificar?")
+    # In the fragment, which a browser never sends: the token stays out of the web host's access log.
+    assert link.startswith("http://localhost:3000/verificar#")
+    assert urlparse(link).query == ""
     assert next_page == "/perfil"
     assert token
     assert "vence en 24 horas" in message.body
@@ -255,16 +257,22 @@ def test_a_link_of_another_account_never_replaces_the_session(user, purpose):
     assert attacker.email == "atacante@test.com"
 
 
-def test_a_signup_link_verifies_the_account_and_signs_in(user):
+def test_a_signup_link_verifies_the_account_and_signs_in_only_with_its_session(user):
     token = make_token(user, SIGNUP)
 
+    # Another browser (no session, no nonce of the sign-up, see test_register.py): nothing changes.
     response = _verify(token)
 
     assert response.status_code == 200
-    assert set(response.json()) == {"access", "refresh"}
+    assert response.json() == {"signed_in": False}
+    user.refresh_from_db()
+    assert user.is_email_verified is False
+    # With the session of that account the same link verifies and answers a pair, once.
+    again = _verify(token, as_user=user)
+    assert set(again.json()) == {"access", "refresh"}
     user.refresh_from_db()
     assert user.is_email_verified is True
-    assert _verify(token).status_code == 400
+    assert _verify(token, as_user=user).status_code == 400
 
 
 def test_email_changes_are_throttled_but_other_edits_are_not(client, user):

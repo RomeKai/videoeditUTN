@@ -191,13 +191,24 @@ export function isUntouchedDraft(post: Pick<ScheduledPost, 'status' | 'caption' 
 
 /** Text and date can change only before the post is queued. */
 export const isEditable = (status: PostStatus): boolean => status === 'DRAFT' || status === 'SCHEDULED';
-/** A post that has not gone out yet can be cancelled. */
-export const isCancellable = (status: PostStatus): boolean => status === 'DRAFT' || status === 'SCHEDULED' || status === 'QUEUED' || status === 'FAILED';
+/** A post that has not gone out yet can be cancelled, and so can one stuck «Publicando» (it may be public already). */
+export const isCancellable = (post: Pick<ScheduledPost, 'status' | 'updated_at' | 'error_log'>, now: number = Date.now()): boolean =>
+  post.status === 'DRAFT' || post.status === 'SCHEDULED' || post.status === 'QUEUED' || post.status === 'FAILED' || isStuck(post, now);
 
-/** Minutes after which a post still "Publicando" is considered stuck and can be retried. */
-export const STUCK_AFTER_MS = 10 * 60_000;
-export function isStuck(post: Pick<ScheduledPost, 'status' | 'updated_at'>, now: number = Date.now()): boolean {
-  return post.status === 'PROCESSING' && now - new Date(post.updated_at).getTime() > STUCK_AFTER_MS;
+/**
+ * Minutes after which a post still "Publicando" is considered stuck and can be retried: the backend's
+ * POST_STUCK_AFTER (services/scheduled_posts.py), which answers 409 `post_in_flight` before.
+ */
+export const STUCK_AFTER_MS = 15 * 60_000;
+/**
+ * A worker retry on its way («Retry n: …» in `error_log`) can wait hours for a free worker: the backend counts the
+ * post as stuck only after the broker's visibility timeout (4 h) plus the longest countdown (240 s).
+ */
+export const PENDING_RETRY_STUCK_AFTER_MS = (4 * 3600 + 240) * 1000;
+export function isStuck(post: Pick<ScheduledPost, 'status' | 'updated_at' | 'error_log'>, now: number = Date.now()): boolean {
+  if (post.status !== 'PROCESSING') return false;
+  const after = (post.error_log ?? '').startsWith('Retry ') ? PENDING_RETRY_STUCK_AFTER_MS : STUCK_AFTER_MS;
+  return now - new Date(post.updated_at).getTime() > after;
 }
 
 export function accountOf(accounts: SocialAccount[] | undefined, platform: Platform): SocialAccount | undefined {
@@ -209,7 +220,7 @@ export function needsReconnect(post: Pick<ScheduledPost, 'status' | 'platform' |
   if (post.status !== 'FAILED') return false;
   const account = accountOf(accounts, post.platform);
   if (account) return account.status !== 'connected';
-  return post.error_code === 'account_not_connected';
+  return post.error_code === 'account_not_connected' || post.error_code === 'account_expired';
 }
 
 /** Readable reason of a failure; never the raw `error_log`. */
@@ -219,6 +230,40 @@ export function failureMessage(post: Pick<ScheduledPost, 'platform' | 'error_mes
     return `La cuenta de ${NETWORK_NOUN[post.platform]} está ${account.status === 'expired' ? 'vencida' : 'desconectada'}. Reconectala y reintentá.`;
   }
   return post.error_message ?? 'No pudimos publicar el clip. Probá de nuevo.';
+}
+
+/**
+ * A failure that does not say the clip stayed in: the network did not answer in time (`outcome_unknown`) or
+ * says it already has the same post (`duplicate_content`). Nothing on screen may say "no se publicó" then.
+ */
+export const mayBeOut = (post: Pick<ScheduledPost, 'status' | 'error_code'>): boolean =>
+  post.status === 'FAILED' && (post.error_code === 'outcome_unknown' || post.error_code === 'duplicate_content');
+
+/**
+ * A retry that may publish the clip twice: «Reintentar» sends it again under a new key, and this post may be out
+ * already (an uncertain failure, or one stuck «Publicando»). Every «Reintentar» asks before, with the network to check.
+ */
+export const retryMayDuplicate = (post: Pick<ScheduledPost, 'status' | 'error_code' | 'updated_at' | 'error_log'>, now: number = Date.now()): boolean =>
+  mayBeOut(post) || isStuck(post, now);
+
+/** The state word of a failure that may be out: the list and the calendars never call it just «Error». */
+export const UNCONFIRMED_LABEL = 'Sin confirmar';
+
+/** What the account column says when the network has no account connected and the post already went out on one. */
+export const ACCOUNT_GONE = 'Cuenta desconectada';
+export const NO_ACCOUNT = 'Sin cuenta';
+
+/**
+ * The account of a post, for the list and the detail. The API only knows the account connected now: a post
+ * that is already out went out on one, even if the network was disconnected later, so it never says "Sin cuenta".
+ * Empty while the accounts are not known.
+ */
+export function accountLabel(post: Pick<ScheduledPost, 'status' | 'platform'>, accounts: SocialAccount[] | undefined): string {
+  // The accounts are not known (still loading, or the provider did not answer): nothing is said about them.
+  if (!accounts) return '';
+  const username = accountOf(accounts, post.platform)?.username;
+  if (username) return username;
+  return post.status === 'PUBLISHED' ? ACCOUNT_GONE : NO_ACCOUNT;
 }
 
 /** One card of the calendars: the same clip at the same minute, with one state per network. */

@@ -172,12 +172,6 @@ def _upload(api, video_upload, title="Demo"):
     return VideoProject.objects.get(pk=res.data["id"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Bug storage local: con USE_R2=False upload_video devuelve el mismo path "
-           "(no contiene 'temp') y _generate_proxy lo borra en su finally, "
-           "así que proxy_r2_key apunta a un archivo inexistente.",
-)
 def test_local_proxy_file_survives_ingestion(api, wallet_factory, video_upload, fake_ai):
     wallet_factory("100.00")
     project = _upload(api, video_upload)

@@ -13,7 +13,7 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
 export function createQueryClient(): QueryClient {
   const client: QueryClient = new QueryClient({
     mutationCache: new MutationCache({
-      // A write whose answer never came may have been done: everything on screen is read again, so
+      // A write whose answer never came (or came from a gateway, not from the API) may have been done: everything on screen is read again, so
       // the person sees what really happened (the project that was created, the balance) before retrying.
       onError: (error) => {
         if (isOutcomeUnknown(error)) void client.invalidateQueries();

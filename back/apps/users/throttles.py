@@ -1,6 +1,10 @@
 """
-Attempt limits of the endpoints that check a password: the login, the token
-refresh and the account endpoints that ask for `current_password`.
+Attempt limits of the endpoints that check a password: the login (and the
+admin's, with the same counters: apps.users.admin.AdminLoginForm), the token
+refresh and the account endpoints that ask for `current_password`. Also of the
+account endpoints of apps.users.views_auth (sign-up, resend the verification,
+password reset, logout): they say whether an email has an account (sign-up)
+or send emails to the address they get.
 
 Without them a password can be guessed as fast as the server answers. The
 rates are in REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'] and are counted in the
@@ -8,6 +12,7 @@ default cache: per user when signed in, per IP otherwise. While that cache does
 not answer they are counted in this process's memory (LocalFallbackCache,
 LoginFailureGuard), so an outage does not switch the limits off.
 """
+import ipaddress
 import math
 import time
 
@@ -19,23 +24,27 @@ from django.utils.crypto import salted_hmac
 from rest_framework.exceptions import Throttled
 from rest_framework.throttling import BaseThrottle, ScopedRateThrottle
 
+from apps.users.emails import InvalidEmailDomain, normalize_email
+
+
+def too_many_attempts_detail(wait=None):
+    """The sentence of a refused attempt, in Spanish, with the wait (seconds) rounded up."""
+    wait = math.ceil(wait) if wait else None
+    if wait and wait < 120:
+        return f'Demasiados intentos. Probá de nuevo en {wait} segundo{"" if wait == 1 else "s"}.'
+    if wait:
+        return f'Demasiados intentos. Probá de nuevo en {math.ceil(wait / 60)} minutos.'
+    return 'Demasiados intentos. Probá de nuevo más tarde.'
+
 
 class TooManyAttempts(Throttled):
     """429 with a sentence in Spanish: the web app shows it as it comes (`errorMessage`)."""
 
     def __init__(self, wait=None):
-        wait = math.ceil(wait) if wait else None
-        if wait and wait < 120:
-            detail = f'Demasiados intentos. Probá de nuevo en {wait} segundo{"" if wait == 1 else "s"}.'
-        elif wait:
-            minutes = math.ceil(wait / 60)
-            detail = f'Demasiados intentos. Probá de nuevo en {minutes} minutos.'
-        else:
-            detail = 'Demasiados intentos. Probá de nuevo más tarde.'
-        super().__init__(detail=detail)
+        super().__init__(detail=too_many_attempts_detail(wait))
         # Throttled only appends the English "Expected available in..." when it gets the wait,
         # so it is set afterwards: the exception handler still sends Retry-After.
-        self.wait = wait
+        self.wait = math.ceil(wait) if wait else None
 
 
 class SpanishThrottleMixin:
@@ -75,14 +84,90 @@ class LocalFallbackCache:
 local_throttle_history = LocalFallbackCache('attempt-throttles-fallback')
 
 
+def client_ident(request):
+    """
+    Who an "IP" limit counts (DRF's get_ident: REMOTE_ADDR, or X-Forwarded-For
+    with NUM_PROXIES). An IPv6 client usually holds a whole /64 and can take a
+    new address from it for every request, so IPv6 counts by its /64. IPv4
+    (also mapped in IPv6, ``::ffff:10.0.0.1``) counts by its address.
+    """
+    ident = BaseThrottle().get_ident(request)
+    try:
+        address = ipaddress.ip_address(ident)
+    except ValueError:
+        return ident
+    if address.version == 4:
+        return ident
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(ipaddress.ip_network((address, 64), strict=False))
+
+
 class AttemptThrottle(ScopedRateThrottle):
     """
-    ScopedRateThrottle for the endpoints that check a password (login, token
-    refresh, password change, email change): it keeps limiting, per process,
-    while the shared cache is down.
+    ScopedRateThrottle for the endpoints whose attempts are limited: the ones
+    that check a password (login, token refresh, password change, email
+    change), the creation of workspaces and the account endpoints of
+    apps.users.views_auth. It keeps limiting, per process, while the shared
+    cache is down.
     """
 
     cache = local_throttle_history
+
+    def get_ident(self, request):
+        return client_ident(request)
+
+
+EMAIL_SALT = 'apps.users.throttles.email'
+
+
+def email_ident(email):
+    """
+    The key of an email address in a throttle: an HMAC of the address as the
+    login finds it (domain normalized, any case), never the address itself.
+    Every spelling of one email shares it, whether it has an account or not.
+    """
+    try:
+        email = normalize_email(email)
+    except InvalidEmailDomain:
+        email = email.strip()
+    return salted_hmac(EMAIL_SALT, email.upper()).hexdigest()
+
+
+class EmailAttemptThrottle(AttemptThrottle):
+    """
+    Per email address of the body (`email`), not per IP or user: the endpoints
+    that send an email to the address they are given (resend the verification,
+    password reset). Its scope is the view's `email_throttle_scope`, so the
+    same view can also have an AttemptThrottle per IP. It answers the same for
+    an email with or without an account. A body without an email is not
+    counted here (it ends in a 400).
+    """
+
+    scope_attr = 'email_throttle_scope'
+
+    def get_cache_key(self, request, view):
+        data = request.data
+        email = data.get('email') if hasattr(data, 'get') else None
+        if not isinstance(email, str) or not email.strip():
+            return None
+        return self.cache_format % {'scope': self.scope, 'ident': email_ident(email)}
+
+    @classmethod
+    def record(cls, scope, email):
+        """
+        Counts a request of `scope` for `email` that did not come through the
+        view: signing up sends the first verification email, so «reenviar»
+        waits its 60 s from there.
+        """
+        throttle = cls()
+        throttle.scope = scope
+        throttle.rate = throttle.get_rate()
+        throttle.num_requests, throttle.duration = throttle.parse_rate(throttle.rate)
+        key = throttle.cache_format % {'scope': scope, 'ident': email_ident(email)}
+        history = throttle.cache.get(key, [])
+        history.insert(0, throttle.timer())
+        throttle.cache.set(key, history, throttle.duration)
 
 
 class EmailChangeThrottle(AttemptThrottle):
@@ -142,7 +227,11 @@ class LoginFailureGuard:
 
     Each attempt is counted before the password is checked, with the cache's
     atomic add + incr (an INCR in Redis), and given back if it did not fail:
-    simultaneous attempts cannot all slip under the limit. The windows are
+    simultaneous attempts cannot all slip under the limit. An attempt that a
+    window refuses is given back in every window too: it checks no password.
+    Otherwise the attempts one IP keeps sending while its window refuses them
+    would fill the account's window, and lock the owner out from everywhere
+    (and, through the admin, every staff account) for the hour. The windows are
     fixed (they start at multiples of their length), so right at the border
     up to twice the limit can go through in a short time.
 
@@ -162,7 +251,7 @@ class LoginFailureGuard:
     def __init__(self, request, email):
         account = self.account_key(email)
         self.has_account = account.startswith('user:')
-        ip = BaseThrottle().get_ident(request) or ''
+        ip = client_ident(request) or ''
         rates = settings.LOGIN_FAILURE_RATES
         self.windows = [
             (f'login_failures:{salted_hmac(self.SALT, f"{account}|{ip}").hexdigest()}', *parse_rate(rates['account_ip'])),
@@ -217,7 +306,8 @@ class LoginFailureGuard:
     def reserve(self):
         """
         Counts the attempt in every window. Returns 0 when it may go on, or the
-        seconds until the fullest window ends.
+        seconds until the fullest window ends; then the attempt is given back in
+        every window, since it checks no password.
         """
         now = time.time()
         waits = []
@@ -228,10 +318,13 @@ class LoginFailureGuard:
             number = self._count(key, int(ends - now) + 1)
             if number > count:
                 waits.append(ends - now)
+        if waits:
+            self.release()
+            self.counted = []
         return max(waits, default=0)
 
     def release(self):
-        """The attempt did not reach the password check (a 400, an error): it does not count."""
+        """The attempt did not reach the password check (refused, a 400, an error): it does not count."""
         for store, key in self.counted:
             try:
                 store.decr(key)

@@ -93,6 +93,7 @@ Rutas relativas a `back/apps/videos/` salvo indicación.
 | [services/face_tracking.py](../../back/apps/videos/services/face_tracking.py) | `IoUTracker` y `FaceTracks`: une detecciones en tracks con id estable. `sampling_fps` por estilo |
 | [services/tracking_utils.py](../../back/apps/videos/services/tracking_utils.py) | `TrackingPoint`, `TrackingPath`, suavizado (`MovingAverageSmoothing`, `EMASmoothing`) e `interpolate_gaps` |
 | [services/speaker_engine.py](../../back/apps/videos/services/speaker_engine.py) | `SpeakerTrackingEngine`: quién habla, con energía del audio y movimiento de boca, sin pyannote |
+| [services/scheduled_posts.py](../../back/apps/videos/services/scheduled_posts.py) | Las escrituras de la API de publicaciones: crear, editar, cancelar, reintentar y regenerar el texto, sin llamar a ninguna red ([05](05-seo-y-publicacion.md#flujo-la-api-de-publicaciones)) |
 | [signals.py](../../back/apps/videos/signals.py) | `generate_seo_for_new_post` (post_save de `ScheduledPost`), `queue_post_seo`, `seo_requested` |
 | [checks.py](../../back/apps/videos/checks.py) | `check_ai_configuration`: chequeo de arranque `videos.E001` a `videos.E006` |
 | [management/commands/export_ai_pilot_metrics.py](../../back/apps/videos/management/commands/export_ai_pilot_metrics.py) | Export de métricas del piloto en CSV o JSONL, sin texto del usuario |
@@ -156,6 +157,7 @@ Resumen. Cada documento tiene su tabla completa.
 | Situación | Qué pasa | Dónde |
 |-----------|----------|-------|
 | El broker no toma la ingesta al crear | 503 al cliente, proyecto `failed` con `IngestionNotQueued` y la reserva de tokens devuelta | [01](01-creacion-de-proyecto.md) |
+| Una ingesta no avanza (su mensaje se perdió o su worker murió) | `recover_stuck_renders` la re-encola con una cadena nueva; si tampoco así avanza, `failed` con `IngestionStuck` y la reserva devuelta. Una copia vieja del mensaje no corre nada | [02](02-pipeline-de-ingesta.md#flujo-ingestas-que-no-avanzan) |
 | Error reintentable de proveedor o infraestructura | Backoff exponencial con jitter, hasta `PIPELINE_MAX_RETRIES` (5) | [02](02-pipeline-de-ingesta.md) |
 | Error no reintentable o reintentos agotados | Proyecto `failed` con `pipeline_error_code`. Si no tiene clips, se devuelve la reserva de tokens | [02](02-pipeline-de-ingesta.md) |
 | Moderación bloquea el contenido | `UnsafeContentError`, proyecto `failed` y reembolso. Un `ModerationOverride` lo libera | [03](03-transcripcion-moderacion-seleccion.md) |

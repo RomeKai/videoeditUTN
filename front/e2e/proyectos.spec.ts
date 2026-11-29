@@ -62,10 +62,69 @@ test.describe('B2 · Proyectos', () => {
     expectClean(problems, 'Proyectos');
   });
 
+  test('la página, el filtro, el orden y la búsqueda quedan en la URL y vuelven al recargar', async ({ page }) => {
+    await pickScenario(page, 'muchos-proyectos');
+    const problems = watch(page);
+    await page.goto('/proyectos');
+    await settle(page);
+    await expect(page.getByText('1–25 de 64 proyectos')).toBeVisible();
+    await expect(page).toHaveURL(/\/proyectos$/);
+
+    await page.getByRole('button', { name: 'Orden: más recientes' }).click();
+    await page.getByRole('menuitemradio', { name: 'Título (A–Z)' }).click();
+    await expect(page).toHaveURL(/\/proyectos\?orden=title$/);
+    // The list before stays on screen until the next one arrives, while the URL and the range change at
+    // once: a row read from the screen right after a click can be of the list before. So each step waits
+    // for the project that heads that page of the scenario by title, by name.
+    const firstTitle = page.getByRole('table', { name: 'Proyectos del workspace' }).getByRole('row').nth(1).getByRole('link').first();
+    const onPageOne = /Charla 15$/;
+    const onPageTwo = /Podcast 17$/;
+    await expect(firstTitle).toHaveText(onPageOne);
+    await page.getByRole('button', { name: 'Siguiente' }).click();
+    await expect(page.getByText('26–50 de 64 proyectos')).toBeVisible();
+    await expect(page).toHaveURL(/\/proyectos\?orden=title&pagina=2$/);
+    await expect(firstTitle).toHaveText(onPageTwo);
+
+    await page.reload();
+    await settle(page);
+    await expect(page.getByText('26–50 de 64 proyectos')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Orden: título (a–z)' })).toBeVisible();
+    await expect(firstTitle).toHaveText(onPageTwo);
+    await expect(page).toHaveURL(/\/proyectos\?orden=title&pagina=2$/);
+
+    // A filter and a search start on the first page; a reload keeps them too.
+    const filters = page.getByRole('group', { name: 'Filtrar por estado' });
+    await filters.getByRole('button', { name: /Listos/ }).click();
+    await expect(page).toHaveURL(/\/proyectos\?orden=title&estado=ready$/);
+    await page.getByRole('searchbox', { name: 'Buscar proyectos por título' }).fill('proyecto 1');
+    await expect(page).toHaveURL(/\/proyectos\?orden=title&estado=ready&buscar=proyecto\+1$/);
+    await page.reload();
+    await settle(page);
+    await expect(page.getByRole('searchbox', { name: 'Buscar proyectos por título' })).toHaveValue('proyecto 1');
+    await expect(filters.getByRole('button', { name: /Listos/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'Orden: título (a–z)' })).toBeVisible();
+
+    // Back to the defaults: the URL is the plain one again.
+    // The search is written a moment after the last key: each step waits for its own URL before the next.
+    await page.getByRole('searchbox', { name: 'Buscar proyectos por título' }).fill('');
+    await expect(page).toHaveURL(/\/proyectos\?orden=title&estado=ready$/);
+    await filters.getByRole('button', { name: /Todos/ }).click();
+    await expect(page).toHaveURL(/\/proyectos\?orden=title$/);
+    await page.getByRole('button', { name: 'Orden: título (a–z)' }).click();
+    await page.getByRole('menuitemradio', { name: 'Más recientes' }).click();
+    await expect(page).toHaveURL(/\/proyectos$/);
+    await expect(page.getByText('1–25 de 64 proyectos')).toBeVisible();
+    expectClean(problems, 'Proyectos · URL');
+  });
+
   test('renombra y borra un proyecto desde su menú', async ({ page }) => {
     await pickScenario(page, 'estudio-norte');
     const problems = watch(page);
     await page.goto('/proyectos');
+    await settle(page);
+    // The publication of the scenario that is going out has finished: with one uploading, deleting answers 409 `post_processing`.
+    await patchDb(page, "for (const post of db.posts) if (post.status === 'PROCESSING') post.status = 'PUBLISHED';");
+    await page.reload();
     await settle(page);
     await page.getByRole('button', { name: /Más acciones de Vlog Mendoza/ }).click();
     await page.getByRole('menuitem', { name: 'Renombrar' }).click();

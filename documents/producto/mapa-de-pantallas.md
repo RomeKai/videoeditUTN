@@ -63,6 +63,7 @@ Leyenda de API: ✅ existe · ⚠️ existe en parte · ❌ falta. Los huecos es
 | `has_watermark` | Resumen de costo, preview de clips | Se muestra la nota "Tu plan agrega marca de agua" con link a Planes. |
 | `allow_scheduling` | Publicar | "Programar" queda con candado; "Publicar ahora" sigue disponible. |
 | `allow_crossposting` | Publicar | Se puede elegir una sola red por publicación; las demás quedan con candado. |
+| `allow_social_accounts` | Publicar, Ajustes › Redes sociales, Conectar red | Sin él (Gratis), "Conectar" y "Reconectar" quedan con candado y el diálogo de conectar lo explica. Lo que ya estaba conectado sigue publicando y se puede desconectar. |
 | `has_seo_optimization` | Nuevo proyecto (SEO) | El interruptor de SEO queda con candado. |
 | `has_thumbnail_engine` | — | Las miniaturas con IA no están en el MVP. |
 | `base_discount_rate` | Planes, resumen de costo | Se muestra "Incluye 10% de descuento en tokens". |
@@ -126,7 +127,11 @@ Roles del workspace: **Dueño** (`Workspace.owner`) y los de `WorkspaceMember.ro
   - Una publicación falló.
   - El saldo está por debajo de lo que cuesta un video promedio.
 - El usuario puede apagar los emails por tipo en Perfil › Notificaciones.
-- **API ❌:** no hay modelo de notificaciones ni envío de emails.
+- Dentro de la app también se avisa cuando un pago (compra de tokens o cambio de plan) se aprueba o se rechaza, a quien lo inició. No tiene email.
+- **Saldo bajo:** se avisa cuando una reserva deja el saldo disponible por debajo del umbral que ya usa la web (`low_balance_threshold` de `GET /wallet/`: 20 minutos a 720p con el descuento del plan). Se avisa una sola vez; vuelve a avisar recién después de que el saldo sube al umbral o más y cae otra vez.
+- **Publicación fallida:** se avisa cuando una publicación programada termina en error: la red la rechazó, no se sabe si salió, se agotaron los reintentos, la cuenta no está conectada, o falló el texto con IA de una que iba a salir sin texto. Una vez por falla; si se reintenta y vuelve a fallar, avisa de nuevo. El título nombra el clip y la red («La remontada: no se pudo publicar en TikTok»; «…: no sabemos si se publicó en TikTok» cuando pudo haber salido) y el cuerpo es el mismo texto que muestra Publicaciones para ese error. Si al desconectar una red fallan varias publicaciones, se avisa una sola vez por todas («Se desconectó TikTok: 3 publicaciones no van a salir»). Si fallan muchas seguidas, después de la tercera en 10 minutos hay un solo aviso más («Fallaron varias publicaciones en pocos minutos»).
+- **Los emails no llevan nada que haya escrito un usuario:** ni el título del proyecto, ni el nombre del workspace, ni nombres de personas. Dicen qué pasó, cuánto se devolvió (con el mismo texto que la campana) y llevan el link. Solo se mandan a cuentas con el email verificado. Sus links llevan el workspace (`?espacio=<id>`): la web cambia a ese workspace al abrirlos, si la persona es miembro.
+- **API:** ✅ la campana: `GET /api/v1/notifications/`, `POST /notifications/:id/read/` y `POST /notifications/read-all/`, y el email de cada una menos los pagos, según las preferencias. La campana avisa de: listo para revisar, render terminado, proyecto fallido, publicación fallida, saldo bajo y pagos.
 
 ---
 
@@ -172,7 +177,7 @@ flowchart TD
 
 **Rutas:**
 
-- **Público:** `/login`, `/registro`, `/verificar`, `/recuperar`, `/invitacion/:token`, `/precios`.
+- **Público:** `/login`, `/registro`, `/verificar`, `/recuperar`, `/invitacion` (en los tres links de email, verificar, recuperar e invitación, el token va en `#token=…`), `/precios`.
 - **Primera vez:** `/bienvenida`.
 - **Proyectos:** `/proyectos`, `/proyectos/nuevo`, `/proyectos/:id`, `/proyectos/:id/revision`, `/proyectos/:id/clips`, `/proyectos/:id/clips/:clipId`.
 - **Resto:** `/publicaciones`, `/brand-kits`, `/brand-kits/:id`, `/uso`, `/ajustes/*`, `/perfil/*`.
@@ -212,7 +217,7 @@ El pipeline guarda en `pipeline_error_code` el nombre de la excepción. El front
 
 | `pipeline_error_code` | Mensaje |
 |---|---|
-| `UnsafeContentError`, `ModerationBlockedError` | "No podemos procesar este video porque su contenido no cumple nuestras políticas. Si creés que es un error, escribinos." |
+| `UnsafeContentError` | "No podemos procesar este video porque su contenido no cumple nuestras políticas. Si creés que es un error, escribinos." |
 | `CapacityTimeoutError` | "Hay mucha demanda en este momento y no pudimos procesar tu video. Volvé a intentarlo en unos minutos." |
 | `AINoSpeechDetectedError` | "No encontramos voz en el video. OneCreator elige clips a partir de lo que se dice." |
 | `AIEmptySelectionError` | "No encontramos momentos que funcionen como clips. Probá con otro video o cambiá el criterio." |
@@ -221,7 +226,7 @@ El pipeline guarda en `pipeline_error_code` el nombre de la excepción. El front
 | `LinkTooLongError` | "El video del link dura más de lo que permite tu plan. Probá con uno más corto o cambiá de plan." |
 | `LinkTooLongForAppError` | "El video del link dura más de 3 horas, el máximo que acepta OneCreator. Probá con uno más corto." Pasa con cualquier plan, y el proyecto no se re-despacha (409 `duration_app`): se crea otro. |
 | `LinkTooLargeError` | "El video del link pesa más de lo que podemos descargar. Probá con una versión más liviana o subí el archivo." |
-| `ModerationUnavailableError`, `AIAuthenticationError` y cualquier otro | "Algo falló de nuestro lado. Ya te devolvimos los tokens; podés intentarlo de nuevo." |
+| `ModerationBlockedError` (la moderación no se pudo usar: key inválida o sin cuota; no es por el contenido), `ModerationUnavailableError`, `AIAuthenticationError` y cualquier otro | "Algo falló de nuestro lado. Ya te devolvimos los tokens; podés intentarlo de nuevo." |
 
 Errores al subir el archivo. `InvalidUploadError.code` llega en la respuesta 400 y se muestra junto al campo del archivo:
 
@@ -232,9 +237,11 @@ Errores al subir el archivo. `InvalidUploadError.code` llega en la respuesta 400
 | `too_long` | "El video dura más de lo que permite tu plan (máx. X min)." El tope del sistema es `AI_UPLOAD_MAX_DURATION_SECONDS` (3 h); el del plan lo controla el precio (403). |
 | `too_large` | "La resolución del video es mayor a 4096 px. Exportalo en 4K o menos y volvé a subirlo." |
 | `too_small` | "La resolución del video es muy baja (mínimo 240 px). Probá con una versión de mejor calidad." |
+| `file_too_large` (413) | "El archivo pesa más de 2 GB." con "Exportalo con menos peso y volvé a subirlo." El navegador lo revisa antes de subir, con el tope de `GET /pricing/` (`upload_max_size_bytes`, el setting `MAX_UPLOAD_BYTES`). Si igual llega el 413 (del backend, con `limit_bytes`, o del proxy, sin cuerpo), se muestra igual junto al archivo. |
 
 Otras respuestas:
 
+- **Una escritura sin respuesta de la API:** crear un proyecto, aprobar, renderizar, reintentar o cambiar de plan pueden haberse hecho aunque la respuesta no llegue. Pasa cuando vence el tiempo de espera, o cuando un proxy contesta 502, 503 o 504 en lugar de la API (la respuesta no trae `error`, `detail` ni `code`). La web no dice "probá de nuevo": dice "No recibimos la respuesta. Puede que se haya hecho igual: revisá antes de probar de nuevo." y vuelve a leer lo que está en pantalla. Al crear un proyecto dice "No recibimos la respuesta. Puede que el proyecto se haya creado: revisá tus proyectos antes de probar de nuevo." Un 502 o 503 que sí contesta la API (con `error` o `code`) es una negativa: no se hizo nada. El 503 de mantenimiento (solo `detail`) lleva a la página de mantenimiento y tampoco hizo nada.
 - **402 Pago requerido:** abre el diálogo de [saldo insuficiente](#d2-saldo-insuficiente).
 - **403 por plan:** abre el diálogo de [límite del plan](#d3-límite-del-plan).
 
@@ -259,25 +266,27 @@ Otras respuestas:
 #### A2. Crear cuenta — `/registro`
 - **Qué pide:** nombre, email, contraseña y un tilde de términos (`terms_accepted_at`).
 - **Después:** pasa a A3.
-- **API:** ❌ no hay endpoint de registro.
+- **API:** ✅ `POST /api/v1/auth/register/`. Crea la cuenta sin verificar, su workspace en plan Gratis, y manda el link de A3.
 
 #### A3. Verificar email — `/verificar`
 - **Qué muestra:** "Te mandamos un link a tu email", con la opción **Reenviar** (disponible cada 60 s).
 - **Al abrir el link:** la cuenta queda verificada (`is_email_verified`) y entra a la Bienvenida.
-- **API:** ❌.
+- **Link:** `/verificar#token=…`. El token va en el fragmento y la pantalla lo saca de la barra de direcciones: no queda en logs ni en el historial. Un link enviado antes, con `?token=…`, sirve hasta que vence.
+- **API:** ✅ `POST /api/v1/auth/verify-email/` (verifica e inicia la sesión en el navegador donde se creó la cuenta; en otro pide iniciar sesión y volver a abrir el link) y `POST /api/v1/auth/verify-email/resend/` (responde igual exista o no la cuenta).
 
 #### A4. Recuperar contraseña — `/recuperar`
 - **Paso 1:** pedir el email.
   - Siempre responde "Si el email existe, te mandamos un link", aunque no exista.
 - **Paso 2:** desde el link, elegir una contraseña nueva.
-- **API:** ❌.
+- **API:** ✅ `POST /api/v1/auth/password-reset/` y `POST /api/v1/auth/password-reset/confirm/`. Guardar cierra todas las sesiones de la cuenta.
 
-#### A5. Aceptar invitación — `/invitacion/:token`
+#### A5. Aceptar invitación — `/invitacion#token=…`
 - **Qué muestra:** "Juan te invitó a *Estudio Norte* como Editor".
 - **Si no tiene cuenta:** crea la cuenta ahí mismo.
 - **Si tiene cuenta:** inicia sesión.
-- **Estados:** invitación vencida o ya usada.
-- **API:** ❌. Existe `WorkspaceMember.status=pending`, pero no hay endpoints.
+- **Estados:** la invitación no existe o ya no sirve (vencida, ya usada o cancelada: una sola pantalla, porque la API responde lo mismo para todas); sesión de otra cuenta.
+- **Link:** `/invitacion#token=…`. El token va en el fragmento y la pantalla lo saca de la barra de direcciones: no queda en logs ni en el historial.
+- **API:** ✅ `POST /api/v1/invitations/preview/` y `POST /api/v1/invitations/accept/`, con el token en el cuerpo. La invitación es del email invitado: solo la acepta su cuenta, o la cuenta que se crea ahí con ese email.
 
 #### A6. Precios — `/precios`
 - **Para qué:** comparar planes antes y después de registrarse. Es la misma pantalla que Uso › Planes, sin la barra de la app.
@@ -296,7 +305,7 @@ Otras respuestas:
   3. Ir a Nuevo proyecto.
 - **Después:** hay una **lista de primeros pasos** en Proyectos, que se puede cerrar:
   - Subir tu primer video.
-  - Crear tu brand kit.
+  - Crear tu brand kit, con "Tus colores, tu tipografía y tu logo. Todavía no se aplican a los clips." (la regla de [F. Brand kits](#f-brand-kits)).
   - Conectar una red.
   - Invitar a alguien.
   - Al cerrarla o completarla se marca `tour_completed`.
@@ -307,6 +316,9 @@ Otras respuestas:
 - **Qué muestra:** una **lista** de proyectos (la vista principal), con:
   - Miniatura, título, estado (sección 3), origen (archivo o link), duración, cantidad de clips, quién lo creó y fecha relativa.
   - Arriba: buscador, filtro por estado (Todos, En proceso, Para revisar, Listos, Con error) y orden (recientes).
+  - De a 25 por página. El servidor pagina, filtra, busca y ordena; cada filtro muestra cuántos proyectos tiene con la búsqueda actual.
+  - Un proyecto en cola o en proceso muestra cuánto falta para revisar ("≈ 9 min") cuando hay un estimado.
+  - La página, el filtro, el orden y la búsqueda van en la URL (`?estado=&orden=&pagina=&buscar=`), cada uno solo cuando no es el valor por defecto: una recarga o un link muestran la misma lista. Una página de la URL que no existe vuelve a la primera en un solo paso.
 - **Vista de grilla:** existe como alternativa y se recuerda por usuario en el navegador.
 - **Acciones por fila:** abrir, renombrar, borrar (según rol).
 - **Estados:**
@@ -314,8 +326,10 @@ Otras respuestas:
   - Los proyectos en proceso se actualizan cada 5 s.
 - **Móvil:** tarjetas apiladas; filtros en un menú.
 - **API:**
-  - ✅ `GET /api/v1/projects/`, ordenado por fecha y sin paginación.
-  - ❌ falta paginar (25 por página) y filtrar por estado del lado del servidor.
+  - ✅ `GET /api/v1/projects/`: páginas de 25 (`page`, `page_size` hasta 100), del más nuevo al más viejo.
+  - ✅ `status_group` filtra por estado (`in_progress`, `to_review`, `ready`, `failed`), `search` busca en el título sin distinguir mayúsculas y `ordering` cambia el orden.
+  - ✅ `status_counts` trae cuántos proyectos hay en cada filtro con la misma búsqueda.
+  - ✅ Cada fila es el proyecto sin la transcripción ni el registro de la selección, que solo van en `GET /api/v1/projects/:id/`.
 
 ### C. Crear
 
@@ -342,7 +356,7 @@ Otras respuestas:
      - Estilo de edición, con tarjetas con ejemplo: Dinámico, Minimalista, Vlog, Hormozi.
      - Layout (Llenar, Ajustar, Fondo desenfocado, Dividido, PiP, Versus, Quien habla, Reacción, Cinemático, Podcast, Trending). Cada uno con un dibujo esquemático.
      - Con Trending se abren debajo el color del borde (cuatro colores) y un texto opcional arriba del video (hasta 60 caracteres; los emojis no se dibujan).
-     - Brand kit: el marcado como default viene preseleccionado.
+     - Brand kit: el marcado como default viene preseleccionado. No cambia el costo. Debajo, el aviso del brand kit: "Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips." (ver [F. Brand kits](#f-brand-kits)).
   6. **Subtítulos:** activados, tamaño, posición, color, palabras por línea. Se ve una muestra en vivo sobre un fotograma.
      - La API también acepta `subtitle_with_emojis`, pero no está en el MVP: no se muestra y el render no lo usa.
   7. **Inteligencia:**
@@ -374,6 +388,7 @@ Otras respuestas:
 - **API:**
   - ✅ `POST /api/v1/projects/` (multipart) y `POST /api/v1/projects/from-prompt/`.
   - ✅ el campo `render_resolution` (720p, 1080p o 4K) se cobra y se compara con el plan; sin él, el proyecto se cobra y se renderiza en 720p.
+  - ✅ tope de peso del archivo: `MAX_UPLOAD_BYTES` (2 GB), que `GET /api/v1/pricing/` da como `upload_max_size_bytes`. Más pesado es un 413 `file_too_large` con `limit_bytes`: el backend lo responde antes de leer el cuerpo (por el `Content-Length`) o al validar el archivo, siempre antes de reservar tokens.
   - ✅ `project_type` (`repurpose` o `single_edit`). `single_edit` solo acepta un archivo de hasta 10 min (`AI_SINGLE_EDIT_MAX_DURATION_SECONDS`); con un link o un archivo más largo da 400. No cambia después de crear.
   - ✅ `speaker_tracking=true` sin layout crea el proyecto con Quien habla (`render_layout=active`).
   - ❌ falta el endpoint de precios para el estimado.
@@ -393,6 +408,7 @@ Otras respuestas:
     - Una fila por etapa (Preparar, Transcribir, Revisar contenido, Elegir clips, Renderizar), cada una con su estado, tiempo y duración.
     - Si está en espera por demanda, se ve en ámbar con el texto de la sección 3.
     - Debajo, la **configuración aplicada**. Si vino de un prompt, se muestran el prompt, lo que se aplicó y lo que no se pudo aplicar y por qué (`metadata.pte`).
+    - En la configuración, el brand kit lleva el aviso de que todavía no se aplica a los clips y **Cambiar**: un diálogo que lo guarda gratis ("Cambiarlo es gratis: no se vuelve a renderizar nada."), sin el diálogo de costo. Se puede también mientras el proyecto renderiza.
   - **Clips:** la pantalla D3, embebida.
   - **Transcripción:** texto completo con marcas de tiempo, buscable y descargable (.txt y .srt).
   - **Actividad:** quién hizo qué y movimientos de tokens del proyecto.
@@ -402,6 +418,7 @@ Otras respuestas:
 - **Móvil:** las pestañas pasan a un selector y la línea de tiempo queda vertical.
 - **API:**
   - ✅ `GET /api/v1/projects/:id/`, que incluye `pipeline_stage`, `pipeline_stage_status`, `pipeline_error_code` y `metadata`.
+  - ✅ `PATCH /api/v1/projects/:id/` con `brand_kit` cambia el kit gratis: no renderiza ni reserva. Solo un kit del mismo workspace (400 si no), como al crear.
   - ✅ `GET /api/v1/projects/:id/activity/`: la pestaña Actividad, armada con lo guardado (creación, prompt, revisión, aprobación, reservas, cobros, devoluciones, fin del render, falla y publicaciones). No trae renombres ni ediciones o reintentos de clips: no se guardan.
   - ❌ no hay tiempos por etapa.
   - ❌ no hay vínculo directo entre el proyecto y su transacción (la actividad la encuentra por las claves de la metadata).
@@ -464,7 +481,8 @@ Otras respuestas:
 
 #### D4. Editor de clip — `/proyectos/:id/clips/:clipId`
 - **Decisión del MVP:** el editor cambia **recorte y título** del clip y vuelve a renderizar con la configuración del proyecto.
-  - Cambiar el estilo (layout, subtítulos, brand kit) se hace en el proyecto y aplica a todos sus clips ("Renderizar todo de nuevo", con costo).
+  - Cambiar el estilo (layout, subtítulos) se hace en el proyecto y aplica a todos sus clips ("Renderizar todo de nuevo", con costo).
+  - El brand kit no es parte del estilo: todavía no se aplica a los clips. Se cambia gratis en el proyecto (Resumen y Resultado) y nunca pide un render. El editor lo muestra con "Todavía no se aplica a los clips."
   - El estilo por clip y las capas (texto, imagen, música) quedan para después del MVP. El modelo `ClipLayer` ya existe.
 - **Qué muestra:**
   - Reproductor del clip en su formato.
@@ -481,25 +499,25 @@ Otras respuestas:
 #### D5. Resultado de "Editar el video completo" — `/proyectos/:id/resultado`
 - **Para qué:** ver y usar el video que devuelve un proyecto de tipo "Editar el video completo" (`project_type=single_edit`).
 - **Cómo funciona:**
-  - El usuario sube un video corto (hasta la duración que permite su plan). OneCreator lo edita entero (formato, encuadre, subtítulos, estilo y brand kit) y devuelve **un solo video**.
+  - El usuario sube un video corto (hasta la duración que permite su plan). OneCreator lo edita entero (formato, encuadre, subtítulos y estilo) y devuelve **un solo video**. El brand kit se guarda con el proyecto, pero todavía no se aplica al video.
   - **No hay revisión:** no hay nada que elegir.
   - La segunda pestaña del proyecto es **Resultado** en lugar de Clips.
 - **Qué muestra:**
   - La cabecera de proyecto de siempre.
   - Un reproductor grande en el formato de salida.
-  - Un panel con duración, formato, resolución, estilo, brand kit y subtítulos.
+  - Un panel con duración, formato, resolución, estilo, brand kit y subtítulos. El brand kit lleva **Cambiar** (gratis, como en D1) y el aviso "Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips."
 - **Acciones:**
   - **Descargar** (principal).
   - **Publicar** (panel E1).
   - **Ajustar recorte** (como D4).
-  - "Volver a renderizar con otro estilo", con su costo (diálogo de confirmar costo).
+  - "Volver a renderizar con otro estilo", con su costo (diálogo de confirmar costo). No incluye el brand kit, y lo dice: "El brand kit no cambia el video: todavía no se aplica a los clips. Cambiarlo es gratis, desde los detalles del proyecto."
 - **API:**
   - ✅ el pipeline crea un solo clip con el video entero y lo renderiza sin revisión. El resultado es ese clip (`clips[0]`).
   - ✅ se cobra cuando el video se entrega; si el render falla (proyecto `partial`), se devuelve.
   - ✅ un video sin voz (música, gameplay) se edita igual, sin subtítulos.
   - ✅ el archivo no se puede cambiar después de crear (400) y no hay vista previa (409): el render real sale enseguida.
   - ✅ solo se crea con archivo: por link, `POST /api/v1/projects/` da 400 en `project_type`.
-  - ✅ `POST /api/v1/projects/:id/rerender/` vuelve a renderizar los clips con otro estilo.
+  - ✅ `POST /api/v1/projects/:id/rerender/` vuelve a renderizar los clips con otro estilo. Un pedido que solo cambia el brand kit es 400 `brand_kit_not_rendered` y no reserva nada; con otro cambio, el kit se guarda y el costo es el mismo que sin él.
 
 ### E. Publicar
 
@@ -507,7 +525,7 @@ Otras respuestas:
 - **Para qué:** publicar uno o varios clips en una o varias redes, ahora o programado.
 - **Qué muestra:**
   1. **Redes:** TikTok, Instagram Reels y YouTube Shorts, según las cuentas conectadas.
-     - Una red sin cuenta muestra **Conectar** (abre [conectar red](#d6-conectar-red-social)).
+     - Una red sin cuenta muestra **Conectar** (abre [conectar red](#d6-conectar-red-social)), o el candado si el plan no incluye conectar redes (`allow_social_accounts`).
      - Sin crossposting en el plan, se puede elegir una sola.
   2. **Texto por red:**
      - Caption y hashtags, con contador de caracteres según el límite de cada red.
@@ -529,10 +547,14 @@ Otras respuestas:
 - **Estados:** cuenta desconectada o vencida (pedir reconectar) y texto por encima del límite.
 - **Móvil:** el panel ocupa toda la pantalla.
 - **API:**
-  - ❌ ningún endpoint crea un `ScheduledPost`: hoy solo se crean desde el admin.
-  - ❌ falta conectar redes (perfil de Ayrshare por workspace).
-  - ❌ falta el beat que despacha los programados.
-  - ✅ cuando el post existe, el SEO se genera solo (señal) y la publicación usa Ayrshare.
+  - ✅ `POST /api/v1/scheduled-posts/` (con `draft: true` para el borrador que trae el texto con IA) y `POST /api/v1/scheduled-posts/bulk/` (todo o nada, hasta 60). Aceptan `Idempotency-Key`. Ninguno llama a la red: "Publicar" deja el post `SCHEDULED` para ahora y lo encola el beat (hasta 5 min).
+  - ✅ `PATCH /api/v1/scheduled-posts/:id/` manda un borrador (`publish_at`: fecha o `null`) y `POST .../regenerate-seo/` pide otro texto (`seo_status: "pending"` con el texto anterior hasta que llega el nuevo).
+  - ✅ El servidor aplica el plan: programar (`code: "scheduling"`) y una sola red por clip sin crossposting (`code: "crossposting"`).
+  - ✅ El beat que despacha los programados (`dispatch-scheduled-posts`, cada 5 min).
+  - ✅ conectar redes (hueco 10): `GET /api/v1/social-accounts/`, `POST .../connect/` y `DELETE .../:platform/`. Publicar mira cada red con la última lectura del proveedor: desconectada o vencida responde 409 `account_not_connected` con la red en el mensaje.
+  - ✅ el publicador manda lo que muestra la API (`caption` y `hashtags`, del usuario o de la IA) con las opciones de TikTok, guarda el link (`post_url`, nulo mientras TikTok procesa el video) y deja un código de error que la API traduce (`error_code`).
+  - ⚠️ una publicación sin texto propio todavía puede salir antes de que llegue el texto con IA: sale sin texto (en YouTube, con el título del clip).
+  - ✅ cuando el post existe, el SEO se genera solo (señal) y la publicación pasa por la capa de proveedores (hoy Ayrshare).
 
 #### E2. Publicaciones — `/publicaciones`
 - **Para qué:** ver todo lo publicado y lo que va a salir.
@@ -545,21 +567,31 @@ Otras respuestas:
   - Si salió, el link al post.
   - Acciones: Editar y Reprogramar (solo antes de `QUEUED`), Cancelar, Reintentar (si falló).
 - **Arrastrar en el calendario** para reprogramar.
-- **Estados:** vacío ("Todavía no programaste nada" con el botón **Ir a mis clips**).
+- **Una falla que pudo haber salido** (la red no respondió a tiempo, `outcome_unknown`, o dice que ya tiene una publicación igual, `duplicate_content`):
+  - El aviso de arriba dice "«Clip»: no sabemos si salió en TikTok", no "no salió".
+  - En la lista, el detalle y el calendario su estado es **Sin confirmar**, no "Error".
+  - **Reintentar** pregunta antes, en el aviso, en la fila y en el detalle: "¿Reintentar esta publicación?" con "Puede que ya haya salido. Revisá TikTok antes: reintentar la publica de nuevo." y los botones **Volver** y **Reintentar igual**. Lo mismo para una publicación trabada en "Publicando".
+  - **Cancelar** no dice que "no va a salir": dice "No sabemos si «Clip» salió en TikTok. Cancelarla la saca de OneCreator, pero no la borra de la red: fijate allá y, si salió, borrala desde TikTok."
+- **Estados:** vacío ("Todavía no programaste nada" con el botón **Ir a mis clips**). Una página de la lista que ya no existe (`?pagina=` pasada del final) vuelve a la anterior, o a la primera si no se sabe cuántas hay.
 - **Móvil:** solo la lista, agrupada por día.
 - **API:**
   - ✅ `GET /api/v1/scheduled-posts/` (paginado, con filtros y `status_counts`) y `GET /api/v1/scheduled-posts/:id/`.
-  - ❌ editar, cancelar y reintentar.
-  - ⚠️ `error_log` de la publicación guarda el texto de la excepción; hay que traducirlo a un mensaje legible.
-  - ⚠️ un post puede quedar trabado en `PROCESSING` (ver la [documentación de IA](../ia/05-seo-y-publicacion.md)).
+  - ✅ editar y reprogramar (`PATCH`, solo `DRAFT` y `SCHEDULED`), cancelar (`POST .../cancel/`, también en cola o fallida) y reintentar (`POST .../retry/`). Toman el lock del post: si el beat ya lo tomó responden 409 con `code`.
+  - ✅ `error_message` traduce la falla; `error_log` no se muestra.
+  - ✅ un post trabado en `PROCESSING` se reintenta o se cancela pasados 15 min desde su último intento, o 4 h si el worker espera un reintento (ver la [documentación de IA](../ia/05-seo-y-publicacion.md#flujo-la-api-de-publicaciones)). Pudo haber salido: la UI lo avisa, y cancelar no lo borra de la red.
 
 ### F. Brand kits
 
+- **Regla del brand kit (hoy):** el kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: los clips salen sin su logo, sus fuentes, su intro y su outro. Sus colores tampoco se aplican solos; en C1 el color de acento del kit se puede elegir como color de los subtítulos, y ese sí se usa porque es el color de los subtítulos. Por eso:
+  - Elegirlo al crear y cambiarlo después es gratis, y nunca pide un render ("Renderizar todo de nuevo" no lo cobra).
+  - Donde se elige o se muestra un kit (C1, D1, D4, D5, F1, F2 y los primeros pasos de B2) hay un aviso corto: "Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips."
+  - Ningún texto promete que los clips salen con la marca. Aplicarlo en el render es el hueco 23.
+
 #### F1. Brand kits — `/brand-kits`
-- **Qué muestra:** tarjetas con los colores, el logo y el nombre de cada kit, y una marca "Por defecto".
+- **Qué muestra:** tarjetas con los colores, el logo y el nombre de cada kit, y una marca "Por defecto". Arriba, el aviso del brand kit.
 - **Acciones:** crear, duplicar, marcar como default y borrar.
-- **Vacío:** "Creá tu brand kit para que todos tus clips salgan con tu marca".
-- **API:** ✅ `GET/POST/PATCH/DELETE /api/v1/brand-kits/`.
+- **Vacío:** "Creá tu brand kit con los colores, las fuentes y el logo de tu marca", con "Lo armás una vez y viene elegido en cada proyecto nuevo." y el aviso del brand kit.
+- **API:** ✅ `GET/POST/PATCH/DELETE /api/v1/brand-kits/` y `POST /api/v1/brand-kits/:id/duplicate/` (copia el kit con sus archivos como «Copia de …», y desde la segunda «Copia 2 de …», «Copia 3 de …»; la copia nunca es default).
 
 #### F2. Editar brand kit — `/brand-kits/:id`
 - **Campos:**
@@ -569,10 +601,11 @@ Otras respuestas:
   - Logo de marca de agua (PNG, con posición de muestra).
   - Intro y outro (video corto, con reproductor).
   - Marcar como default.
-- **A la derecha:** vista previa de un fotograma de clip con subtítulos y logo usando el kit.
+- **A la derecha:** vista previa de un fotograma de clip con subtítulos y logo usando el kit. Es solo una muestra: arriba va el aviso del brand kit.
 - **API:**
   - ✅ los campos existen.
-  - ⚠️ que haya un solo default por workspace no está garantizado en el backend.
+  - ✅ un solo default por workspace: marcar uno desmarca el anterior. Desmarcar el default o borrarlo deja al workspace sin default.
+  - ✅ tope de peso de cada archivo, el mismo que revisa la web antes de subir: fuentes 5 MB, logo 2 MB, intro y outro 50 MB. Pasado, un 400 en el campo («El video pesa más de 50 MB.»).
 
 ### G. Uso y facturación — `/uso`
 
@@ -607,6 +640,11 @@ Solo Dueño y Admin. El resto ve únicamente el saldo, en la barra.
 - **Qué muestra:** igual que A6, con el plan actual marcado.
   - Subir de plan se aplica al momento.
   - Bajar de plan se aplica al fin del período, con aviso de qué se pierde.
+  - Una bajada programada o un pago de plan sin terminar se avisan arriba ("Tu plan pasa a X el …", "Estás pasando al plan X: falta el pago") con el botón **Seguir con {plan actual}**.
+- **Seguir con {plan actual}:** solo cancela lo que el aviso muestra (la bajada, el pago o los dos). Nunca cambia el plan.
+  - Si la pantalla quedó vieja (el pago se aprobó en otra pestaña, o empezó otro), no cancela nada: se relee la facturación y se muestra el plan de ahora con un aviso ("Tu plan cambió mientras tanto: ahora estás en el plan X. No cancelamos nada."), nunca "Listo: seguís con …".
+  - Si lo que mostraba ya se resolvió en otro lado, la pantalla se pone al día sin aviso.
+  - Mientras se confirma el pago al volver del checkout, el botón no aparece: el pago podría estar hecho.
 - **API:** ❌ (PAY-01/02/03 del backlog).
 
 #### G4. Comprar tokens
@@ -632,8 +670,8 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 - **API:** ❌ (el modelo existe).
 
 #### H3. Redes sociales
-- **Qué muestra:** una fila por red con estado (Conectada como @usuario, Vencida, Sin conectar) y la acción **Conectar**, **Reconectar** o **Desconectar**.
-- **API:** ❌. Hoy existe `Workspace.ayrshare_profile_key`, pero no hay flujo para conectar.
+- **Qué muestra:** una fila por red con estado (Conectada como @usuario, Vencida, Sin conectar) y la acción **Conectar**, **Reconectar** o **Desconectar**. Si el plan no incluye conectar redes (Gratis), en lugar de Conectar y Reconectar va el candado con el plan que lo incluye; Desconectar sigue.
+- **API:** ✅ `GET /api/v1/social-accounts/` (cualquier miembro), `POST /api/v1/social-accounts/connect/` (Dueño y Admin, en un plan pago y con el email verificado; la primera vez crea el perfil del espacio en el proveedor) y `DELETE /api/v1/social-accounts/:platform/` (Dueño y Admin; lo programado y lo que está en cola en esa red queda en error). Las opciones del creador de TikTok son un valor seguro: el proveedor no las da. Ver la [documentación de IA](../ia/05-seo-y-publicacion.md#flujo-conectar-redes).
 
 #### H4. Valores por defecto
 - **No existe como pantalla en el MVP.**
@@ -645,10 +683,12 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 #### I1. Perfil
 - **Campos:** nombre, email (cambiarlo pide verificar de nuevo), contraseña y apariencia (Sistema, Oscuro, Claro).
 - **Salir:** cerrar sesión, o cerrar sesión en todos los dispositivos.
-- **API:** ✅ `GET/PATCH /api/v1/me/` (nombre y email) y `POST /api/v1/me/password/`. ❌ falta cerrar sesión en el servidor (`POST /auth/logout/`, hueco 2).
+- **API:** ✅ `GET/PATCH /api/v1/me/` (nombre y email), `POST /api/v1/me/password/` y `POST /api/v1/auth/logout/` (esta sesión, o todas con `all_devices`).
 
 #### I2. Notificaciones
 - **Qué muestra:** un interruptor de email por cada tipo de la sección 1.11.
+  - Los cinco funcionan igual: vienen prendidos y cada cambio se guarda solo. Apagar uno apaga el email, no la campana.
+  - Con el email sin verificar, la pantalla dice que los emails no se mandan hasta verificarlo.
 - **API:** ✅ `GET/PATCH /api/v1/me/notification-preferences/`.
 
 ### J. Piezas transversales
@@ -660,7 +700,10 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 
 #### J2. Notificaciones (campana)
 - Un panel con las últimas 20, con un punto en las no leídas y "Marcar todo como leído".
-- Cada notificación lleva a su proyecto o publicación.
+- Cada notificación lleva a su proyecto o publicación (la de una publicación fallida, a Publicaciones con el detalle de esa publicación abierto: `/publicaciones?detalle=<id>`); la de un pago, a Uso › Movimientos.
+- La de saldo bajo lleva a Uso › Comprar tokens.
+- **Quién las recibe:** las de un proyecto y las de una publicación fallida, el dueño y los miembros activos del workspace; la de saldo bajo, el dueño y los admins (los que pueden comprar tokens); la de un pago, quien lo inició.
+- **API:** ✅ `GET /api/v1/notifications/`, `POST /api/v1/notifications/:id/read/` y `POST /api/v1/notifications/read-all/`.
 
 #### J3. Selector de workspace
 - **Qué muestra:** los workspaces del usuario, con su plan y su rol en cada uno, y la opción **Crear workspace**.
@@ -678,6 +721,9 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 - **K3. Error del servidor (500):** "Algo falló de nuestro lado", con un botón Reintentar.
 - **K4. Sin conexión:** un banner fijo, "Sin conexión. Reintentando…", que se va solo.
 - **K5. Mantenimiento:** una página simple con el horario estimado.
+  - Aparece cuando el estado de la plataforma lo dice, o cuando la API responde el 503 del mantenimiento (solo `detail` en el cuerpo) o un 503 que no es JSON.
+  - No es mantenimiento un 503 o un 502 con `error` o `code` (el error de un pedido puntual, por ejemplo un proveedor que no respondió): se muestra donde se hizo ese pedido. Tampoco el 502 o el 504 en HTML de nginx cuando Django está caído: eso se ve como error del servidor (K3) o sin conexión.
+  - Mientras está a la vista, vuelve a preguntar el estado cada 10 s (una pestaña oculta no pregunta hasta volver al frente) y sale sola cuando el estado dice que terminó.
 
 ---
 
@@ -698,6 +744,7 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 #### D4. Borrar proyecto
 - **Qué muestra:** "Se borran el video, los clips y las publicaciones programadas. No se puede deshacer."
 - **Si hay publicaciones programadas:** las lista.
+- **Si una publicación de uno de sus clips se está subiendo** (409 `post_processing`): no se borra y el diálogo muestra el mensaje del servidor, como al borrar un clip ("Una publicación de este proyecto se está subiendo: esperá a que termine para borrarlo.").
 - **No se devuelve nada de lo ya cobrado.**
 
 #### D5. Contenido bloqueado
@@ -705,8 +752,13 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 - **No se muestra** qué categoría disparó el bloqueo.
 
 #### D6. Conectar red social
-- **Qué muestra:** explica qué permisos pide la red y abre la ventana de la red.
-- **Al volver:** muestra la cuenta conectada.
+- **Qué muestra:** explica qué permisos pide la red y abre la ventana de la red. «Cancelar» cierra también esa ventana.
+- **La ventana se abre en el clic,** vacía, y recibe la dirección de la red cuando el backend la da. Si el pedido falla, se cierra.
+- **Si el navegador la bloquea:** dice "Tu navegador bloqueó la ventana." con el link **Abrir TikTok en otra pestaña**, y "Cuando termines de autorizar en TikTok, volvé acá. Esta pantalla se actualiza sola." Sigue consultando las cuentas igual.
+- **Al volver:** muestra la cuenta conectada (deja de consultar las cuentas apenas aparece).
+- **Sin el plan:** si el plan no incluye conectar redes, muestra el candado con el plan que lo incluye y no abre la red.
+- **Errores con su mensaje:** el email sin verificar, y los que resuelve soporte (el tope de perfiles y un perfil a medio crear), muestran el mensaje del backend.
+- **Email sin verificar:** debajo del mensaje ofrece «Reenviar el email de verificación» a la dirección de la cuenta, con la misma espera de 60 s que «Reenviar» en A3 (comparten la cuenta regresiva). Con el link abierto, «Continuar» ya conecta, sin recargar.
 
 #### D7. Invitar miembro
 - **Qué pide:** email (uno o varios separados por coma) y rol. Muestra cuántos lugares quedan en el plan.
@@ -716,8 +768,13 @@ Navegación por secciones a la izquierda dentro de la página; en el móvil, una
 - **Opciones:** **Descartar** o **Seguir editando**.
 
 #### D9. Sesión vencida
-- **Se abre:** cuando no se pudo renovar el token.
+- **Se abre:** cuando no se pudo renovar el token, sobre una pantalla que necesita la sesión o sobre cualquiera donde el perfil ya había cargado.
 - **Qué hace:** pide la contraseña sin perder la pantalla actual.
+- **Sin el perfil cargado** (el navegador tenía guardada una sesión que ya no sirve): pide también el email, ya escrito con el de esa cuenta si el navegador lo recuerda.
+- **No se abre** sobre Iniciar sesión ni sobre las páginas públicas. Ahí esa pestaña deja de usar la sesión vieja y el login avisa «Tu sesión venció. Iniciá sesión de nuevo.», con el email ya escrito. En una primera visita, sin sesión guardada, no aparece nada de esto.
+- **Después de cerrar sesión no se abre:** un pedido que estaba en camino y recibe su 401 cuando la sesión ya se cerró (por ejemplo, tras «Cerrar sesión en todos los dispositivos») no abre este diálogo sobre el login.
+- **Varias pestañas:** la pestaña del login no borra la sesión guardada, así que otra pestaña con este diálogo abierto conserva su pantalla. Si la sesión desaparece del navegador (se cerró en otra pestaña), el diálogo se cierra y la app va al login.
+- **El email recordado:** el navegador guarda de quién es la sesión (`oc.auth.email`) cuando carga el perfil y lo borra al cerrar sesión. En una computadora compartida, si la persona nunca cerró sesión, su email aparece escrito en el login o en este diálogo cada vez que alguien entra, hasta que alguien inicie o cierre sesión.
 
 ---
 
@@ -742,28 +799,29 @@ Lo que el frontend necesita y hoy no existe, en orden de prioridad. El detalle e
 
 | # | Qué falta | Pantallas que bloquea | Prioridad |
 |---|---|---|---|
-| 1 | Registro, reenviar la verificación y recuperar contraseña. Existe en parte: `POST /auth/verify-email/` verifica el link, pero hoy solo lo manda el cambio de email (I1) | A2, A3, A4 | P0 |
-| 2 | ~~`GET/PATCH /me` con workspaces, rol en cada uno y workspace activo~~ Resuelto (PR #135): `GET/PATCH /me/` y `POST /me/password/`. Sigue faltando: cerrar sesión (`POST /auth/logout/`) y los endpoints de workspace (listar, crear, renombrar, borrar, transferir) | Barra, J3, H1, I1 | P1 |
+| 1 | ~~Registro, reenviar la verificación y recuperar contraseña~~ Resuelto: `POST /auth/register/`, `/auth/verify-email/resend/`, `/auth/password-reset/` y `/auth/password-reset/confirm/`. Sigue faltando: el 403 del login para la cuenta sin verificar | A2, A3, A4 | — |
+| 2 | ~~`GET/PATCH /me` con workspaces, rol en cada uno y workspace activo~~ Resuelto (PR #135): `GET/PATCH /me/` y `POST /me/password/`. Cerrar sesión ya está (`POST /auth/logout/`). Siguen faltando los endpoints de workspace (listar, crear, renombrar, borrar, transferir) | Barra, J3, H1, I1 | P1 |
 | 3 | ~~Roles aplicados en la API (tabla 1.7)~~ Resuelto: la API aplica los roles sobre el workspace de `X-Workspace-Id` y responde 403 con el motivo | Todas | — |
 | 4 | Wallet y transacciones (`GET /wallet`, `GET /transactions`), con vínculo al proyecto y estado "devuelto" visible | Barra, D1, G1, G2 | P0 |
 | 5 | ~~Link de descarga firmado por clip~~ Resuelto: `GET /clips/:id/download/` | D3, D4 | — |
 | 6 | Endpoint de precios (la fórmula) para el estimado. Los planes ya están: `GET /plans/` | C1, A6, G3 | P0 |
 | 7 | ~~Campo `render_resolution` al crear, y alinear el render por defecto con el precio~~ Resuelto: se elige al crear y el render por defecto es 720p, como el precio | C1 | — |
-| 8 | Crear, editar, cancelar y reintentar `ScheduledPost`. Listar (con filtros) y ver una ya existen: `GET /scheduled-posts/` y `GET /scheduled-posts/:id/` | E1, E2 | P1 |
-| 9 | Beat que corra `dispatch_scheduled_posts_batch` | E1, E2 | P1 |
-| 10 | Conectar redes por workspace (Ayrshare) | E1, H3 | P1 |
+| 8 | ~~Crear, editar, cancelar y reintentar `ScheduledPost`~~ Resuelto: `POST /scheduled-posts/` y `/bulk/`, `PATCH /scheduled-posts/:id/`, `.../cancel/`, `.../retry/` y `.../regenerate-seo/`, además de listar y ver. Ninguno llama a la red. El publicador ya usa el texto del usuario y las opciones de TikTok, y guarda el link; sigue pendiente esperar el texto con IA antes de salir | E1, E2 | — |
+| 9 | ~~Beat que corra `dispatch_scheduled_posts_batch`~~ Resuelto: `CELERY_BEAT_SCHEDULE` lo corre cada 5 min con el servicio `beat` | E1, E2 | — |
+| 10 | ~~Conectar redes por workspace (Ayrshare)~~ Resuelto: `GET /social-accounts/`, `POST /social-accounts/connect/` y `DELETE /social-accounts/:platform/`. Siguen pendientes: las opciones reales del creador de TikTok y el webhook del proveedor (una cuenta que se desvincula del lado de la red se ve en la próxima lectura) | E1, H3 | — |
 | 11 | ~~Endpoint de clip: renombrar, recortar, volver a renderizar y reintentar~~ Resuelto: `GET/PATCH/DELETE /clips/:id/`, `POST /clips/:id/render/` y `POST /clips/:id/retry/` | D3, D4 | — |
 | 12 | Suscripción, checkout y webhooks de pago (PAY-01/02/03). La lista de planes ya está: `GET /plans/` | G3, G4 | P1 |
-| 13 | Invitaciones: crear, reenviar y aceptar | A5, H2 | P1 |
-| 14 | Paginación y filtro por estado en proyectos | B2 | P1 |
+| 13 | ~~Invitaciones: crear, reenviar y aceptar~~ Resuelto: `POST /workspaces/:id/invitations/`, `.../invitations/:memberId/resend/`, `POST /invitations/preview/` y `POST /invitations/accept/` | A5, H2 | — |
+| 14 | ~~Paginación y filtro por estado en proyectos~~ Resuelto: `GET /projects/` pagina de a 25, con `status_group`, `search`, `ordering` y `status_counts` | B2 | — |
 | 15 | Tiempos por etapa del pipeline | D1 | P2 |
-| 16 | Notificaciones (modelo y emails). Las preferencias de email ya están: `GET/PATCH /me/notification-preferences/` | J2 | P2 |
+| 16 | ~~Notificaciones~~ Resuelto: la campana (`GET /notifications/`, `POST /notifications/:id/read/`, `POST /notifications/read-all/`) avisa de listo para revisar, render terminado, proyecto fallido, publicación fallida, saldo bajo y pagos; las preferencias de email: `GET/PATCH /me/notification-preferences/` | J2 | — |
 | 17 | ~~Descargar todo en .zip~~ Resuelto: `POST /projects/:id/clips/download/` | D3 | — |
 | 18 | Tiempo estimado del proceso ("Listo para revisar en ≈ 12 min") | C1, D1 | P2 |
 | 19 | Total reservado del workspace con el detalle por proyecto | G1, barra | P1 |
 | 20 | ~~Pipeline propio para `single_edit`: un solo video de salida, sin revisión~~ Resuelto: el video entero es un solo clip que se renderiza sin revisión; solo con archivo subido | C1, D5 | — |
-| 21 | Plantillas de los emails transaccionales y su envío (verificar, recuperar, invitación, listo para revisar, render terminado, fallo con devolución, publicación fallida, saldo bajo) | A2–A5, J2, I2 | P1 |
-| 22 | Tope de peso del archivo al subir: hoy no hay ninguno (los límites de `media_validation` son de duración y resolución) | C1 | P2 |
+| 21 | ✅ Envío de los emails transaccionales en texto y HTML simple (verificar, recuperar, invitación, listo para revisar, render terminado, fallo con devolución, publicación fallida, saldo bajo). Faltan las plantillas con el diseño de N1 a N8 | A2–A5, J2, I2 | P1 |
+| 22 | ~~Tope de peso del archivo al subir~~ Resuelto: `MAX_UPLOAD_BYTES` (2 GB, en `GET /pricing/` como `upload_max_size_bytes`). Más pesado es un 413 `file_too_large`, antes de leer el cuerpo y de reservar tokens | C1 | — |
+| 23 | Aplicar el brand kit en el render: logo, colores, fuentes, intro y outro. Hoy se guarda con el proyecto y ningún render lo lee; mientras tanto cambiarlo es gratis y la web avisa que todavía no se aplica (regla de F) | C1, D1, D4, D5, F1, F2 | Por decidir |
 
 ---
 
@@ -778,6 +836,7 @@ Están tomadas para poder diseñar. Si alguien no está de acuerdo, se cambian a
 5. **Lo que el plan no incluye se muestra bloqueado, no oculto.**
 6. **Al borrar un proyecto no se devuelve lo cobrado.**
 7. **Valores por defecto en el navegador**, sin pantalla propia.
+8. **El brand kit todavía no se cobra ni se promete.** Mientras el render no lo aplique (hueco 23), se guarda con el proyecto gratis y cada pantalla que lo elige o lo muestra lo avisa.
 
 ### 9.1 Decisiones que salieron del diseño
 
@@ -787,7 +846,7 @@ Se agregaron en la segunda ronda del canvas, después de una revisión de diseñ
    - Una fila "Punto de partida" con "Mi última configuración" (la regla de recordar de C1) más Podcast, Gaming, Clase y Vlog. Cada preset define estilo, layout, subtítulos e inteligencia.
    - Estilo, Subtítulos e Inteligencia quedan plegados bajo "Personalizar", con el valor actual a la vista.
    - Ninguna opción del spec se quitó: solo se plegó.
-2. **Tiempo estimado.** El resumen de C1 y la cabecera de D1 muestran "Listo para revisar en ≈ X min". Necesita el hueco 18.
+2. **Tiempo estimado.** El resumen de C1 y la cabecera de D1 muestran "Listo para revisar en ≈ X min". Necesita el hueco 18. La cabecera lo muestra también mientras el proyecto está en cola, y la lista de proyectos (B2) lo resume como "≈ X min". El mismo estimado se escribe igual en las tres pantallas: en segundos por debajo del minuto ("≈ 40 s") y en minutos desde ahí.
 3. **Lista de proyectos (B2).**
    - Filas de alto fijo (72 px).
    - El estado va en una sola línea: la etiqueta de la sección 3 más un texto corto ("Hay mucha demanda. Arranca solo.", "Te devolvimos 1.755 tokens"). El texto completo de la sección 3 queda en el tooltip y en la pantalla del proyecto.

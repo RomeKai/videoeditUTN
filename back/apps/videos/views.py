@@ -8,10 +8,17 @@ from rest_framework.decorators import action
 from rest_framework.views import APIView
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Count, Q
+from django.db.models.functions import Lower
+from drf_spectacular.utils import extend_schema
+from rest_framework.pagination import PageNumberPagination
 
 # Modelos y Serializers de Videos
 from .models import VideoProject, BrandKit
-from .serializers import VideoProjectSerializer, BrandKitSerializer
+from .serializers import (
+    PROJECT_LIST_OMITTED_FIELDS, BrandKitSerializer, ProjectsQuerySerializer, VideoProjectListSerializer,
+    VideoProjectSerializer,
+)
 from .tasks import process_initial_ingestion
 from .services.segments import (
     InvalidSegmentsError, check_segment_lengths, max_render_segment_seconds, validate_approved_segments,
@@ -20,6 +27,7 @@ from .services.segments import (
 from apps.core.permissions import WorkspaceRolePermission
 from apps.core.workspace import resolve_active_workspace
 from apps.users.models import Workspace
+from apps.notifications.services import notify_project_failed
 from apps.payments.models import Transaction
 from apps.payments.services import wallet_service
 
@@ -57,6 +65,7 @@ class BrandKitViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
         'update': 'brandkit.manage',
         'partial_update': 'brandkit.manage',
         'destroy': 'brandkit.manage',
+        'duplicate': 'brandkit.manage',
     }
 
     def get_queryset(self):
@@ -65,24 +74,130 @@ class BrandKitViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
             return BrandKit.objects.none()
         return BrandKit.objects.filter(workspace=workspace)
 
+    def _save_one_default(self, serializer, workspace_id, **extra):
+        """
+        Saves the kit keeping one default per workspace at most. Marking it
+        default unmarks the others in the same transaction, with the workspace
+        row locked: two requests that mark different kits run one after the
+        other and the last one wins. Unmarking the default is allowed and
+        leaves the workspace without one, as deleting it does.
+        """
+        from .services import brand_kit_service
+
+        if serializer.validated_data.get('is_default') is not True:
+            serializer.save(**extra)
+            return
+        with transaction.atomic():
+            brand_kit_service.lock_workspace_default(workspace_id)
+            instance = serializer.instance
+            brand_kit_service.demote_other_defaults(workspace_id, keep_pk=instance.pk if instance else None)
+            serializer.save(**extra)
+
     def perform_create(self, serializer):
         workspace = self.active_workspace
         if not workspace:
             # The same 400 as creating a project.
             raise exceptions.ValidationError({"error": NO_WORKSPACE_ERROR})
-        serializer.save(workspace=workspace)
+        self._save_one_default(serializer, workspace.pk, workspace=workspace)
+
+    def perform_update(self, serializer):
+        """
+        A file that the update replaced or removed is deleted after the commit,
+        unless another kit uses it.
+
+        The kit row is locked and read again before saving: ``save()`` writes
+        every column, so a request that loaded the kit before another one
+        replaced a file would write the old name back, of a file that is
+        already deleted. Lock order: the workspace row, then the kit.
+        """
+        from .services import brand_kit_service
+
+        instance = serializer.instance
+        with transaction.atomic():
+            if serializer.validated_data.get('is_default') is True:
+                brand_kit_service.lock_workspace_default(instance.workspace_id)
+            try:
+                instance.refresh_from_db(from_queryset=BrandKit.objects.select_for_update())
+            except BrandKit.DoesNotExist:
+                raise exceptions.NotFound()  # deleted by another request meanwhile
+            before = brand_kit_service.stored_files(instance)
+            self._save_one_default(serializer, instance.workspace_id)
+            kept = {name for _, name in brand_kit_service.stored_files(serializer.instance)}
+            brand_kit_service.delete_files_on_commit(
+                serializer.instance.pk, [(storage, name) for storage, name in before if name not in kept],
+            )
+
+    @action(detail=True, methods=['post'])
+    def duplicate(self, request, pk=None):
+        """
+        Copies the kit and its files into the same workspace as «Copia de …»,
+        numbered from the second one (brand_kit_service.duplicate_brand_kit). The copy is never the default.
+        201 with the new kit; 502 ``brand_kit_copy_failed`` when a file could
+        not be copied, and then nothing is written. Not a 503: 503 is kept for
+        maintenance (page K5), and older builds of the web app read any 503 so.
+        """
+        from .services import brand_kit_service
+
+        kit = self.get_object()  # 404 outside the active workspace
+        try:
+            copy = brand_kit_service.duplicate_brand_kit(kit, user=request.user)
+        except brand_kit_service.BrandKitCopyError:
+            return Response({
+                "error": "No pudimos copiar los archivos del brand kit. Probá de nuevo en unos minutos.",
+                "code": "brand_kit_copy_failed",
+            }, status=status.HTTP_502_BAD_GATEWAY)
+        return Response(self.get_serializer(copy).data, status=status.HTTP_201_CREATED)
 
 from .services.render_pricing import pricing_resolution as _pricing_resolution  # noqa: E402
 
 
+# The filters of the projects list (B2), as the web app groups the statuses
+# (front/src/lib/project-status.ts · projectStatusGroup). Every status is in
+# exactly one group.
+PROJECT_STATUS_GROUPS = {
+    'in_progress': (VideoProject.Status.UPLOADED, VideoProject.Status.INGESTING, VideoProject.Status.RENDERING),
+    'to_review': (VideoProject.Status.AWAITING_APPROVAL,),
+    'ready': (VideoProject.Status.COMPLETED, VideoProject.Status.PARTIAL),
+    'failed': (VideoProject.Status.FAILED,),
+}
+
+# ``pk`` breaks ties, so a page never repeats or skips a row.
+PROJECT_ORDERINGS = {
+    '-created_at': ('-created_at', '-pk'),
+    'created_at': ('created_at', 'pk'),
+    'title': (Lower('title'), '-created_at', '-pk'),
+}
+
+
+class ProjectPagination(PageNumberPagination):
+    page_size = 25
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+    invalid_page_message = "Página inválida."
+
+    def get_paginated_response(self, data):
+        response = super().get_paginated_response(data)
+        response.data['status_counts'] = self.status_counts
+        return response
+
+    def get_paginated_response_schema(self, schema):
+        response = super().get_paginated_response_schema(schema)
+        response['properties']['status_counts'] = {
+            'type': 'object',
+            'properties': {group: {'type': 'integer'} for group in ('all', *PROJECT_STATUS_GROUPS)},
+        }
+        return response
+
+
 class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
     serializer_class = VideoProjectSerializer
+    pagination_class = ProjectPagination
     parser_classes = (parsers.JSONParser, parsers.MultiPartParser, parsers.FormParser)
     # Reads (list, retrieve, paper-edit-data) are for every role.
     workspace_actions = {
         'create': 'project.create',
         'from_prompt': 'project.create',
-        # The web app only renames; any other field is the same role.
+        # The web app renames and changes the brand kit (free); any other field is the same role.
         'update': 'project.rename',
         'partial_update': 'project.rename',
         'destroy': 'project.delete',
@@ -93,7 +208,51 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
         workspace = self.active_workspace
         if workspace is None:
             return VideoProject.objects.none()
-        return VideoProject.objects.filter(workspace=workspace).order_by('-created_at')
+        return VideoProject.objects.filter(workspace=workspace).select_related('uploaded_by').order_by('-created_at')
+
+    @extend_schema(parameters=[ProjectsQuerySerializer])
+    def list(self, request, *args, **kwargs):
+        """
+        B2: a page of the active workspace's projects (25, ``page_size`` up
+        to 100), newest first unless ``ordering`` says otherwise. ``search``
+        matches part of the title, whatever the case; ``status_group`` keeps
+        one filter of the screen. ``status_counts`` counts every group under
+        the same search, ignoring ``status_group`` and the page. The queries
+        do not grow with the page: the counts, the total, the projects, their
+        clips, the clips' layers, and one read of reservations for the costs
+        and one for the renders in the queue. A row is the project without
+        ``transcript_data``, ``ai_rationale_log`` and ``metadata.full_text``
+        (VideoProjectListSerializer): GET /projects/{id}/ sends them.
+        """
+        query = ProjectsQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        params = query.validated_data
+
+        projects = self.get_queryset()
+        if params.get('search'):
+            # ``icontains`` escapes %, _ and the backslash: the search is text, never a pattern.
+            projects = projects.filter(title__icontains=params['search'])
+        counts = projects.order_by().aggregate(
+            all=Count('pk'),
+            **{group: Count('pk', filter=Q(status__in=statuses)) for group, statuses in PROJECT_STATUS_GROUPS.items()},
+        )
+        group = params.get('status_group', 'all')
+        if group != 'all':
+            projects = projects.filter(status__in=PROJECT_STATUS_GROUPS[group])
+        projects = (
+            # The columns the rows leave out are not read from the database either. The clips'
+            # layers and posts are read by VideoClipSerializer, once for the page.
+            projects.select_related('brand_kit').prefetch_related('clips').defer(*PROJECT_LIST_OMITTED_FIELDS)
+            .order_by(*PROJECT_ORDERINGS[params.get('ordering', '-created_at')])
+        )
+
+        self.paginator.status_counts = counts
+        page = self.paginate_queryset(projects)
+        return self.get_paginated_response(self.get_serializer(page, many=True).data)
+
+    def get_serializer_class(self):
+        # The rows of the list leave out the transcript and the selection log.
+        return VideoProjectListSerializer if self.action == 'list' else super().get_serializer_class()
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -107,7 +266,9 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
         Deletes the project, never with tokens still reserved: while it may
         render or process, or with a creation or render reservation RESERVED,
         it is a 409 (views_clips.project_delete_decision). Nothing would settle
-        that reservation once its project is gone. A project stuck for good
+        that reservation once its project is gone. Nor while a post of one of
+        its clips is being uploaded: 409 ``post_processing``, as deleting that
+        clip. A project stuck for good
         (no worker, nothing for RENDER_STUCK_AFTER_SECONDS, nothing delivered)
         gets its open reservations returned, in the same transaction, and goes.
         Nothing charged comes back.
@@ -172,12 +333,13 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
         if project.proxy_r2_key:
             proxy_url = CloudflareR2Manager.generate_presigned_url(
                 project.proxy_r2_key, 
-                expiration_seconds=7200
+                expiration_seconds=7200,
+                request=request,
             )
         
         from .serializers import VideoClipSerializer
         clips = project.clips.all()
-        clips_serializer = VideoClipSerializer(clips, many=True)
+        clips_serializer = VideoClipSerializer(clips, many=True, context={'request': request})
 
         return Response({
             "project_id": project.id,
@@ -265,7 +427,9 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
                         wallet_id=workspace.wallet.id,
                         amount=final_cost,
                         user=request.user,
-                        description=f"Render Final (Paper Edit): {project.title}"[:255]
+                        description=f"Render de los clips aprobados: {project.title}"[:255],
+                        project=project,
+                        category=Transaction.Category.RENDER,
                     )
                 except (wallet_service.InsufficientFundsError, ValidationError) as e:
                     transaction.set_rollback(True)  # the claim goes back
@@ -320,13 +484,17 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
             logger.error("project.save_failed error=%s", type(e).__name__)
             return Response({"error": SAVE_FAILED_ERROR}, status=500)
 
-        from apps.payments.services.pricing_engine import PricingEngine, PlanLimitExceededError, FeatureNotAllowedError
-        
+        from apps.payments.services.pricing_engine import PlanLimitExceededError, FeatureNotAllowedError
+        from .services.render_pricing import NewProjectRefused, price_new_project
+
         cost_in_tokens = Decimal('0.0')
         duration_seconds = 0
+        plan = workspace.subscription_plan
+        use_seo = bool(project.metadata.get('use_seo'))
 
         # From here on, every refusal goes through _discard_new_project: the
-        # row goes, and so does the upload it saved.
+        # row goes, and so does the upload it saved. The price is the one
+        # POST pricing/estimate/ shows (price_new_project).
         if project.source_file:
             try:
                 source_media = project.metadata.get('source_media') or {}
@@ -337,54 +505,38 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
                     from moviepy import VideoFileClip
                     with VideoFileClip(project.source_file.path) as clip:
                         duration_seconds = int(clip.duration)
-                
-                features_requested = {
-                    'seo_optimization': project.metadata.get('use_seo', False),
-                    'ai_thumbnail': project.metadata.get('use_ai_thumbnail', False),
-                }
 
-                cost_in_tokens = PricingEngine.calculate_render_cost(
-                    duration_seconds=duration_seconds,
-                    resolution=_pricing_resolution(project),
-                    features_requested=features_requested,
-                    plan=workspace.subscription_plan
-                )
+                cost_in_tokens = price_new_project(
+                    plan=plan, source='file', resolution=_pricing_resolution(project),
+                    duration_seconds=duration_seconds, use_seo=use_seo,
+                    use_ai_thumbnail=bool(project.metadata.get('use_ai_thumbnail')),
+                ).total
                 # What was priced, kept apart from source_media (a PATCH of the
                 # file replaces that): a whole-video edit never renders more.
                 project.metadata = {**(project.metadata or {}), 'priced_duration_s': duration_seconds}
-                
+
             except (PlanLimitExceededError, FeatureNotAllowedError) as e:
                 _discard_new_project(project)
                 return Response({"error": str(e)}, status=status.HTTP_403_FORBIDDEN)
+            except NewProjectRefused as refused:
+                _discard_new_project(project)
+                return Response(refused.body, status=status.HTTP_400_BAD_REQUEST)
             except Exception as e:
-                _discard_new_project(project)
+                # Logged first: the discard deletes the row and leaves project.pk as None.
                 logger.error("Error calculando costo V3 project_id=%s error=%s", project.pk, type(e).__name__)
-                return Response({"error": "Error interno al procesar el presupuesto del video."}, status=status.HTTP_400_BAD_REQUEST)
-        
-        elif project.video_url:
-            if _pricing_resolution(project) != '720p':
-                # The flat link price does not know the duration, so it cannot
-                # price a higher tier; an auto-rendered link would get it free.
                 _discard_new_project(project)
-                return Response(
-                    {"error": "Los proyectos por link se procesan en 720p. Para 1080p o 4K, subí el archivo."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            cost_in_tokens = Decimal('10.0')
-            # The duration of a URL video is unknown here: the requested
-            # resolution and the SEO add-on are checked against the plan, and
-            # only the SEO add-on is charged on top of the flat price (ADR-013).
-            use_seo = bool(project.metadata.get('use_seo'))
+                return Response({"error": "Error interno al procesar el presupuesto del video."}, status=status.HTTP_400_BAD_REQUEST)
+
+        elif project.video_url:
+            # The duration of a URL video is unknown here: a flat price, only
+            # in 720p, and only the SEO add-on on top (ADR-013).
             try:
-                add_on = PricingEngine.calculate_render_cost(
-                    duration_seconds=0,
-                    resolution=_pricing_resolution(project),
-                    features_requested={'seo_optimization': use_seo},
-                    plan=workspace.subscription_plan,
-                )
-                if use_seo:
-                    # Without add-ons the engine still returns its 0.01 floor.
-                    cost_in_tokens += add_on
+                cost_in_tokens = price_new_project(
+                    plan=plan, source='link', resolution=_pricing_resolution(project), use_seo=use_seo,
+                ).total
+            except NewProjectRefused as refused:
+                _discard_new_project(project)
+                return Response(refused.body, status=status.HTTP_400_BAD_REQUEST)
             except (PlanLimitExceededError, FeatureNotAllowedError) as e:
                 _discard_new_project(project)
                 return Response({"error": str(e)}, status=status.HTTP_403_FORBIDDEN)
@@ -397,6 +549,11 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
         outcome = {}
         try:
             with transaction.atomic():
+                # The project's row first, then the wallet (reserve_funds): the order of an
+                # approval, a paid render and a workspace delete. The other way round, a
+                # delete that already holds this row and waits for the wallet deadlocks with
+                # this reservation, whose Transaction row needs this one (its foreign key).
+                VideoProject.objects.select_for_update().filter(pk=project.pk).values_list('pk', flat=True).first()
                 # Asegurar que el workspace tenga billetera (autocuración)
                 from apps.payments.models import Wallet
                 wallet, _ = Wallet.objects.get_or_create(workspace=workspace)
@@ -405,7 +562,9 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
                     wallet_id=wallet.id,
                     amount=cost_in_tokens,
                     user=user,
-                    description=f"Procesamiento: {project.title}"[:255]
+                    description=f"Procesamiento: {project.title}"[:255],
+                    project=project,
+                    category=Transaction.Category.PROJECT,
                 )
                 project.metadata = {**(project.metadata or {}), 'reservation_id': str(tx.id)}
                 VideoProject.objects.filter(pk=project.pk).update(metadata=project.metadata)
@@ -419,8 +578,8 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
             }, status=status.HTTP_402_PAYMENT_REQUIRED)
             
         except Exception as e:
-            _discard_new_project(project)
             logger.error("Error reserving funds on create project_id=%s error=%s", project.pk, type(e).__name__)
+            _discard_new_project(project)
             return Response({"error": "Error procesando el pago."}, status=500)
 
         not_queued = outcome.get('not_queued')
@@ -502,6 +661,8 @@ def _fail_unqueued_project(project_id, reservation_id):
     not be written: the project stays at ``uploaded`` with its reservation,
     logged as ``project.not_queued_not_recorded`` for a person. Never raises.
     """
+    from django.utils import timezone
+
     from apps.payments.services.wallet_service import rollback_reservation
 
     from .services.ai.pipeline_state import PipelineStage, mark_failed, record_error
@@ -511,7 +672,9 @@ def _fail_unqueued_project(project_id, reservation_id):
             if not mark_failed(project_id, expected_stage=PipelineStage.UPLOADED):
                 return None
             record_error(project_id, INGESTION_NOT_QUEUED)
+            refunds_since = timezone.now()
             rollback_reservation(reservation_id)
+            notify_project_failed(project_id, since=refunds_since)
     except Exception as exc:
         logger.error("project.not_queued_not_recorded project_id=%s error=%s", project_id, type(exc).__name__)
         return NOT_QUEUED_UNCONFIRMED
@@ -570,7 +733,7 @@ def _approve_clips(project_id, segments, total_duration, reservation_id, outcome
     from .services.clip_preview import delete_preview_files
     from .tasks.ingestion import (
         APPROVED_RENDER, AUTO_RENDER, _dispatch_approved_clips, _mark_render_dispatched,
-        _refund_undispatched_auto_render,
+        _metadata_with_render_started, _refund_undispatched_auto_render,
     )
 
     outcome = outcome if outcome is not None else {}
@@ -641,7 +804,8 @@ def _approve_clips(project_id, segments, total_duration, reservation_id, outcome
 
         _mark_render_dispatched(project_id)
         metadata = {
-            **(project.metadata or {}),
+            # The render starts now: its start, for the «Renderizar» step.
+            **_metadata_with_render_started(project.metadata),
             'final_duration': total_duration,
             # Settled by the seconds the clips deliver (finalize_project_render).
             APPROVED_RENDER.reservation_key: str(reservation_id),
@@ -698,7 +862,7 @@ class ClipPreviewView(APIView):
         )
 
     @staticmethod
-    def _payload(preview):
+    def _payload(preview, request=None):
         from django.conf import settings as django_settings
 
         from .services.clip_preview import preview_url
@@ -707,7 +871,7 @@ class ClipPreviewView(APIView):
             "preview_id": preview.id,
             "clip_id": preview.clip_id,
             "status": preview.status,
-            "url": preview_url(preview),
+            "url": preview_url(preview, request),
             "expires_at": preview.expires_at,
             "error_code": preview.error_code or None,
             "cost_tokens": 0,
@@ -743,7 +907,7 @@ class ClipPreviewView(APIView):
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
         return Response(
-            self._payload(preview),
+            self._payload(preview, request),
             status=status.HTTP_202_ACCEPTED if created else status.HTTP_200_OK,
         )
 
@@ -753,7 +917,7 @@ class ClipPreviewView(APIView):
         preview = current_preview(self._get_clip(request, clip_id))
         if preview is None:
             return Response({"error": "No hay vista previa vigente."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(self._payload(preview))
+        return Response(self._payload(preview, request))
 
 
 class PipelineMetricsView(APIView):

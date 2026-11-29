@@ -5,13 +5,34 @@
 #   - sin bind mounts del código: se corre lo que trae la imagen;
 #   - migraciones y collectstatic al arrancar web, restart automático y healthchecks;
 #   - la API se publica solo en 127.0.0.1: el TLS lo termina un reverse proxy del host.
+#     Ese proxy deja pasar, por ruta, lo mismo que el backend (apps/core/upload_limits.py; el
+#     default de 1m de nginx corta todas las subidas). Como en docker/demo/nginx.conf:
+#       - crear, from-prompt y el PUT o PATCH de /api/v1/projects/<id>/: MAX_UPLOAD_BYTES (2 GB) más
+#         1 MB para el resto del formulario (nginx `client_max_body_size 2049m`; Caddy
+#         `request_body { max_size 2049MiB }` con un matcher de esas rutas);
+#       - /api/v1/brand-kits/ y /api/v1/brand-kits/<id>/: 113m;
+#       - todo lo demás: MAX_REQUEST_BYTES (5m), también /admin/ a propósito: un tope más grande ahí deja
+#         que cualquiera, sin sesión, haga guardar en disco esa cantidad (el chequeo de CSRF lee el cuerpo).
+#     gunicorn corre workers sync con --timeout 120: un worker que pasa 120 s con un pedido se
+#     reinicia, también mientras recibe una subida lenta. nginx guarda el cuerpo entero antes de
+#     pasarlo (proxy_request_buffering on, el default), así gunicorn lo recibe en segundos. Caddy no:
+#     pasa el cuerpo a medida que llega, y una subida de 2 GB por una conexión lenta mata el worker.
+#     Con Caddy (o con nginx sin buffering): workers gthread (`--worker-class gthread --threads 4`,
+#     el worker sigue respondiendo mientras un hilo recibe), o un gunicorn aparte con un --timeout
+#     largo solo para las rutas de subida, al que el proxy les manda esas rutas.
 #
 # En el VPS (lo hace deploy/deploy.sh desde el workflow de CD): WEB_IMAGE y
 # WORKER_IMAGE apuntan a las imágenes publicadas en GHCR y no se construye nada.
 # Ver documents/runbooks/deploy-vps.md.
 #
 # Local, construyendo las imágenes:
-#   cp back/.env.example back/.env.prod   # completar SECRET_KEY, ALLOWED_HOSTS, R2, keys de IA
+#   cp back/.env.example back/.env.prod
+#   # Completar: SECRET_KEY, ALLOWED_HOSTS, R2, keys de IA y, detrás del reverse proxy de
+#   # arriba, NUM_PROXIES=1 (con 0 todos los usuarios comparten el límite de intentos del
+#   # proxy), FRONTEND_URL=https://<la web> (los links de los emails), CORS_ALLOWED_ORIGINS,
+#   # DEFAULT_FROM_EMAIL y EMAIL_HOST. REDIS_URL y CACHE_REDIS_URL los pone este archivo.
+#   # Si ese proxy termina el TLS y pone X-Forwarded-Proto en cada pedido, TRUST_X_FORWARDED_PROTO=True:
+#   # sin él, las URLs absolutas que arma Django (el `next` de las listas) salen con http://.
 #   POSTGRES_PASSWORD=... docker compose -f docker-compose.prod.yml up -d --build
 
 services:
@@ -60,7 +81,8 @@ services:
     environment: &backend_env
       DJANGO_SETTINGS_MODULE: backend.settings.prod
       REDIS_URL: redis://redis:6379/0
-      # Base propia, nunca la del broker: cache.clear() es un FLUSHDB (ver base.py).
+      # La cache compartida (otra base que la del broker): sin ella cada proceso tiene la
+      # suya y el lock de cada publicación deja de ser uno solo (doc 07, «un post se publicó dos veces»).
       CACHE_REDIS_URL: redis://redis:6379/1
       DATABASE_URL: postgres://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-backend_db}
       LOG_SERVICE: web

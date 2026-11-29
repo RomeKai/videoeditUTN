@@ -13,6 +13,9 @@ from django.conf import settings
 from django.core.files import File
 from apps.videos.models import AIUsageRecord, VideoProject, VideoClip
 from apps.payments.models import Transaction
+from apps.notifications.services import (
+    notify_clip_render_finished, notify_project_failed, notify_render_finished,
+)
 from moviepy import VideoFileClip, concatenate_videoclips
 from apps.videos.services.selection_engine import GeminiFlashStrategy, SelectionEngine
 from apps.videos.services.watermark import apply_watermark, project_needs_watermark
@@ -91,22 +94,45 @@ def finalize_project_render(project_id):
     by its approval: all are settled here from where the project ended. Every
     call checks them, so they are settled even if the project left
     render_dispatched another way.
+
+    The call that closes it tells the workspace (the bell and its email): the
+    render of the project, how it ended (one that gave nothing and was
+    returned whole says so, never that it finished); the render of one clip
+    (its editor, a retry), only when it gave nothing and was returned.
     """
     from apps.videos.tasks.ingestion import (
-        _restore_rerendered_clips, _settle_clip_render_reservations, _settle_whole_video_reservation,
+        RENDER_SCOPE_CLIP, _restore_rerendered_clips, _settle_clip_render_reservations,
+        _settle_whole_video_reservation,
     )
 
+    refunds_since = timezone.now()
     # First: a delivered clip whose new render failed is the user's again.
     _restore_rerendered_clips(project_id)
-    stage = _close_render_fan_out(project_id)
+    closed = {}
+    stage = _close_render_fan_out(project_id, closed)
     _settle_whole_video_reservation(project_id)
     _settle_clip_render_reservations(project_id)
+    if stage:
+        outcome = closed.get('outcome') or {}
+        if outcome.get('scope') == RENDER_SCOPE_CLIP:
+            # The render of one clip is not the project's: the bell only says
+            # when it gave nothing (notifications.notify_clip_render_finished).
+            notify_clip_render_finished(project_id, outcome['reservation'])
+        else:
+            notify_render_finished(project_id, since=refunds_since, outcome=outcome)
     return stage
 
 
-def _close_render_fan_out(project_id):
+def _close_render_fan_out(project_id, closed=None):
+    """
+    Ends the project when no clip of the render is left to render, under the
+    project row lock, and returns the stage it ended at (None: nothing
+    closed). ``closed['outcome']`` gets how the render that closed ended
+    (``_render_outcome``), the entry it also saves in RENDER_OUTCOMES_KEY.
+    """
     from apps.videos.tasks.ingestion import (
-        APPROVED_RENDER, CLIP_RENDER, _clip_render_reserved, _renders_per_clip,
+        APPROVED_RENDER, CLIP_RENDER, _clip_render_reserved, _metadata_with_render_finished,
+        _metadata_with_render_outcome, _render_outcome, _renders_per_clip,
     )
 
     with transaction.atomic():
@@ -146,7 +172,19 @@ def _close_render_fan_out(project_id):
             advance(project_id, PipelineStage.RENDER_DISPATCHED, stage)
         except PipelineConflictError:
             return None
-        VideoProject.objects.filter(pk=project_id).update(status=status)
+        # When the render ended and how long it took, for the «Renderizar» step
+        # of the web app: in the write that closes it, under the same row lock.
+        changes = {'status': status}
+        finished = _metadata_with_render_finished(metadata)
+        # How it ended, for the activity of the project: one entry per render.
+        outcome = _render_outcome(project, metadata)
+        if outcome is not None:
+            finished = _metadata_with_render_outcome(finished, outcome)
+            if closed is not None:
+                closed['outcome'] = outcome
+        if finished is not metadata:
+            changes['metadata'] = finished
+        VideoProject.objects.filter(pk=project_id).update(**changes)
 
     logger.info(
         "pipeline.render_finalized project_id=%s stage=%s", project_id, stage,
@@ -566,7 +604,7 @@ def render_clip_task(self, clip_id):
             )
         _record_clip_start(clip.project_id)
 
-        previous_key = clip.s3_object_key
+        previous_key, previous_thumbnail = clip.s3_object_key, clip.thumbnail_object_key
         saved = RenderEngine.render_clip(clip_id, claim_token=claim.token)
         # Saved (the clip is COMPLETED) or taken over by a redelivered copy:
         # either way this delivery no longer holds a claim.
@@ -578,7 +616,14 @@ def render_clip_task(self, clip_id):
             finalize_project_render(clip.project_id)
             return f"Clip {clip_id} not saved: another delivery took it over"
 
-        new_key = VideoClip.objects.values_list('s3_object_key', flat=True).get(pk=clip_id)
+        new_key, new_thumbnail = VideoClip.objects.values_list(
+            's3_object_key', 'thumbnail_object_key',
+        ).get(pk=clip_id)
+        if previous_thumbnail and previous_thumbnail != new_thumbnail:
+            # The thumbnail of the file this render replaced.
+            from apps.videos.services.clip_media import delete_thumbnail
+
+            delete_thumbnail(clip_id, previous_thumbnail)
         if previous_key and previous_key != new_key:
             # Re-render after a failure: do not leave the old upload orphaned in R2.
             try:
@@ -678,7 +723,6 @@ def _settle_render_reservation(project_id, charge):
     from django.core.exceptions import ValidationError
     from django.db import DatabaseError
 
-    # Deferred: wallet_service imports the tasks package at load time.
     from apps.payments.services.wallet_service import (
         PaymentError, commit_reservation, rollback_reservation,
     )
@@ -812,13 +856,17 @@ def _fail_render(project_id, code):
     if _renders_per_clip(VideoProject.objects.filter(pk=project_id).values_list('metadata', flat=True).first()):
         logger.warning("render.fail_skipped project_id=%s reason=per_clip", project_id)
         return
-    VideoProject.objects.filter(pk=project_id).exclude(
-        status=VideoProject.Status.COMPLETED,
+    # Counted without the already failed: only the call that fails it notifies.
+    failed_now = VideoProject.objects.filter(pk=project_id).exclude(
+        status__in=[VideoProject.Status.COMPLETED, VideoProject.Status.FAILED],
     ).update(status=VideoProject.Status.FAILED)
     if _render_delivered(project_id):
         return
     record_error(project_id, code)
+    refunds_since = timezone.now()
     _settle_render_reservation(project_id, charge=False)
+    if failed_now:
+        notify_project_failed(project_id, since=refunds_since, rendering=True)
 
 
 def _discard_upload(project_id, key):
@@ -1008,6 +1056,8 @@ def _render_final_edit(project_id, lock, attempt):
                             title="VIDEO FINAL EDITADO",
                             start_time=0,
                             end_time=edited_clip.duration,
+                            rendered_start_time=0,
+                            rendered_end_time=edited_clip.duration,
                             s3_object_key=final_s3_key,
                             status=VideoClip.Status.COMPLETED
                         )
@@ -1029,6 +1079,7 @@ def _render_final_edit(project_id, lock, attempt):
     if persisted == 1:
         logger.info(f"✅ [FINAL RENDER] Success for project {project_id}")
         _settle_render_reservation(project_id, charge=True)
+        notify_render_finished(project_id)
         return f"Render Success: {final_s3_key}"
     _discard_upload(project_id, final_s3_key)
     if _render_delivered(project_id):

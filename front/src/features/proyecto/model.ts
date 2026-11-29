@@ -1,11 +1,12 @@
 import type { Plan, Pricing } from '@/api/contracts/billing';
 import type { Platform } from '@/api/contracts/common';
-import type { ActivityItem, Clip, Project, StageStatus } from '@/api/contracts/projects';
+import type { ActivityItem, Clip, Project, StageStatus, StageTiming } from '@/api/contracts/projects';
+import { BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
 import { groupTranscript, type TranscriptLine } from '@/lib/download';
 import { autoRenderSkippedMessage } from '@/lib/error-messages';
 import { formatDuration, formatMinutes, formatNumber, formatRelative, formatTime, formatTokens, plural } from '@/lib/format';
 import { estimateCost, type CostEstimate } from '@/lib/pricing';
-import { countClips, describeProjectStatus, LABELS, type ProjectStatusView, type StatusTone } from '@/lib/project-status';
+import { countClips, describeProjectStatus, etaLabel, LABELS, type ProjectStatusView, type StatusTone } from '@/lib/project-status';
 import type { IconName } from '@/ui/Icon';
 import type { StageState } from '@/ui/StageStepper';
 
@@ -87,15 +88,15 @@ export const WAITING_TEXT = 'Hay mucha demanda. Tu video sigue en la fila y arra
 
 const STATE_LABEL: Record<StageState, string> = { done: 'Listo', run: 'En curso', wait: 'En espera', fail: 'Falló', pending: 'Pendiente' };
 
-/** Short reason shown in the failed step of the timeline. */
+/** Short reason shown in the failed step of the timeline. `ModerationBlockedError` is not here: the service failed, not the video. */
 const FAIL_STEP_TEXT: Record<string, string> = {
   UnsafeContentError: 'El contenido no cumple nuestras políticas.',
-  ModerationBlockedError: 'El contenido no cumple nuestras políticas.',
   CapacityTimeoutError: 'Había mucha demanda y no pudimos procesarlo.',
   AINoSpeechDetectedError: 'No encontramos voz en el audio.',
   AIEmptySelectionError: 'No encontramos momentos que funcionen como clips.',
   SoftTimeLimitExceeded: 'Tardó demasiado en procesarse.',
   AutoRenderNotPaid: 'No alcanzó el saldo para renderizar los clips que faltaban.',
+  IngestionStuck: 'El proceso se trabó y no siguió.',
 };
 
 function stageIndex(stage: string): number {
@@ -132,10 +133,50 @@ function finishedIndex(project: Pick<Project, 'pipeline_stage' | 'pipeline_stage
   return last;
 }
 
+/**
+ * Start and duration of a step. A step that has not run in this attempt (pending) shows no time, even if an
+ * earlier attempt left one. Without a duration the stage did not finish: running, it counts up; failed, it
+ * lasted until the project stopped.
+ */
+function stepTimes(timing: StageTiming | undefined, state: StageState, now: number): Pick<ProcessStep, 'startedAt' | 'durationSeconds'> {
+  if (state === 'pending') return { startedAt: null, durationSeconds: null };
+  const startedAt = timing?.started_at ?? null;
+  let durationSeconds = timing?.duration_s ?? null;
+  if (durationSeconds === null && startedAt) {
+    const until = state === 'run' ? now : state === 'fail' && timing?.finished_at ? new Date(timing.finished_at).getTime() : null;
+    if (until !== null) durationSeconds = Math.max(0, (until - new Date(startedAt).getTime()) / 1000);
+  }
+  return { startedAt, durationSeconds };
+}
+
+/**
+ * The project is rendering one clip again, not the project: its «Renderizar» step still has the end of the
+ * project's render (`stage_timings.render_dispatched`). The backend deletes that end when a render of the
+ * project starts (the approval, the auto-render, a whole video, «renderizar todo de nuevo») and leaves it
+ * when the render is of one clip.
+ */
+export function clipRenderRunning(project: Pick<Project, 'status' | 'stage_timings'>): boolean {
+  const timing = project.stage_timings?.render_dispatched;
+  return project.status === 'rendering' && Boolean(timing?.finished_at) && timing?.duration_s != null;
+}
+
 type StepsProject = Pick<
   Project,
   'status' | 'pipeline_stage' | 'pipeline_stage_status' | 'pipeline_error_code' | 'clips' | 'project_type' | 'auto_render_bypass' | 'stage_timings' | 'metadata'
->;
+> &
+  Partial<Pick<Project, 'ai_rationale_log'>>;
+
+/**
+ * How many clips the selection suggested (`ai_rationale_log.suggestions_count`, what Actividad says in
+ * «Listo para revisar: N clips sugeridos»). The clips the project has are fewer once a review left some out
+ * (the approval deletes them), so «Elegir clips» counts the suggestions. Without that number (a row of the
+ * list, an older project), the clips there are.
+ */
+export function suggestedClipCount(project: Pick<StepsProject, 'ai_rationale_log' | 'clips'>): number {
+  const suggested = project.ai_rationale_log?.suggestions_count;
+  if (typeof suggested === 'number' && Number.isInteger(suggested) && suggested >= 0) return suggested;
+  return countClips(project.clips).total;
+}
 
 /**
  * Rows of the process timeline. A whole-video project has no "Elegir clips" and
@@ -159,7 +200,10 @@ export function buildProcessSteps(project: StepsProject, now: number = Date.now(
     const timing = project.stage_timings?.[stage];
     let state: StageState;
     if (key === 'render') {
-      if (project.status === 'completed') state = 'done';
+      // A render of the project starts the step again (no end until it closes). Rendering with the step
+      // still closed, what runs is the render of one clip (its editor, a retry): the project's render is
+      // done, with the times it had, and is not shown as running since then.
+      if (project.status === 'completed' || clipRenderRunning(project)) state = 'done';
       else if (project.status === 'partial') state = clips.ready > 0 ? 'done' : 'fail';
       else if (project.status === 'rendering' || (project.status === 'ingesting' && finished >= stageIndex('clips_selected'))) state = 'run';
       else state = 'pending';
@@ -180,11 +224,12 @@ export function buildProcessSteps(project: StepsProject, now: number = Date.now(
     let description = state === 'done' ? text.done : state === 'run' ? text.running : text.pending;
     if (state === 'wait') description = WAITING_TEXT;
     if (state === 'fail') description = FAIL_STEP_TEXT[project.pipeline_error_code] ?? 'Algo falló de nuestro lado.';
-    if (key === 'select' && state === 'done' && clips.total > 0) description = `Encontramos ${plural(clips.total, 'clip', 'clips')}.`;
+    const suggested = suggestedClipCount(project);
+    if (key === 'select' && state === 'done' && suggested > 0) description = `Encontramos ${plural(suggested, 'clip', 'clips')}.`;
     if (key === 'render') {
       if (single) {
         description = state === 'done' ? 'Tu video está listo.' : state === 'run' ? 'Estamos editando tu video.' : state === 'fail' ? 'El video no se pudo generar.' : 'Editamos el video completo: no hay revisión.';
-      } else if (state === 'run') description = `${clips.ready} de ${clips.total} clips listos.`;
+      } else if (state === 'run' || project.status === 'rendering') description = `${clips.ready} de ${clips.total} clips listos.`;
       else if (project.status === 'completed') description = `${clips.ready} de ${clips.total} clips listos.`;
       else if (project.status === 'partial')
         description = `${plural(clips.ready, 'clip listo', 'clips listos')} y ${clips.failed} no se ${clips.failed === 1 ? 'pudo' : 'pudieron'} generar.`;
@@ -192,9 +237,7 @@ export function buildProcessSteps(project: StepsProject, now: number = Date.now(
       else description = 'No arranca sola: empieza cuando revises y apruebes los clips.';
     }
 
-    const startedAt = timing?.started_at ?? null;
-    let durationSeconds = timing?.duration_s ?? null;
-    if (durationSeconds === null && state === 'run' && startedAt) durationSeconds = Math.max(0, (now - new Date(startedAt).getTime()) / 1000);
+    const { startedAt, durationSeconds } = stepTimes(timing, state, now);
     const gated = key === 'render' && !single && !bypass && state === 'pending' && !failed;
     return { key, label: single && key === 'render' ? 'Editar el video' : text.label, state, stateLabel: STATE_LABEL[state], description, startedAt, durationSeconds, gated };
   });
@@ -209,7 +252,11 @@ export function buildProcessSteps(project: StepsProject, now: number = Date.now(
   if (failAt === -1) {
     failAt = steps.findIndex((step) => step.state !== 'done');
     const target = failAt === -1 ? undefined : steps[failAt];
-    if (target) steps[failAt] = { ...target, state: 'fail', stateLabel: STATE_LABEL.fail, description: FAIL_STEP_TEXT[project.pipeline_error_code] ?? 'Algo falló de nuestro lado.' };
+    if (target) {
+      // Its times were read as a pending step (none): read them again as the step where it stopped.
+      const times = stepTimes(project.stage_timings?.[STEP_STAGE[target.key]], 'fail', now);
+      steps[failAt] = { ...target, ...times, state: 'fail', stateLabel: STATE_LABEL.fail, description: FAIL_STEP_TEXT[project.pipeline_error_code] ?? 'Algo falló de nuestro lado.' };
+    }
   }
   if (failAt === -1) return steps;
   const rest = steps.slice(failAt + 1);
@@ -250,10 +297,11 @@ type HeaderProject = Pick<Project, 'status' | 'pipeline_error_at' | 'eta_seconds
 
 /** Line under the title: the text of map §3, with the estimate, the wait or when it failed. */
 export function headerStatusText(project: HeaderProject, view: ProjectStatusView, now: number = Date.now()): string {
-  if (view.step) {
-    const eta = project.eta_seconds;
+  // While it goes through the steps, and in the queue too: the estimate counts the stages from the first one.
+  const eta = etaLabel(project, view);
+  if (eta) {
     const goal = isWholeVideo(project) ? 'para terminar' : 'para revisar';
-    return eta ? `${view.text} · faltan ≈ ${formatMinutes(Math.max(60, eta))} ${goal}` : view.text;
+    return `${view.text.replace(/\.$/, '')} · faltan ${eta} ${goal}`;
   }
   if (view.key === 'waiting') {
     const finishedAt = Object.values(project.stage_timings ?? {})
@@ -437,6 +485,7 @@ type ConfigProject = Pick<
   | 'remove_silences'
   | 'auto_render_bypass'
   | 'status'
+  | 'pipeline_stage_status'
 >;
 
 export function subtitlesSummary(project: Pick<Project, 'add_subtitles' | 'subtitle_size' | 'subtitle_position' | 'subtitle_color' | 'subtitle_words_per_segment'>): string {
@@ -451,6 +500,8 @@ export interface ConfigItem {
   value: string;
   /** Takes the two columns. */
   wide?: boolean;
+  /** A short line under the value (the brand kit: stored, not applied yet). */
+  note?: string;
 }
 
 export interface ConfigGroup {
@@ -461,7 +512,8 @@ export interface ConfigGroup {
 /** The applied configuration in the three groups of the artboard: Salida, Estilo and IA. */
 export function buildConfigGroups(project: ConfigProject): ConfigGroup[] {
   const single = isWholeVideo(project);
-  const past = !['uploaded', 'ingesting'].includes(project.status);
+  // The review is reached once the clips are chosen: a project that failed before that never stopped there.
+  const reachedReview = project.status === 'failed' ? project.pipeline_stage_status?.clips_selected === 'completed' : !['uploaded', 'ingesting'].includes(project.status);
   const yes = (value: boolean) => (value ? 'Sí' : 'No');
   const output: ConfigItem[] = [
     { key: 'type', label: 'Qué hacer', value: LABELS.project_type[project.project_type] },
@@ -479,7 +531,7 @@ export function buildConfigGroups(project: ConfigProject): ConfigGroup[] {
     ai.push({
       key: 'bypass',
       label: 'Renderizar sin revisar',
-      value: project.auto_render_bypass ? 'Sí: renderiza apenas elige los clips' : past ? 'No: se detuvo en la revisión' : 'No: se detiene en la revisión',
+      value: project.auto_render_bypass ? 'Sí: renderiza apenas elige los clips' : reachedReview ? 'No: se detuvo en la revisión' : 'No: se detiene en la revisión',
       wide: true,
     });
   }
@@ -490,7 +542,7 @@ export function buildConfigGroups(project: ConfigProject): ConfigGroup[] {
       items: [
         { key: 'style', label: 'Estilo', value: LABELS.editing_style[project.editing_style] },
         { key: 'layout', label: 'Layout', value: LABELS.render_layout[project.render_layout] },
-        { key: 'kit', label: 'Brand kit', value: project.brand_kit ? (project.brand_kit_name ?? 'Brand kit') : 'Sin brand kit', wide: true },
+        { key: 'kit', label: 'Brand kit', value: project.brand_kit ? (project.brand_kit_name ?? 'Brand kit') : 'Sin brand kit', wide: true, note: BRAND_KIT_NOT_APPLIED },
         { key: 'subtitles', label: 'Subtítulos', value: subtitlesSummary(project), wide: true },
       ],
     },
@@ -808,8 +860,60 @@ export const MOVEMENT_KIND: Partial<Record<ActivityItem['type'], { label: string
   tokens_refunded: { label: 'Devuelto', tone: 'ok', hint: 'El trabajo falló y los tokens volvieron al saldo.' },
 };
 
+type MovementKind = { label: string; tone: StatusTone; hint: string };
+type MovementItem = Pick<ActivityItem, 'type' | 'reservation_state'>;
+
+/** A reservation that already ended says how, instead of "Reservado". */
+const ENDED_RESERVATION: Record<'charged' | 'partially_charged' | 'refunded', MovementKind> = {
+  charged: { label: 'Reserva cobrada', tone: 'neutral', hint: 'Lo que se había apartado es lo que se cobró: es un solo cobro.' },
+  partially_charged: { label: 'Reserva cobrada en parte', tone: 'neutral', hint: 'De lo que se había apartado se cobró una parte; el resto no se cobró.' },
+  refunded: { label: 'Reserva devuelta', tone: 'neutral', hint: 'Lo que se había apartado volvió al saldo: no se cobró.' },
+};
+const UNUSED_PART: MovementKind = { label: 'No cobrado', tone: 'neutral', hint: 'La parte de la reserva que no se cobró.' };
+
+/** Badge of a token movement: a reservation that ended says so, and what a partial charge left over is not a refund of something paid. */
+export function movementKind(item: MovementItem): MovementKind | null {
+  const state = item.reservation_state;
+  if (item.type === 'tokens_reserved' && state && state !== 'reserved') return ENDED_RESERVATION[state];
+  if (item.type === 'tokens_refunded' && state === 'partially_charged') return UNUSED_PART;
+  return MOVEMENT_KIND[item.type] ?? null;
+}
+
+/**
+ * The items of one reservation (it, its charge, its refund) are one movement of the balance. So that the
+ * signed amounts of the group add up to what the balance moved, some of them are shown as context: muted
+ * and without sign, with this note. Charged in full: only the charge is signed (−18), the reservation is
+ * context. Charged in part: only the charge is signed (−8); the reservation (12) and what was left over (4)
+ * are context. Returned: nothing is folded, the reservation (−20) and its refund (+20) cancel out.
+ * Null: the amount is shown signed.
+ */
+export function foldedMovement(item: MovementItem): { note: string } | null {
+  const state = item.reservation_state;
+  if (item.type === 'tokens_reserved' && state === 'charged') return { note: 'Ya cobrada: es el mismo monto del cobro, no otro.' };
+  if (item.type === 'tokens_reserved' && state === 'partially_charged') return { note: 'Ya liquidada: de esto se cobró solo una parte, la del cobro.' };
+  if (item.type === 'tokens_refunded' && state === 'partially_charged') return { note: 'Lo que sobró de la reserva: no se cobró.' };
+  return null;
+}
+
 export function tokenMovements(items: ReadonlyArray<ActivityItem>): ActivityItem[] {
   return items.filter((item) => item.amount !== null && MOVEMENT_KIND[item.type]);
+}
+
+/**
+ * What came back to the balance when the project failed, read from its activity: the refunds made after
+ * its last reservation or charge. For a backend that does not send `cost` (gap 4), where the activity is
+ * the only place that says it. `null`: the last movement is still a reservation, so the refund has not
+ * been written yet (it comes right after the failure).
+ */
+export function refundAfterFailure(items: ReadonlyArray<ActivityItem>): number | null {
+  const newestFirst = tokenMovements(items).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  let refunded = 0;
+  for (const item of newestFirst) {
+    if (item.type === 'tokens_refunded') refunded += Math.abs(item.amount ?? 0);
+    else if (refunded === 0 && item.type === 'tokens_reserved') return null;
+    else break;
+  }
+  return refunded;
 }
 
 export interface CostExplanation {
@@ -858,6 +962,34 @@ export function explainCost(
     }
   }
   return { lines, totalLabel, total, estimate };
+}
+
+/**
+ * "Cómo se calculó" for a project without a creation cost (nothing was charged to create it) that did
+ * move tokens: a render, a retry. The formula of those is not in the project, so it adds up what its
+ * activity says: every charge, and every reservation the backend says is still open (`reservation_state`).
+ * A reservation that ended is not counted (its charge is), nor one whose end is not known. The activity
+ * has every reservation of the project and keeps them over the other items when it cuts at 200, each one
+ * whole (the other items keep 20 places): only a project with more token items than fit leaves its oldest
+ * charges out of the sum.
+ * Null without charges nor open reservations.
+ */
+export function explainMovements(items: ReadonlyArray<ActivityItem>): CostExplanation | null {
+  const movements = tokenMovements(items).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const charges = movements.filter((item) => item.type === 'tokens_charged');
+  const reserved = movements.filter((item) => item.type === 'tokens_reserved' && item.reservation_state === 'reserved');
+  if (charges.length === 0 && reserved.length === 0) return null;
+  const sum = (list: ActivityItem[]) => list.reduce((total, item) => total + Math.abs(item.amount ?? 0), 0);
+  const lines = movements
+    .filter((item) => charges.includes(item) || reserved.includes(item))
+    .map((item) => ({ key: item.id, label: item.description, note: item.type === 'tokens_reserved' ? 'Reservado, todavía sin cobrar' : undefined, value: formatNumber(Math.abs(item.amount ?? 0)) }));
+  const totalLabel = charges.length === 0 ? 'Total reservado' : reserved.length === 0 ? 'Total cobrado' : 'Total cobrado y reservado';
+  return { lines, totalLabel, total: formatTokens(sum(charges) + sum(reserved)), estimate: null };
+}
+
+/** Whether every reservation of the project is known to have ended (none open, none whose end the backend did not say). */
+export function allReservationsEnded(items: ReadonlyArray<ActivityItem>): boolean {
+  return items.filter((item) => item.type === 'tokens_reserved').every((item) => item.reservation_state && item.reservation_state !== 'reserved');
 }
 
 /** Re-exported so screens import the status helper from one place. */

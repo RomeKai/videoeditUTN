@@ -7,12 +7,21 @@ from django.test import override_settings
 from rest_framework.test import APIClient
 from rest_framework.throttling import ScopedRateThrottle
 
+from .clocks import frozen_clocks
+
 pytestmark = pytest.mark.django_db
 
 LOGIN_URL = "/api/token/"
 REFRESH_URL = "/api/token/refresh/"
 # The login screen reads the wait from the message (front/src/features/acceso/lib.ts · retryAfterSeconds).
 WAIT_IN_SECONDS = re.compile(r"(\d+)\s*segundos?")
+
+
+@pytest.fixture(autouse=True)
+def frozen():
+    """Time does not pass during a test of this file (clocks.frozen_clocks)."""
+    with frozen_clocks():
+        yield
 
 
 def _wait_seconds(response):
@@ -43,6 +52,28 @@ def test_the_login_is_limited_per_ip(user):
     assert int(blocked["Retry-After"]) > 0
     # Another address still signs in.
     assert _login(_from("10.0.0.2"), password="password").status_code == 200
+
+
+def test_ipv6_counts_by_its_64(user):
+    """An IPv6 client can take a new address of its /64 for every request: they all share the limit."""
+    answers = [_login(_from(f"2001:db8:5:6::{n:x}"), email=f"nadie{n}@test.com").status_code for n in range(1, 11)]
+    blocked = _login(_from("2001:db8:5:6:abcd::1"), password="password")
+
+    assert answers == [401] * 10
+    assert blocked.status_code == 429
+    assert _login(_from("2001:db8:5:7::1"), password="password").status_code == 200
+
+
+@override_settings(LOGIN_FAILURE_RATES={"account_ip": "3/15m", "account": "100/h"})
+def test_the_failures_of_an_account_from_one_ipv6_64_share_their_window(user, no_ip_limit):
+    """LoginFailureGuard counts per account and IP: an IPv6 client cannot reset it with a new address of its /64."""
+    failures = [_login(_from(f"2001:db8:7:8::{n}")).status_code for n in range(1, 4)]
+    neighbour = _login(_from("2001:db8:7:8:ffff::1"), password="password")
+    elsewhere = _login(_from("2001:db8:7:9::1"), password="password")
+
+    assert failures == [401] * 3
+    assert neighbour.status_code == 429
+    assert elsewhere.status_code == 200
 
 
 def test_a_forged_x_forwarded_for_does_not_escape_the_ip_limit(user):
@@ -297,8 +328,22 @@ def test_an_outage_is_logged_once_and_redis_is_tried_once_per_cooldown(user, cap
         answers = [_login(api).status_code for _ in range(5)]
 
     assert answers == [401] * 5
-    # Five logins, each with several cache calls: one connection attempt, one log line.
+    # Five logins, each with several cache calls, all inside one cooldown (the
+    # breaker's clock is frozen): one connection attempt, one log line.
     assert connect.call_count == 1
+    assert [r.getMessage() for r in caplog.records if r.name == "apps.core.cache"] == ["cache.unavailable error=ConnectionError"]
+
+
+def test_after_the_cooldown_redis_is_tried_once_more_and_the_outage_is_not_logged_again(user, caplog, no_ip_limit):
+    api = _from("10.0.12.12")
+    with override_settings(CACHES=REDIS_DOWN), _refused() as connect, caplog.at_level("INFO", logger="apps.core.cache"):
+        first = [_login(api).status_code for _ in range(2)]
+        # The cooldown (5 s) ends: the next login's first cache call probes Redis, the rest skip it.
+        with mock.patch("apps.core.cache._now", return_value=1006.0):
+            second = [_login(api).status_code for _ in range(2)]
+
+    assert first == second == [401] * 2
+    assert connect.call_count == 2
     assert [r.getMessage() for r in caplog.records if r.name == "apps.core.cache"] == ["cache.unavailable error=ConnectionError"]
 
 

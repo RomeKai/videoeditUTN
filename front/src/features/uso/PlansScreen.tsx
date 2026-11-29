@@ -5,12 +5,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import type { Plan } from '@/api/contracts/billing';
-import { useChangePlan, useMembers, usePlans, usePricing, useSubscription, useTokenPurchase } from '@/api/hooks';
+import { isApiError } from '@/api/errors';
+import { useCancelPending, useChangePlan, useMembers, usePlans, usePricing, useSubscription, useTokenPurchase } from '@/api/hooks';
 import { keys } from '@/api/query';
 import { ConfirmDialog } from '@/dialogs';
 import { cx } from '@/lib/cx';
 import { errorMessage } from '@/lib/error-messages';
-import { formatDate, formatNumber, formatPercent, formatUsd } from '@/lib/format';
+import { formatDate, formatDateTime, formatNumber, formatPercent, formatUsd } from '@/lib/format';
 import { estimateCost } from '@/lib/pricing';
 import { LoadError } from '@/shell/LoadError';
 import { RequireRole } from '@/shell/RequireSession';
@@ -33,7 +34,9 @@ function UpgradeNotice({ currentName, plans }: { currentName: string | null; pla
   const refreshed = useRef<string | null>(null);
   const status = payment.data?.status;
   useEffect(() => {
-    if (!id || status !== 'approved' || refreshed.current === id) return;
+    // Any answer changes what Planes shows: approved changes the plan, and rejected (or expired)
+    // takes away the pending payment and its «Seguir con».
+    if (!id || !status || status === 'pending' || refreshed.current === id) return;
     refreshed.current = id;
     void queryClient.invalidateQueries({ queryKey: keys.billing.all });
     void queryClient.invalidateQueries({ queryKey: keys.me });
@@ -90,19 +93,42 @@ function Plans() {
   const { can, gate } = usePermissions();
   const admin = can('billing.manage');
   const plans = usePlans();
-  const subscription = useSubscription();
+  // What this screen offers depends on a payment that can settle anywhere else (the checkout in another
+  // tab, the provider): coming back to the tab reads the subscription again, however fresh it looks.
+  const subscription = useSubscription({ alwaysOnFocus: true });
+  const { refetch: refetchSubscription } = subscription;
+  useEffect(() => {
+    // The query follows the tab's visibility. A window that was only behind another one gets `focus` alone.
+    const onFocus = () => void refetchSubscription({ cancelRefetch: false });
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refetchSubscription]);
   const pricing = usePricing();
   const members = useMembers(workspace?.id, { enabled: can('members.manage') });
   const change = useChangePlan();
+  const cancel = useCancelPending();
   const [target, setTarget] = useState<Plan | null>(null);
 
   const current = subscription.data?.plan ?? null;
   const renewsAt = subscription.data?.renews_at ?? null;
   const pending = subscription.data?.pending_plan ?? null;
+  const paying = subscription.data?.pending_payment ?? null;
+  // Back from the checkout of that same payment (`?compra=`), while the provider has not answered
+  // (UpgradeNotice says «Estamos confirmando…»): it may be paid already, and cancelling it now would leave
+  // a late payment to refund by hand. So «Seguir con …» is not offered until it is settled.
+  const returned = useSearchParams().get('compra');
+  const returnedPayment = useTokenPurchase(paying && returned === paying.id ? returned : null);
+  const confirming = Boolean(
+    paying && returned === paying.id && !returnedPayment.isError && (!returnedPayment.data || returnedPayment.data.status === 'pending'),
+  );
   const base = pricing.data ? estimateCost({ durationSeconds: 1800, resolution: '720p' }, pricing.data, null).total : null;
   const mine = pricing.data && current ? estimateCost({ durationSeconds: 1800, resolution: '720p' }, pricing.data, current).total : null;
 
   const upgrade = target && current ? target.sort_order > current.sort_order : false;
+  // Every paid plan other than the current one is a purchase: paid now, it applies at once with a month of
+  // its own (no proration). Only a free plan waits for the end of the period.
+  const paidTarget = Boolean(target && target.price_usd_monthly > 0);
+  const lostPeriod = paidTarget && current && current.price_usd_monthly > 0 && renewsAt ? formatDate(renewsAt) : null;
   const losses = target && current && !upgrade ? planLosses(current, target) : [];
   const seats = members.data?.seats_used ?? 0;
   // The backend rejects (409) a downgrade while the seats in use exceed the target plan.
@@ -115,7 +141,8 @@ function Plans() {
     change.reset();
   };
   const confirm = () => {
-    if (!target) return;
+    // While «Seguir con …» is in flight the plan can still move: no change starts until it answers.
+    if (!target || cancel.isPending) return;
     change.mutate(
       { planId: target.id, returnUrl: `${window.location.origin}/uso/planes` },
       {
@@ -135,17 +162,39 @@ function Plans() {
       },
     );
   };
-  /** Choosing the current plan again cancels the scheduled change. */
+  /**
+   * «Seguir con …» only cancels: the scheduled change and the plan payment this screen shows, named by what it
+   * shows (the current plan too). It never asks for a plan, so a stale screen (the payment was approved in
+   * another tab) cannot start a downgrade or a new checkout: the backend answers 409 and changes nothing.
+   * Whatever the answer, the hook reads billing again and the screen shows the real state.
+   */
   const keepCurrent = () => {
     if (!current) return;
-    change.mutate(
-      { planId: current.id },
+    cancel.mutate(
+      { currentPlanId: current.id, paymentId: paying?.id, pendingPlanId: pending?.id },
       {
         onSuccess: () => toast.success(`Listo: seguís con el plan ${current.name}.`),
-        onError: (error) => toast.error(errorMessage(error, 'No pudimos cancelar el cambio')),
+        onError: (error) => {
+          const code = isApiError(error) ? error.code : undefined;
+          // What the screen showed was settled somewhere else (rejected, expired or kept in another tab): the
+          // person already has what they asked for, so it is not news. The screen just catches up.
+          if (code === 'nothing_to_cancel') return;
+          if (code === 'plan_changed' || code === 'pending_changed') {
+            // The screen was behind and nothing was canceled: the backend says what changed (the plan of now).
+            toast.show(errorMessage(error, 'Tu plan cambió mientras tanto. No cancelamos nada.'), { tone: 'info' });
+            return;
+          }
+          toast.error(errorMessage(error, 'No pudimos cancelar el cambio'));
+        },
       },
     );
   };
+  const keepName = current?.name ?? 'mi plan';
+  const keepButton = confirming ? undefined : (
+    <Button size="sm" variant="secondary" onClick={keepCurrent} loading={cancel.isPending} disabled={change.isPending} {...gate('billing.manage')}>
+      Seguir con {keepName}
+    </Button>
+  );
 
   return (
     <>
@@ -179,13 +228,17 @@ function Plans() {
           tone="info"
           className={styles.notice}
           title={`Tu plan pasa a ${pending.name} el ${formatDate(pending.effective_at)}`}
-          action={
-            <Button size="sm" variant="secondary" onClick={keepCurrent} loading={change.isPending && !target} {...gate('billing.manage')}>
-              Seguir con {current?.name ?? 'mi plan'}
-            </Button>
-          }
+          action={keepButton}
         >
           Hasta ese día seguís con {current?.name ?? 'tu plan'} y todo lo que incluye. Podés cancelar el cambio hasta entonces.
+          {paying && !confirming ? ` «Seguir con ${keepName}» también cancela el pago pendiente del plan ${paying.plan_name}.` : null}
+        </Banner>
+      ) : null}
+      {paying && !pending ? (
+        <Banner tone="info" className={styles.notice} title={`Estás pasando al plan ${paying.plan_name}: falta el pago`} action={keepButton}>
+          Si ya lo pagaste, esperá a que se confirme.
+          {paying.expires_at ? ` Si no, vence el ${formatDateTime(paying.expires_at)}.` : null}
+          {confirming ? null : ` «Seguir con ${keepName}» lo cancela.`}
         </Banner>
       ) : null}
       {plans.isError ? <LoadError error={plans.error} onRetry={() => void plans.refetch()} className={styles.notice} fullPageForMissing={false} /> : null}
@@ -225,7 +278,7 @@ function Plans() {
                         {when ? (
                           <>
                             {' '}
-                            · {pending ? 'termina' : 'se renueva'} el <span className="num">{when}</span>
+                            · {pending ? 'termina' : 'vence'} el <span className="num">{when}</span>
                           </>
                         ) : (
                           ' · no se renueva ni vence'
@@ -237,10 +290,10 @@ function Plans() {
                     </>
                   ) : isUpgrade ? (
                     <>
-                      <Button variant="primary" block onClick={() => setTarget(plan)} {...gate('billing.manage')}>
+                      <Button variant="primary" block onClick={() => setTarget(plan)} disabled={cancel.isPending} {...gate('billing.manage')}>
                         Subir a {plan.name}
                       </Button>
-                      <p className={cx(styles.ctaNote, styles.ctaCenter)}>Se aplica al momento.</p>
+                      <p className={cx(styles.ctaNote, styles.ctaCenter)}>Se paga y se aplica al momento.</p>
                     </>
                   ) : isPending ? (
                     <>
@@ -251,16 +304,18 @@ function Plans() {
                     </>
                   ) : (
                     <>
-                      <Button variant="ghost" className={styles.down} onClick={() => setTarget(plan)} {...gate('billing.manage')}>
+                      <Button variant="ghost" className={styles.down} onClick={() => setTarget(plan)} disabled={cancel.isPending} {...gate('billing.manage')}>
                         Bajar a {plan.name}
                       </Button>
                       <p className={styles.ctaNote}>
-                        {when ? (
+                        {plan.price_usd_monthly > 0 ? (
+                          'Se paga y se aplica al momento.'
+                        ) : when ? (
                           <>
                             Desde el <span className="num">{when}</span>, al fin del período.
                           </>
                         ) : (
-                          'Al fin del período.'
+                          'Se aplica al momento.'
                         )}
                       </p>
                     </>
@@ -274,7 +329,8 @@ function Plans() {
         <PlanCardsSkeleton />
       )}
       <p className="t-small subtle" style={{ marginTop: 16 }}>
-        Subir de plan se aplica al momento. Bajar se aplica al fin del período
+        Pasar a otro plan pago se paga y se aplica al momento, con un mes nuevo: lo que queda del período actual no se descuenta.
+        Pasar a un plan gratis se aplica al fin del período
         {when ? (
           <>
             , el <span className="num">{when}</span>
@@ -314,9 +370,13 @@ function Plans() {
         title={target ? (upgrade ? `¿Subir a ${target.name}?` : `¿Bajar a ${target.name}?`) : ''}
         description={
           target
-            ? upgrade
-              ? `El cambio se aplica al momento y el plan pasa a costar ${formatUsd(target.price_usd_monthly)} por mes.`
-              : `El cambio se aplica ${when ? `el ${when}, ` : ''}al fin del período. Hasta entonces seguís con ${current?.name ?? 'tu plan'}.`
+            ? paidTarget
+              ? `Se paga ${formatUsd(target.price_usd_monthly)} por mes y se aplica al momento, cuando se confirma el pago.${
+                  lostPeriod ? ` Lo que queda de tu período de ${current?.name ?? 'tu plan'} (hasta el ${lostPeriod}) no se descuenta.` : ''
+                }`
+              : when
+                ? `El cambio se aplica el ${when}, al fin del período. Hasta entonces seguís con ${current?.name ?? 'tu plan'}.`
+                : 'El cambio se aplica al momento.'
             : undefined
         }
         confirmLabel={target ? (upgrade ? `Subir a ${target.name}` : `Bajar a ${target.name}`) : 'Confirmar'}

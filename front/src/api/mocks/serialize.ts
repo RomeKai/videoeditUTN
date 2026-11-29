@@ -1,16 +1,16 @@
 import type { Subscription, Transaction, Wallet } from '../contracts/billing';
 import type { Role } from '../contracts/common';
-import type { Clip, Project } from '../contracts/projects';
+import type { Clip, Project, ProjectListItem } from '../contracts/projects';
 import type { ScheduledPost } from '../contracts/social';
 import type { Me } from '../contracts/users';
 import type { Member } from '../contracts/workspaces';
-import type { MockClip, MockDb, MockMember, MockPost, MockProject, MockTransaction, MockUser, MockWorkspace } from './db';
+import { workspaceDay, type MockClip, type MockDb, type MockMember, type MockPost, type MockProject, type MockTransaction, type MockUser, type MockWorkspace } from './db';
 import { dec } from './http';
 import { generateTranscript, PRICING } from './seed';
 import { roleIn, walletOf } from './sim';
 
 /** Wire types: what goes on the network (decimals as strings), i.e. the *input* of the zod schemas. */
-type Wire<T> = { [K in keyof T]: T[K] extends number ? number | string : T[K] };
+type Wire<T> = { [K in keyof T]: T[K] extends number ? number | string : T[K] extends number | null ? number | string | null : T[K] };
 
 export function serializeClip(db: MockDb, clip: MockClip): Clip {
   const { _renderFails, ...rest } = clip;
@@ -24,9 +24,19 @@ export function serializeClip(db: MockDb, clip: MockClip): Clip {
 }
 
 /**
- * `full` adds the transcript (detail). The list leaves it out: the real list
- * sends it too, which is heavy; see the note in CONTRACT.md.
+ * A row of the list, as VideoProjectListSerializer: the project without `transcript_data`, `ai_rationale_log`
+ * and `metadata.full_text`.
  */
+export function serializeProjectRow(db: MockDb, project: MockProject): ProjectListItem {
+  const { transcript_data: _transcript, ai_rationale_log: _log, metadata, ...row } = serializeProject(db, project, { full: false });
+  void _transcript;
+  void _log;
+  const { full_text: _text, ...rest } = metadata;
+  void _text;
+  return { ...row, metadata: rest };
+}
+
+/** `full` adds the transcript (detail); without it, the project as a creation or an update answers it. */
 export function serializeProject(db: MockDb, project: MockProject, { full }: { full: boolean }): Project {
   const { _sim, _transcriptSeed, _reservations, _paidRender, clips, ...rest } = project;
   void _sim;
@@ -41,26 +51,38 @@ export function serializeProject(db: MockDb, project: MockProject, { full }: { f
 }
 
 export function serializePost(post: MockPost): ScheduledPost {
-  const { workspace, _sim, ...rest } = post;
+  const { workspace, _sim, _cleared, ...rest } = post;
   void workspace;
   void _sim;
+  void _cleared;
   return rest;
 }
 
 export function serializeTransaction(transaction: MockTransaction): Wire<Transaction> {
   const { workspace, ...rest } = transaction;
   void workspace;
-  return { ...rest, amount: dec(transaction.amount, 10) };
+  return {
+    ...rest,
+    amount: dec(transaction.amount, 10),
+    reserved_amount: transaction.reserved_amount === null ? null : dec(transaction.reserved_amount, 10),
+  };
+}
+
+/**
+ * When a row last moved the balance (the backend's MOVED_AT): a charge or a return when it was settled, an open
+ * reservation or a purchase when it was made. The list, its month, its totals and the usage chart use it.
+ */
+export function movedAt(transaction: MockTransaction): string {
+  return transaction.settled_at ?? transaction.created_at;
 }
 
 export function serializeWallet(db: MockDb, workspaceId: string, now: number): Wire<Omit<Wallet, 'reservations'>> & { reservations: unknown[] } {
   const wallet = walletOf(db, workspaceId);
-  const monthStart = new Date(now);
-  monthStart.setDate(1);
-  monthStart.setHours(0, 0, 0, 0);
+  // This month in the workspace's time zone, by when each charge was charged (like the backend).
+  const month = workspaceDay(now).slice(0, 7);
   const transactions = db.transactions.filter((item) => item.workspace === workspaceId);
   const spent = transactions
-    .filter((item) => item.transaction_type === 'SPEND' && item.status === 'COMPLETED' && new Date(item.created_at) >= monthStart)
+    .filter((item) => item.transaction_type === 'SPEND' && item.status === 'COMPLETED' && workspaceDay(movedAt(item)).startsWith(month))
     .reduce((sum, item) => sum + item.amount, 0);
   const plan = planOf(db, workspaceId);
   // "Below what an average video costs": 20 minutes at 720p with the plan's discount.
@@ -73,8 +95,10 @@ export function serializeWallet(db: MockDb, workspaceId: string, now: number): W
     updated_at: wallet.updated_at,
     spent_this_month: dec(spent),
     low_balance_threshold: dec(threshold),
+    // Newest first, like the backend.
     reservations: transactions
       .filter((item) => item.status === 'RESERVED')
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .map((item) => ({
         transaction_id: item.id,
         project_id: item.project?.id ?? null,
@@ -99,7 +123,20 @@ export function serializeSubscription(db: MockDb, workspace: MockWorkspace): Sub
     status: 'active',
     renews_at: workspace.renews_at,
     pending_plan: pending && workspace.pending_plan ? { id: pending.id, name: pending.name, effective_at: workspace.pending_plan.effective_at } : null,
+    pending_payment: pendingPlanPayment(db, workspace),
   };
+}
+
+const CHECKOUT_TTL_MS = 24 * 3600 * 1000;
+
+/** The plan payment the workspace waits for, like the backend's (no checkout URL). */
+function pendingPlanPayment(db: MockDb, workspace: MockWorkspace): Subscription['pending_payment'] {
+  const payment = db.purchases.find((item) => item.workspace === workspace.id && item.status === 'pending' && item.plan_id);
+  const plan = payment ? db.plans.find((item) => item.id === payment.plan_id) : null;
+  if (!payment || !plan) return null;
+  // The mock's checkouts open with the payment and live 24 h, the backend's default.
+  const expiresAt = new Date(new Date(payment.created_at).getTime() + CHECKOUT_TTL_MS).toISOString();
+  return { id: payment.id, plan_id: plan.id, plan_name: plan.name, expires_at: payment.checkout_url ? expiresAt : null };
 }
 
 export function workspacesOf(db: MockDb, userId: string): Array<{ workspace: MockWorkspace; role: Role }> {

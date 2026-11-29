@@ -44,6 +44,7 @@ LOCAL_APPS = [
     'apps.users',
     'apps.videos',
     'apps.payments',
+    'apps.notifications',
     'apps.integrations',
 ]
 
@@ -56,6 +57,8 @@ MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware', # CORS must be before Common
     # After CORS, so the browser can read the 503 (apps.core.maintenance).
     'apps.core.maintenance.MaintenanceModeMiddleware',
+    # Before anything reads the body, and after CORS so the browser can read the 413 (apps.core.upload_limits).
+    'apps.core.upload_limits.UploadSizeLimitMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -129,6 +132,14 @@ MAINTENANCE_EXEMPT_PATHS = env.list('MAINTENANCE_EXEMPT_PATHS', default=[])
 FRONTEND_URL = env('FRONTEND_URL', default='http://localhost:3000')
 DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default='OneCreator <no-reply@onecreator.local>')
 EMAIL_VERIFICATION_MAX_AGE_SECONDS = env.int('EMAIL_VERIFICATION_MAX_AGE_SECONDS', default=24 * 3600)
+# How long a password reset link works (Django's PasswordResetTokenGenerator), in seconds.
+PASSWORD_RESET_TIMEOUT = env.int('PASSWORD_RESET_TIMEOUT', default=24 * 3600)
+# How long the link of a workspace invitation works (apps.users.invitations), in seconds: 7 days.
+INVITATION_MAX_AGE_SECONDS = env.int('INVITATION_MAX_AGE_SECONDS', default=7 * 24 * 3600)
+if INVITATION_MAX_AGE_SECONDS <= 0:
+    raise ImproperlyConfigured(
+        f'INVITATION_MAX_AGE_SECONDS={INVITATION_MAX_AGE_SECONDS} must be a positive number of seconds, like 604800 (7 days).'
+    )
 
 # --- STATIC & MEDIA ---
 STATIC_URL = '/static/'
@@ -136,6 +147,22 @@ STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
+# Local files only (USE_R2=False): origin for the /media/ URLs built where there
+# is no request to take it from (a Celery task). Empty: those stay relative, but
+# the clip URL handed to the publishing provider, which takes FRONTEND_URL's
+# (storage_service.provider_media_url). The API builds its own from the request
+# (storage_service.absolute_media_url). An origin: http(s)://host[:port], https in
+# production (backend.settings.prod).
+MEDIA_PUBLIC_BASE_URL = env('MEDIA_PUBLIC_BASE_URL', default='').strip().rstrip('/')
+if MEDIA_PUBLIC_BASE_URL:
+    from urllib.parse import urlsplit as _urlsplit
+
+    _media_base = _urlsplit(MEDIA_PUBLIC_BASE_URL)
+    if _media_base.scheme not in ('http', 'https') or not _media_base.hostname or _media_base.path or _media_base.query:
+        raise ImproperlyConfigured(
+            f'MEDIA_PUBLIC_BASE_URL={MEDIA_PUBLIC_BASE_URL!r} is not an origin: write it like http://localhost:8000 '
+            '(scheme and host, no path), or leave it empty.'
+        )
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -159,7 +186,8 @@ def _rate(variable, default, pattern=_DRF_RATE):
 # --- DRF CONFIG ---
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        # SimpleJWT's, also refusing the sessions closed on every device (apps.users.tokens).
+        'apps.users.tokens.SessionJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
@@ -172,9 +200,40 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'login': _rate('THROTTLE_LOGIN', '10/min'),
         'token_refresh': _rate('THROTTLE_TOKEN_REFRESH', '30/min'),
+        # The account endpoints without a session (apps.users.views_auth), per IP:
+        # signing up says whether an email has an account (A2), so it is slow to ask.
+        'register': _rate('THROTTLE_REGISTER', '20/hour'),
+        # Every email that resend and password reset send, together.
+        'auth_email': _rate('THROTTLE_AUTH_EMAIL', '20/hour'),
+        'password_reset_confirm': _rate('THROTTLE_PASSWORD_RESET_CONFIRM', '20/hour'),
+        # Per email address (EmailAttemptThrottle), whether it has an account or not: one every 60 s.
+        'resend': _rate('THROTTLE_RESEND', '1/min'),
+        'password_reset': _rate('THROTTLE_PASSWORD_RESET', '1/min'),
+        # Per user.
+        'logout': _rate('THROTTLE_LOGOUT', '60/hour'),
         'password_change': _rate('THROTTLE_PASSWORD_CHANGE', '5/hour'),
         # PATCH /me with a new email: checks the password and sends an email.
         'email_change': _rate('THROTTLE_EMAIL_CHANGE', '5/hour'),
+        # POST /workspaces/, per user: each one creates a workspace, a wallet and a membership.
+        'workspace_create': _rate('THROTTLE_WORKSPACE_CREATE', '10/hour'),
+        # Invitations (apps.users.views_invitations). Invite and resend count together,
+        # per user and per workspace: each request sends emails to addresses the user typed.
+        'invitation_send': _rate('THROTTLE_INVITATION_SEND', '30/hour'),
+        'invitation_send_workspace': _rate('THROTTLE_INVITATION_SEND_WORKSPACE', '60/hour'),
+        # Invitation emails to one address (any spelling), invite and resend together: from one
+        # workspace (cancelling and inviting again counts), and from any workspace, looser, so one
+        # workspace that spends its own limit does not lock another out.
+        'invitation_recipient_workspace': _rate('THROTTLE_INVITATION_RECIPIENT_WORKSPACE', '4/hour'),
+        'invitation_recipient': _rate('THROTTLE_INVITATION_RECIPIENT', '10/hour'),
+        # The public endpoints of the link, per IP: reading it and accepting it.
+        'invitation_read': _rate('THROTTLE_INVITATION_READ', '60/hour'),
+        'invitation_accept': _rate('THROTTLE_INVITATION_ACCEPT', '20/hour'),
+        # POST /scheduled-posts/:id/regenerate-seo/, per user: each one may pay an LLM call.
+        'post_seo_regenerate': _rate('THROTTLE_POST_SEO_REGENERATE', '30/hour'),
+        # POST /scheduled-posts/ and /bulk/, per user, counted per post (a batch of 60 is 60).
+        'post_create': _rate('THROTTLE_POST_CREATE', '300/hour'),
+        # POST /social-accounts/connect/, per user: each one asks the provider for a link.
+        'social_connect': _rate('THROTTLE_SOCIAL_CONNECT', '30/hour'),
     },
     # Proxies in front of Django (load balancer, nginx) that add the client's
     # address to X-Forwarded-For. The per-IP limits take the address that many
@@ -183,6 +242,18 @@ REST_FRAMEWORK = {
     # any client can forge; prod.py requires the variable.
     'NUM_PROXIES': env.int('NUM_PROXIES', default=0),
 }
+
+# Behind a proxy that terminates TLS, Django only sees plain http: the absolute
+# URLs it builds from the request (the /media/ files with USE_R2=False, the
+# downloads, DRF's `next` links) come out http:// on an https page, and the
+# browser blocks them. True trusts X-Forwarded-Proto: a request that says
+# "https" counts as secure (request.is_secure(), build_absolute_uri()). Only
+# behind a proxy that sets that header on every request and never passes the
+# client's own (docker-compose.cloud.yml: Caddy, then the demo's nginx). Off by
+# default, in every settings module: any client can send the header.
+TRUST_X_FORWARDED_PROTO = env.bool('TRUST_X_FORWARDED_PROTO', default=False)
+if TRUST_X_FORWARDED_PROTO:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # Failed logins of one account (apps.users.throttles.LoginFailureGuard): only
 # failures count and a successful login clears them. "<count>/<window>", the
@@ -277,6 +348,14 @@ AI_PROMPT_MAX_CHARS = env.int('AI_PROMPT_MAX_CHARS', default=1000)
 AI_UPLOAD_MAX_DURATION_SECONDS = env.int('AI_UPLOAD_MAX_DURATION_SECONDS', default=10800)
 AI_UPLOAD_MAX_LONG_SIDE_PX = env.int('AI_UPLOAD_MAX_LONG_SIDE_PX', default=4096)
 AI_UPLOAD_MIN_SHORT_SIDE_PX = env.int('AI_UPLOAD_MIN_SHORT_SIDE_PX', default=240)
+# Size cap of the video of a project, in bytes (apps.core.upload_limits): on its
+# routes, a body over it (plus the rest of the form) is a 413 before it is read,
+# and a file over it a 413 before ffprobe and the reservation. Any other request
+# may weigh MAX_REQUEST_BYTES (brand kits have caps of their own). The proxy in
+# front lets through the same by route (docker/demo/nginx.conf,
+# client_max_body_size): change both together.
+MAX_UPLOAD_BYTES = env.int('MAX_UPLOAD_BYTES', default=2 * 1024 ** 3)
+MAX_REQUEST_BYTES = env.int('MAX_REQUEST_BYTES', default=5 * 1024 ** 2)
 # "Editar el video completo" (single_edit): the whole video is one clip rendered
 # by one task, so it is for short videos.
 AI_SINGLE_EDIT_MAX_DURATION_SECONDS = env.int('AI_SINGLE_EDIT_MAX_DURATION_SECONDS', default=600)
@@ -288,6 +367,64 @@ AI_SINGLE_EDIT_MAX_DURATION_SECONDS = env.int('AI_SINGLE_EDIT_MAX_DURATION_SECON
 # (`plans.default_plan_missing` or `plans.default_plan_inactive`);
 # `manage.py assign_default_plan` assigns it later.
 DEFAULT_PLAN_NAME = env('DEFAULT_PLAN_NAME', default='Gratis')
+
+# The wallet (apps/payments/views.py): the months and days of the usage chart,
+# of the movements' `month` filter and of `spent_this_month` are counted in
+# this zone. One for every workspace: Workspace has no zone of its own yet.
+# Both are checked here, when the app starts, not at the first request.
+WORKSPACE_TIME_ZONE = env('WORKSPACE_TIME_ZONE', default='America/Argentina/Buenos_Aires')
+# Reference price of one token in USD, for "≈ USD 9" next to a balance
+# (GET /api/v1/pricing/). It does not charge anything.
+TOKEN_PRICE_USD = env('TOKEN_PRICE_USD', default='0.01')
+from zoneinfo import ZoneInfo
+
+try:
+    ZoneInfo(WORKSPACE_TIME_ZONE)
+except Exception as exc:
+    raise ImproperlyConfigured(
+        f'WORKSPACE_TIME_ZONE={WORKSPACE_TIME_ZONE!r} is not a time zone: write it like America/Argentina/Buenos_Aires.'
+    ) from exc
+if not re.fullmatch(r'\d+(\.\d+)?', TOKEN_PRICE_USD) or not float(TOKEN_PRICE_USD) > 0:
+    raise ImproperlyConfigured(f'TOKEN_PRICE_USD={TOKEN_PRICE_USD!r} is not a positive decimal: write it like 0.01.')
+
+# --- PAYMENTS: token purchases and plan upgrades (gap 12) ---
+# Who takes the payments (apps.payments.services.payment_providers). Empty: no
+# provider, and starting a payment answers 501 (payments_unavailable).
+# 'simulated': the test checkout of the web app (/dev/checkout), which approves
+# or rejects without charging anything. It only runs with DEBUG or with
+# PAYMENTS_ALLOW_SIMULATED=True (a demo); prod.py refuses it without that flag.
+PAYMENTS_PROVIDER = env('PAYMENTS_PROVIDER', default='').strip().lower()
+PAYMENTS_ALLOW_SIMULATED = env.bool('PAYMENTS_ALLOW_SIMULATED', default=False)
+# Without DEBUG (a demo on production settings) only staff and these emails may
+# approve or reject a simulated payment (POST /token-purchases/<id>/simulate/).
+PAYMENTS_SIMULATE_ALLOWED_EMAILS = env.list('PAYMENTS_SIMULATE_ALLOWED_EMAILS', default=[])
+# Longest a provider call that opens or closes a checkout may take, as a hard
+# total deadline (PaymentProvider). A pending payment still without a checkout
+# twice this after that call started lost it: it is rejected and its
+# Idempotency-Key freed (services/payments.py, fail_stale_checkouts).
+PAYMENTS_PROVIDER_TIMEOUT_SECONDS = env.int('PAYMENTS_PROVIDER_TIMEOUT_SECONDS', default=30)
+if PAYMENTS_PROVIDER_TIMEOUT_SECONDS <= 0:
+    raise ImproperlyConfigured(
+        f'PAYMENTS_PROVIDER_TIMEOUT_SECONDS={PAYMENTS_PROVIDER_TIMEOUT_SECONDS} must be a positive number of seconds, like 30.'
+    )
+# How long an open checkout lives, from when its provider call started
+# (Payment.checkout_started_at). A pending payment whose checkout outlived it
+# is rejected and its checkout closed at the provider (services/payments.py,
+# expire_checkouts, run by the beat task): an abandoned plan checkout stops
+# capping the seats. A confirmation that arrives later is a late payment.
+PAYMENTS_CHECKOUT_TTL_SECONDS = env.int('PAYMENTS_CHECKOUT_TTL_SECONDS', default=24 * 60 * 60)
+if PAYMENTS_CHECKOUT_TTL_SECONDS <= 0:
+    raise ImproperlyConfigured(
+        f'PAYMENTS_CHECKOUT_TTL_SECONDS={PAYMENTS_CHECKOUT_TTL_SECONDS} must be a positive number of seconds, like 86400 (24 h).'
+    )
+# Reference conversion shown next to the token packages ("≈ ARS 14.500").
+# Display only: every payment is in USD.
+PAYMENTS_LOCAL_CURRENCY = env('PAYMENTS_LOCAL_CURRENCY', default='ARS')
+PAYMENTS_USD_TO_LOCAL_RATE = env('PAYMENTS_USD_TO_LOCAL_RATE', default='1450')
+if not re.fullmatch(r'[A-Z]{3}', PAYMENTS_LOCAL_CURRENCY):
+    raise ImproperlyConfigured(f'PAYMENTS_LOCAL_CURRENCY={PAYMENTS_LOCAL_CURRENCY!r} is not an ISO 4217 code like "ARS".')
+if not re.fullmatch(r'[1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*', PAYMENTS_USD_TO_LOCAL_RATE):
+    raise ImproperlyConfigured(f'PAYMENTS_USD_TO_LOCAL_RATE={PAYMENTS_USD_TO_LOCAL_RATE!r} is not a positive number like "1450".')
 
 # JWT Configuration
 from datetime import timedelta
@@ -523,7 +660,9 @@ CELERY_BEAT_SCHEDULE = {
     },
     # DIST-03: SCHEDULED posts due in the next hour (or already overdue) go to the
     # worker with their publish time as ETA. Needs one beat process (docker-compose
-    # `beat`); the task is idempotent, so a second one cannot publish twice.
+    # `beat`); the task is idempotent, so a second one cannot publish twice. A post
+    # due now does not wait for it: the write that left it so runs the task once
+    # (services/scheduled_posts.dispatch_if_due), and this run is the backstop.
     'dispatch-scheduled-posts': {
         'task': 'apps.videos.tasks.dispatch_scheduled_posts_batch',
         'schedule': 5 * 60,
@@ -538,6 +677,18 @@ CELERY_BEAT_SCHEDULE = {
     'recover-stuck-renders': {
         'task': 'apps.videos.tasks.recover_stuck_renders',
         'schedule': 15 * 60,
+    },
+    # Plan downgrades whose paid period ended (apps.payments.tasks).
+    'apply-due-plan-changes': {
+        'task': 'apps.payments.tasks.apply_due_plan_changes',
+        'schedule': 15 * 60,
+    },
+    # Profiles at the publishing provider (a paid slot each): of deleted workspaces (the delete
+    # queues their cleanup too; this run picks up what a failed one left), and the ones no
+    # network was ever linked to after SOCIAL_UNLINKED_PROFILE_DAYS. Daily at 05:10 UTC.
+    'clean-social-profiles': {
+        'task': 'apps.integrations.tasks.clean_social_profiles',
+        'schedule': crontab(hour=5, minute=10),
     },
 }
 
@@ -567,6 +718,15 @@ AI_SEO_LANGUAGE = env('AI_SEO_LANGUAGE', default='es')
 AI_SEO_CAPTION_MAX_CHARS = env.json('AI_SEO_CAPTION_MAX_CHARS', default={
     'TIKTOK': 2200, 'INSTAGRAM_REELS': 2200, 'YOUTUBE_SHORTS': 5000,
 })
+# Most AI texts the publications API asks for per workspace in one hour (creating posts and
+# "Regenerar"): each one is an LLM call, free for the wallet, on the capacity the ingestion of
+# every workspace shares (apps/videos/services/scheduled_posts.py · seo_budget).
+AI_SEO_MAX_PER_WORKSPACE_PER_HOUR = env.int('AI_SEO_MAX_PER_WORKSPACE_PER_HOUR', default=120)
+# How long a newer AI text request (a "Regenerar") waits for the post's lock while an older
+# generation holds it (apps/videos/tasks/social.py · _seo_wait_for_lock): longer than one
+# generation, the primary and the fallback call (AI_LLM_TIMEOUT_SECONDS each) and both
+# moderations. Then the request fails (`seo_busy`) and can be asked again.
+AI_SEO_LOCK_WAIT_SECONDS = env.int('AI_SEO_LOCK_WAIT_SECONDS', default=240)
 
 SPECTACULAR_SETTINGS = {
     'TITLE': 'OneCreator API',
@@ -606,4 +766,28 @@ FONTS_DIR = os.path.join(BASE_DIR, 'assets', 'fonts')
 # Logo that a plan with has_watermark renders over every delivered video (PAY-01).
 WATERMARK_PATH = os.path.join(BASE_DIR, 'assets', 'watermarks', 'onecreator_logo.png')
 
+# --- SOCIAL PUBLISHING (apps.integrations.social) ---
+# The provider new workspace profiles are created with: 'ayrshare' or 'upload_post'. A workspace
+# that already has one keeps publishing through the provider recorded on it (SocialProfile.provider).
+SOCIAL_PROVIDER = env('SOCIAL_PROVIDER', default='ayrshare')
+# Optional import path of the workspace OAuth account source supplied by DIST-01.
+SOCIAL_DIRECT_ACCOUNT_SOURCE = env('SOCIAL_DIRECT_ACCOUNT_SOURCE', default='')
+# Profiles are named "<prefix>-<workspace id>" at the provider (Ayrshare's title, Upload-Post's
+# username), unique per account: give each environment that shares an account its own prefix.
+SOCIAL_PROFILE_TITLE_PREFIX = env('SOCIAL_PROFILE_TITLE_PREFIX', default='onecreator')
+# Profiles at the provider are paid slots of the whole platform (Ayrshare's Launch plan has 10,
+# Business 30): connecting a new workspace stops at this many (409 social_profiles_limit).
+SOCIAL_MAX_PROFILES = env.int('SOCIAL_MAX_PROFILES', default=10)
+# A profile no network was ever linked to is deleted after this many days (clean_social_profiles).
+SOCIAL_UNLINKED_PROFILE_DAYS = env.int('SOCIAL_UNLINKED_PROFILE_DAYS', default=7)
 AYRSHARE_API_KEY = env('AYRSHARE_API_KEY', default=None)
+# Ayrshare's API, with its /api path. Change it only to point at a local stand-in (a rehearsal
+# against a fake provider): every call carries AYRSHARE_API_KEY and a Profile-Key, so
+# backend.settings.prod refuses anything but https; http works with DEBUG and in the tests.
+AYRSHARE_BASE_URL = env('AYRSHARE_BASE_URL', default='https://api.ayrshare.com/api').strip().rstrip('/')
+# Upload-Post (apps.integrations.social.upload_post): the account's API key, sent as
+# `Authorization: Apikey <key>` on every call.
+UPLOAD_POST_API_KEY = env('UPLOAD_POST_API_KEY', default=None)
+# Upload-Post's API, without a path (the calls add /api/...). Change it only to point at a local
+# stand-in (a rehearsal): backend.settings.prod refuses anything but https, as for AYRSHARE_BASE_URL.
+UPLOAD_POST_BASE_URL = env('UPLOAD_POST_BASE_URL', default='https://api.upload-post.com').strip().rstrip('/')

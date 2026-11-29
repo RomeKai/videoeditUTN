@@ -1,5 +1,5 @@
 {
-  "_about": "Cuerpos tal como los arma el backend de dev (VideoProjectSerializer, VideoClipSerializer, BrandKitSerializer y las vistas de apps/videos/views.py), escritos a mano a partir del código. Si un serializer cambia, se actualiza acá y el test dice qué esquema dejó de aceptarlo.",
+  "_about": "Cuerpos tal como los arma el backend de dev (VideoProjectSerializer, VideoClipSerializer, BrandKitSerializer y las vistas de apps/videos/views.py), escritos a mano a partir del código. Si un serializer cambia, se actualiza acá y el test dice qué esquema dejó de aceptarlo. Los de la billetera (pricing, estimate_*, wallet*, transactions_* y sus errores) son respuestas reales: los arma back/apps/payments/tests/test_contract_fixture.py, que además compara cada valor con el backend (con el reloj fijo y los ids normalizados). Los de workspaces y miembros (workspace_*, members, members_plan_payment, member_*) son respuestas capturadas de apps/users/views_workspaces.py. Los de invitaciones (invitation_* e invite_* y sus errores) son respuestas reales: los arma y compara back/apps/users/tests/test_invitations_contract_fixture.py. La lista de proyectos (project_list y project_list_page_2) son dos respuestas reales de GET /api/v1/projects/ (la página que pide B2 con una búsqueda, y la segunda página de a 2); sus filas no traen `transcript_data`, `ai_rationale_log` ni `metadata.full_text`: las arma y compara back/apps/videos/tests/test_projects_list_contract_fixture.py. Los de redes (social_accounts_none, social_accounts, social_connect y los errores social_*) son respuestas reales con el proveedor reemplazado: los arma y compara back/apps/videos/tests/test_social_accounts_contract_fixture.py.",
   "token_pair": {
     "access": "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3OTU1MzYwMDB9.x",
     "refresh": "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3OTU2MjI0MDB9.y"
@@ -8,11 +8,21 @@
     "access": "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3OTU1MzYwMDB9.x",
     "refresh": "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3OTU2MjI0MDB9.z"
   },
+  "auth_register": {
+    "id": "3b8f1e2a-6c4d-4f1a-9e7b-2d5c8a1f0e93",
+    "email": "ana@example.com",
+    "is_email_verified": false,
+    "signup_nonce": "q1t3mDs8Jw0bXk2yPz7cVn4rL9aEhGu6fTiSoNbW5xY"
+  },
+  "verify_email_signed_out": {
+    "signed_in": false
+  },
   "project_uploaded": {
     "id": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11",
     "clips": [],
     "brand_kit_name": "Estudio Norte",
     "proxy_url": null,
+    "thumbnail_url": null,
     "source_file": "http://localhost:8000/media/videos/raw/2026/11/clase.mp4",
     "video_url": null,
     "aspect_ratio": "9:16",
@@ -77,6 +87,9 @@
         "id": "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a01",
         "layers": [],
         "render_queued": false,
+        "preview_url": null,
+        "thumbnail_url": null,
+        "posts": [],
         "title": "Clip 1",
         "s3_object_key": null,
         "start_time": 72.4,
@@ -91,6 +104,9 @@
         "id": "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a02",
         "layers": [],
         "render_queued": false,
+        "preview_url": null,
+        "thumbnail_url": null,
+        "posts": [],
         "title": "Clip 2",
         "s3_object_key": null,
         "start_time": 132.4,
@@ -103,6 +119,7 @@
       }
     ],
     "proxy_url": "https://r2.example.invalid/videos/proxy/x.mp4?X-Amz-Signature=abc",
+    "thumbnail_url": null,
     "source_file": "http://localhost:8000/media/videos/raw/2026/11/clase.mp4",
     "video_url": null,
     "aspect_ratio": "9:16",
@@ -225,6 +242,9 @@
           }
         ],
         "render_queued": false,
+        "preview_url": "https://r2.example.test/clips/x/1.mp4?X-Amz-Expires=3600",
+        "thumbnail_url": "https://r2.example.test/clips/x/1.jpg?X-Amz-Expires=3600",
+        "posts": [],
         "title": "Clip 1",
         "s3_object_key": "clips/x/1.mp4",
         "start_time": 72.4,
@@ -239,6 +259,9 @@
         "id": "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a02",
         "layers": [],
         "render_queued": false,
+        "preview_url": null,
+        "thumbnail_url": null,
+        "posts": [],
         "title": "Clip 2",
         "s3_object_key": null,
         "start_time": 132.4,
@@ -251,6 +274,7 @@
       }
     ],
     "proxy_url": "https://r2.example.invalid/videos/proxy/x.mp4?X-Amz-Signature=abc",
+    "thumbnail_url": "https://r2.example.test/clips/x/1.jpg?X-Amz-Expires=3600",
     "source_file": "http://localhost:8000/media/videos/raw/2026/11/clase.mp4",
     "video_url": null,
     "aspect_ratio": "9:16",
@@ -390,6 +414,7 @@
     "clips": [],
     "brand_kit_name": "Estudio Norte",
     "proxy_url": null,
+    "thumbnail_url": null,
     "source_file": "http://localhost:8000/media/videos/raw/2026/11/clase.mp4",
     "video_url": null,
     "aspect_ratio": "9:16",
@@ -459,6 +484,7 @@
     "id": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11",
     "clips": [],
     "proxy_url": null,
+    "thumbnail_url": null,
     "source_file": null,
     "video_url": "https://www.youtube.com/watch?v=abc",
     "aspect_ratio": "9:16",
@@ -507,512 +533,384 @@
     "uploaded_by": "b3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
     "brand_kit": null
   },
-  "project_list": [
-    {
-      "id": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11",
-      "clips": [],
-      "brand_kit_name": "Estudio Norte",
-      "proxy_url": null,
-      "source_file": "http://localhost:8000/media/videos/raw/2026/11/clase.mp4",
-      "video_url": null,
-      "aspect_ratio": "9:16",
-      "title": "Clase 3: Finanzas personales",
-      "original_r2_key": null,
-      "proxy_r2_key": null,
-      "final_export_r2_key": null,
-      "project_type": "repurpose",
-      "editing_style": "dynamic",
-      "intelligence_level": "fast",
-      "auto_render_bypass": false,
-      "render_layout": "fill",
-      "gameplay_position": "center",
-      "camera_selection_position": "center",
-      "manual_camera_x": 0.5,
-      "manual_camera_y": 0.2,
-      "manual_camera_zoom": 1.0,
-      "pip_corner": "bottom-right",
-      "trending_color": "#FF2D55",
-      "trending_text": "",
-      "speaker_tracking": false,
-      "add_subtitles": true,
-      "subtitle_color": "#FFFF00",
-      "subtitle_with_emojis": false,
-      "subtitle_words_per_segment": 3,
-      "subtitle_size": "medium",
-      "subtitle_position": "bottom",
-      "use_facetracking": false,
-      "remove_silences": false,
-      "metadata": {
-        "max_clips": 8,
-        "render_resolution": "720p",
-        "use_seo": false,
-        "subtitle_size": "medium",
-        "source_media": {
-          "duration_s": 1234.5,
-          "width": 1920,
-          "height": 1080,
-          "mime": "video/mp4"
+  "project_list": {
+    "count": 3,
+    "next": null,
+    "previous": null,
+    "results": [
+      {
+        "id": "bebd61d2-de47-4d9d-b3c5-b9d3b71903fb",
+        "clips": [],
+        "proxy_url": null,
+        "thumbnail_url": null,
+        "uploaded_by_detail": {
+          "id": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
+          "name": "alice"
         },
-        "priced_duration_s": 1234,
-        "reservation_id": "0d8b2a9e-3a4c-4c51-8b7d-91f1e1d6a0c2"
-      },
-      "ai_rationale_log": {},
-      "transcript_data": null,
-      "approved_segments": null,
-      "status": "uploaded",
-      "pipeline_stage": "uploaded",
-      "pipeline_stage_status": {},
-      "pipeline_attempts": 0,
-      "pipeline_error_code": "",
-      "pipeline_error_at": null,
-      "created_at": "2026-11-24T10:00:00.123456Z",
-      "workspace": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-      "uploaded_by": "b3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-      "brand_kit": "c3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
-    },
-    {
-      "id": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11",
-      "clips": [
-        {
-          "id": "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a01",
-          "layers": [],
-          "render_queued": false,
-          "title": "Clip 1",
-          "s3_object_key": null,
-          "start_time": 72.4,
-          "end_time": 104.9,
-          "virality_score": 89,
-          "ai_reasoning": "Gancho fuerte y cierre claro.",
-          "status": "draft",
-          "created_at": "2026-11-24T10:09:12.004211Z",
-          "project": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11"
+        "cost": {
+          "amount": "80.5000000000",
+          "state": "reserved",
+          "transaction_id": "bb604446-2963-4cef-b0a1-fc441699f261"
         },
-        {
-          "id": "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a02",
-          "layers": [],
-          "render_queued": false,
-          "title": "Clip 2",
-          "s3_object_key": null,
-          "start_time": 132.4,
-          "end_time": 164.9,
-          "virality_score": 88,
-          "ai_reasoning": "Gancho fuerte y cierre claro.",
-          "status": "draft",
-          "created_at": "2026-11-24T10:09:12.004211Z",
-          "project": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11"
-        }
-      ],
-      "proxy_url": "https://r2.example.invalid/videos/proxy/x.mp4?X-Amz-Signature=abc",
-      "source_file": "http://localhost:8000/media/videos/raw/2026/11/clase.mp4",
-      "video_url": null,
-      "aspect_ratio": "9:16",
-      "title": "Clase 3: Finanzas personales",
-      "original_r2_key": null,
-      "proxy_r2_key": "videos/proxy/x.mp4",
-      "final_export_r2_key": null,
-      "project_type": "repurpose",
-      "editing_style": "dynamic",
-      "intelligence_level": "fast",
-      "auto_render_bypass": true,
-      "render_layout": "fill",
-      "gameplay_position": "center",
-      "camera_selection_position": "center",
-      "manual_camera_x": 0.5,
-      "manual_camera_y": 0.2,
-      "manual_camera_zoom": 1.0,
-      "pip_corner": "bottom-right",
-      "trending_color": "#FF2D55",
-      "trending_text": "",
-      "speaker_tracking": false,
-      "add_subtitles": true,
-      "subtitle_color": "#FFFF00",
-      "subtitle_with_emojis": false,
-      "subtitle_words_per_segment": 3,
-      "subtitle_size": "medium",
-      "subtitle_position": "bottom",
-      "use_facetracking": false,
-      "remove_silences": false,
-      "metadata": {
-        "max_clips": 8,
-        "render_resolution": "720p",
-        "use_seo": false,
-        "subtitle_size": "medium",
-        "source_media": {
-          "duration_s": 1234.5,
-          "width": 1920,
-          "height": 1080,
-          "mime": "video/mp4"
-        },
-        "priced_duration_s": 1234,
-        "reservation_id": "0d8b2a9e-3a4c-4c51-8b7d-91f1e1d6a0c2",
-        "duration": 1234.48,
-        "resolution": [
-          1920,
-          1080
-        ],
-        "full_text": "Hoy arrancamos.",
-        "transcription_usage": {
-          "audio_seconds": 1234.5
-        },
-        "moderation": {
-          "outcome": "clean",
-          "latency_s": 0.4,
-          "checked_at": "2026-11-24T10:05:00Z"
-        },
-        "selection_usage": {
-          "prompt_tokens": 1200,
-          "completion_tokens": 300
-        },
-        "selection_reasoning_effort": "default",
-        "capacity_wait": null,
-        "auto_render_skipped": "insufficient_funds"
-      },
-      "ai_rationale_log": {
-        "suggestions_count": 2,
-        "raw_ai_output": [
-          {
-            "title": "Clip 1"
+        "eta_seconds": 542,
+        "stage_timings": {
+          "audio_extracted": {
+            "started_at": null,
+            "finished_at": null,
+            "duration_s": 20.0
           }
-        ]
-      },
-      "transcript_data": [
-        {
-          "start": 0.4,
-          "end": 0.8,
-          "text": "Hoy"
         },
-        {
-          "start": 0.9,
-          "end": 1.3,
-          "text": "arrancamos."
-        }
-      ],
-      "approved_segments": null,
-      "status": "awaiting_approval",
-      "pipeline_stage": "clips_selected",
-      "pipeline_stage_status": {
-        "uploaded": "completed",
-        "audio_extracted": "completed",
-        "transcribed": "completed",
-        "moderated": "completed",
-        "clips_selected": "completed"
-      },
-      "pipeline_attempts": 1,
-      "pipeline_error_code": "",
-      "pipeline_error_at": null,
-      "created_at": "2026-11-24T10:00:00.123456Z",
-      "workspace": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-      "uploaded_by": "b3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-      "brand_kit": null
-    },
-    {
-      "id": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11",
-      "clips": [
-        {
-          "id": "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a01",
-          "layers": [
-            {
-              "id": "e3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-              "layer_type": "text",
-              "start_time": 0.0,
-              "end_time": null,
-              "content": "Hola",
-              "asset_file": null,
-              "config": {},
-              "is_ai_generated": false,
-              "prompt_used": "",
-              "clip": "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a01"
-            }
-          ],
-          "render_queued": false,
-          "title": "Clip 1",
-          "s3_object_key": "clips/x/1.mp4",
-          "start_time": 72.4,
-          "end_time": 104.9,
-          "virality_score": 89,
-          "ai_reasoning": "Gancho fuerte y cierre claro.",
-          "status": "completed",
-          "created_at": "2026-11-24T10:09:12.004211Z",
-          "project": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11"
-        },
-        {
-          "id": "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a02",
-          "layers": [],
-          "render_queued": false,
-          "title": "Clip 2",
-          "s3_object_key": null,
-          "start_time": 132.4,
-          "end_time": 164.9,
-          "virality_score": 88,
-          "ai_reasoning": "Gancho fuerte y cierre claro.",
-          "status": "failed",
-          "created_at": "2026-11-24T10:09:12.004211Z",
-          "project": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11"
-        }
-      ],
-      "proxy_url": "https://r2.example.invalid/videos/proxy/x.mp4?X-Amz-Signature=abc",
-      "source_file": "http://localhost:8000/media/videos/raw/2026/11/clase.mp4",
-      "video_url": null,
-      "aspect_ratio": "9:16",
-      "title": "Clase 3: Finanzas personales",
-      "original_r2_key": null,
-      "proxy_r2_key": "videos/proxy/x.mp4",
-      "final_export_r2_key": null,
-      "project_type": "repurpose",
-      "editing_style": "dynamic",
-      "intelligence_level": "fast",
-      "auto_render_bypass": true,
-      "render_layout": "fill",
-      "gameplay_position": "center",
-      "camera_selection_position": "center",
-      "manual_camera_x": 0.5,
-      "manual_camera_y": 0.2,
-      "manual_camera_zoom": 1.0,
-      "pip_corner": "bottom-right",
-      "trending_color": "#FF2D55",
-      "trending_text": "",
-      "speaker_tracking": false,
-      "add_subtitles": true,
-      "subtitle_color": "#FFFF00",
-      "subtitle_with_emojis": false,
-      "subtitle_words_per_segment": 3,
-      "subtitle_size": "medium",
-      "subtitle_position": "bottom",
-      "use_facetracking": false,
-      "remove_silences": false,
-      "metadata": {
-        "max_clips": 8,
-        "render_resolution": "720p",
-        "use_seo": false,
+        "source_file": "http://testserver/media/test/file.mp4",
+        "video_url": null,
+        "aspect_ratio": "9:16",
+        "title": "CLASE 3: Finanzas personales",
+        "original_r2_key": null,
+        "proxy_r2_key": null,
+        "final_export_r2_key": null,
+        "project_type": "repurpose",
+        "editing_style": "dynamic",
+        "intelligence_level": "fast",
+        "auto_render_bypass": false,
+        "render_layout": "fill",
+        "gameplay_position": "center",
+        "camera_selection_position": "center",
+        "manual_camera_x": 0.5,
+        "manual_camera_y": 0.2,
+        "manual_camera_zoom": 1.0,
+        "pip_corner": "bottom-right",
+        "trending_color": "#FF2D55",
+        "trending_text": "",
+        "speaker_tracking": false,
+        "add_subtitles": true,
+        "subtitle_color": "#FFFF00",
+        "subtitle_with_emojis": false,
+        "subtitle_words_per_segment": 3,
         "subtitle_size": "medium",
-        "source_media": {
-          "duration_s": 1234.5,
-          "width": 1920,
-          "height": 1080,
-          "mime": "video/mp4"
-        },
-        "priced_duration_s": 1234,
-        "reservation_id": "0d8b2a9e-3a4c-4c51-8b7d-91f1e1d6a0c2",
-        "duration": 1234.48,
-        "resolution": [
-          1920,
-          1080
-        ],
-        "full_text": "Hoy arrancamos.",
-        "transcription_usage": {
-          "audio_seconds": 1234.5
-        },
-        "moderation": {
-          "outcome": "clean",
-          "latency_s": 0.4,
-          "checked_at": "2026-11-24T10:05:00Z"
-        },
-        "selection_usage": {
-          "prompt_tokens": 1200,
-          "completion_tokens": 300
-        },
-        "selection_reasoning_effort": "default",
-        "capacity_wait": null,
-        "auto_render_reservation_id": "1d8b2a9e-3a4c-4c51-8b7d-91f1e1d6a0c2",
-        "auto_render_seconds": 65.0,
-        "auto_render_clip_ids": [
-          "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a01",
-          "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a02"
-        ],
-        "final_duration": 65.0,
-        "pte_prompt": "Sacá 2 clips",
-        "pte_explicit": [
-          "aspect_ratio"
-        ],
-        "pte": {
-          "status": "applied",
-          "applied": {
-            "max_clips": 2
+        "subtitle_position": "bottom",
+        "use_facetracking": false,
+        "remove_silences": false,
+        "metadata": {
+          "reservation_id": "bb604446-2963-4cef-b0a1-fc441699f261",
+          "stage_durations": {
+            "audio_extracted": 20
           },
-          "ignored": [
-            {
-              "field": "render_resolution",
-              "reason": "plan"
-            }
-          ]
-        }
+          "priced_duration_s": 3122
+        },
+        "approved_segments": null,
+        "status": "ingesting",
+        "pipeline_stage": "audio_extracted",
+        "pipeline_stage_status": {},
+        "pipeline_attempts": 0,
+        "pipeline_error_code": "",
+        "pipeline_error_at": null,
+        "created_at": "2026-11-04T12:00:00Z",
+        "workspace": "d29e20b4-e9bf-4ba0-9f6d-ce99727386b6",
+        "uploaded_by": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
+        "brand_kit": null
       },
-      "ai_rationale_log": {
-        "suggestions_count": 2,
-        "raw_ai_output": [
+      {
+        "id": "dcd4177a-33b5-492d-9e4e-32357f4bd8d8",
+        "clips": [
           {
-            "title": "Clip 1"
+            "id": "fa966786-c8b2-4c8e-9840-e744a3c78f65",
+            "layers": [],
+            "render_queued": false,
+            "preview_url": null,
+            "thumbnail_url": null,
+            "posts": [],
+            "title": "Regla del 50/30/20",
+            "s3_object_key": null,
+            "start_time": 12.5,
+            "end_time": 48.0,
+            "virality_score": 74,
+            "ai_reasoning": "",
+            "status": "draft",
+            "created_at": "2026-11-04T11:30:00Z",
+            "project": "dcd4177a-33b5-492d-9e4e-32357f4bd8d8"
           }
-        ]
-      },
-      "transcript_data": [
-        {
-          "start": 0.4,
-          "end": 0.8,
-          "text": "Hoy"
+        ],
+        "proxy_url": null,
+        "thumbnail_url": null,
+        "uploaded_by_detail": {
+          "id": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
+          "name": "alice"
         },
-        {
-          "start": 0.9,
-          "end": 1.3,
-          "text": "arrancamos."
-        }
-      ],
-      "approved_segments": [
-        {
-          "start": 72.4,
-          "end": 104.9
-        },
-        {
-          "start": 132.4,
-          "end": 164.9,
-          "text": "…"
-        }
-      ],
-      "status": "completed",
-      "pipeline_stage": "completed",
-      "pipeline_stage_status": {
-        "uploaded": "completed",
-        "audio_extracted": "completed",
-        "transcribed": "completed",
-        "moderated": "completed",
-        "clips_selected": "completed"
-      },
-      "pipeline_attempts": 1,
-      "pipeline_error_code": "",
-      "pipeline_error_at": null,
-      "created_at": "2026-11-24T10:00:00.123456Z",
-      "workspace": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-      "uploaded_by": "b3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-      "brand_kit": null
-    },
-    {
-      "id": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11",
-      "clips": [],
-      "brand_kit_name": "Estudio Norte",
-      "proxy_url": null,
-      "source_file": "http://localhost:8000/media/videos/raw/2026/11/clase.mp4",
-      "video_url": null,
-      "aspect_ratio": "9:16",
-      "title": "Clase 3: Finanzas personales",
-      "original_r2_key": null,
-      "proxy_r2_key": null,
-      "final_export_r2_key": null,
-      "project_type": "repurpose",
-      "editing_style": "dynamic",
-      "intelligence_level": "fast",
-      "auto_render_bypass": false,
-      "render_layout": "fill",
-      "gameplay_position": "center",
-      "camera_selection_position": "center",
-      "manual_camera_x": 0.5,
-      "manual_camera_y": 0.2,
-      "manual_camera_zoom": 1.0,
-      "pip_corner": "bottom-right",
-      "trending_color": "#FF2D55",
-      "trending_text": "",
-      "speaker_tracking": false,
-      "add_subtitles": true,
-      "subtitle_color": "#fff",
-      "subtitle_with_emojis": false,
-      "subtitle_words_per_segment": 3,
-      "subtitle_size": "medium",
-      "subtitle_position": "bottom",
-      "use_facetracking": false,
-      "remove_silences": false,
-      "metadata": {
-        "max_clips": 8,
-        "render_resolution": "720p",
-        "use_seo": false,
+        "cost": null,
+        "eta_seconds": null,
+        "stage_timings": {},
+        "source_file": null,
+        "video_url": "https://www.youtube.com/watch?v=abc",
+        "aspect_ratio": "9:16",
+        "title": "Clase 2: Ahorro",
+        "original_r2_key": null,
+        "proxy_r2_key": null,
+        "final_export_r2_key": null,
+        "project_type": "repurpose",
+        "editing_style": "dynamic",
+        "intelligence_level": "fast",
+        "auto_render_bypass": false,
+        "render_layout": "fill",
+        "gameplay_position": "center",
+        "camera_selection_position": "center",
+        "manual_camera_x": 0.5,
+        "manual_camera_y": 0.2,
+        "manual_camera_zoom": 1.0,
+        "pip_corner": "bottom-right",
+        "trending_color": "#FF2D55",
+        "trending_text": "",
+        "speaker_tracking": false,
+        "add_subtitles": true,
+        "subtitle_color": "#FFFF00",
+        "subtitle_with_emojis": false,
+        "subtitle_words_per_segment": 3,
         "subtitle_size": "medium",
-        "source_media": {
-          "duration_s": 1234.5,
-          "width": 1920,
-          "height": 1080,
-          "mime": "video/mp4"
+        "subtitle_position": "bottom",
+        "use_facetracking": false,
+        "remove_silences": false,
+        "metadata": {},
+        "approved_segments": null,
+        "status": "awaiting_approval",
+        "pipeline_stage": "clips_selected",
+        "pipeline_stage_status": {},
+        "pipeline_attempts": 0,
+        "pipeline_error_code": "",
+        "pipeline_error_at": null,
+        "created_at": "2026-11-04T11:00:00Z",
+        "workspace": "d29e20b4-e9bf-4ba0-9f6d-ce99727386b6",
+        "uploaded_by": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
+        "brand_kit": null
+      },
+      {
+        "id": "df436f76-ce35-49fe-af92-05c2019b3523",
+        "clips": [
+          {
+            "id": "108acab3-16ba-4885-b940-0c2ad40a716a",
+            "layers": [],
+            "render_queued": false,
+            "preview_url": "http://testserver/media/videos/demo/clip.mp4",
+            "thumbnail_url": "http://testserver/media/videos/demo/clip.jpg",
+            "posts": [
+              {
+                "id": "5a1d3e0c-2f4b-4c8e-9b7a-6d2e1f0c3b48",
+                "platform": "TIKTOK",
+                "status": "PUBLISHED",
+                "publish_at": "2026-11-04T10:45:00Z"
+              }
+            ],
+            "title": "El error más común",
+            "s3_object_key": "/srv/media/videos/demo/clip.mp4",
+            "start_time": 12.5,
+            "end_time": 48.0,
+            "virality_score": 87,
+            "ai_reasoning": "Gancho claro en los primeros segundos.",
+            "status": "completed",
+            "created_at": "2026-11-04T10:30:00Z",
+            "project": "df436f76-ce35-49fe-af92-05c2019b3523"
+          }
+        ],
+        "proxy_url": null,
+        "thumbnail_url": "http://testserver/media/videos/demo/clip.jpg",
+        "uploaded_by_detail": {
+          "id": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
+          "name": "alice"
         },
-        "priced_duration_s": 1234,
-        "reservation_id": "0d8b2a9e-3a4c-4c51-8b7d-91f1e1d6a0c2",
-        "no_speech": true,
-        "full_text": ""
-      },
-      "ai_rationale_log": {},
-      "transcript_data": [],
-      "approved_segments": null,
-      "status": "failed",
-      "pipeline_stage": "render_dispatched",
-      "pipeline_stage_status": {
-        "uploaded": "completed",
-        "audio_extracted": "completed",
-        "transcribed": "completed",
-        "moderated": "completed",
-        "clips_selected": "completed"
-      },
-      "pipeline_attempts": 0,
-      "pipeline_error_code": "AutoRenderNotPaid",
-      "pipeline_error_at": "2026-11-24T11:00:00.000001Z",
-      "created_at": "2026-11-24T10:00:00.123456Z",
-      "workspace": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-      "uploaded_by": "b3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-      "brand_kit": "c3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
-    },
-    {
-      "id": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11",
-      "clips": [],
-      "proxy_url": null,
-      "source_file": null,
-      "video_url": "https://www.youtube.com/watch?v=abc",
-      "aspect_ratio": "9:16",
-      "title": "Clase 3: Finanzas personales",
-      "original_r2_key": null,
-      "proxy_r2_key": null,
-      "final_export_r2_key": null,
-      "project_type": "repurpose",
-      "editing_style": "dynamic",
-      "intelligence_level": "fast",
-      "auto_render_bypass": false,
-      "render_layout": "fill",
-      "gameplay_position": "center",
-      "camera_selection_position": "center",
-      "manual_camera_x": 0.5,
-      "manual_camera_y": 0.2,
-      "manual_camera_zoom": 1.0,
-      "pip_corner": "bottom-right",
-      "trending_color": "#FF2D55",
-      "trending_text": "",
-      "speaker_tracking": false,
-      "add_subtitles": true,
-      "subtitle_color": "#FFFF00",
-      "subtitle_with_emojis": false,
-      "subtitle_words_per_segment": 3,
-      "subtitle_size": "medium",
-      "subtitle_position": "bottom",
-      "use_facetracking": false,
-      "remove_silences": false,
-      "metadata": {
-        "render_resolution": "720p",
-        "use_seo": true,
-        "reservation_id": "0d8b2a9e-3a4c-4c51-8b7d-91f1e1d6a0c2"
-      },
-      "ai_rationale_log": {},
-      "transcript_data": null,
-      "approved_segments": null,
-      "status": "uploaded",
-      "pipeline_stage": "uploaded",
-      "pipeline_stage_status": {},
-      "pipeline_attempts": 0,
-      "pipeline_error_code": "",
-      "pipeline_error_at": null,
-      "created_at": "2026-11-24T10:00:00.123456Z",
-      "workspace": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-      "uploaded_by": "b3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
-      "brand_kit": null
+        "cost": {
+          "amount": "120.0000000000",
+          "state": "charged",
+          "transaction_id": "d6b70cf0-947a-480f-816f-5b0277a76afd"
+        },
+        "eta_seconds": null,
+        "stage_timings": {
+          "transcribed": {
+            "started_at": null,
+            "finished_at": null,
+            "duration_s": 40.0
+          },
+          "audio_extracted": {
+            "started_at": null,
+            "finished_at": null,
+            "duration_s": 12.5
+          }
+        },
+        "source_file": "http://testserver/media/test/file.mp4",
+        "video_url": null,
+        "aspect_ratio": "9:16",
+        "title": "Clase 1: Presupuesto",
+        "original_r2_key": null,
+        "proxy_r2_key": null,
+        "final_export_r2_key": null,
+        "project_type": "repurpose",
+        "editing_style": "dynamic",
+        "intelligence_level": "fast",
+        "auto_render_bypass": false,
+        "render_layout": "fill",
+        "gameplay_position": "center",
+        "camera_selection_position": "center",
+        "manual_camera_x": 0.5,
+        "manual_camera_y": 0.2,
+        "manual_camera_zoom": 1.0,
+        "pip_corner": "bottom-right",
+        "trending_color": "#FF2D55",
+        "trending_text": "",
+        "speaker_tracking": false,
+        "add_subtitles": true,
+        "subtitle_color": "#FFFF00",
+        "subtitle_with_emojis": false,
+        "subtitle_words_per_segment": 3,
+        "subtitle_size": "medium",
+        "subtitle_position": "bottom",
+        "use_facetracking": false,
+        "remove_silences": false,
+        "metadata": {
+          "reservation_id": "d6b70cf0-947a-480f-816f-5b0277a76afd",
+          "stage_durations": {
+            "transcribed": 40,
+            "audio_extracted": 12.5
+          },
+          "priced_duration_s": 600
+        },
+        "approved_segments": null,
+        "status": "completed",
+        "pipeline_stage": "completed",
+        "pipeline_stage_status": {},
+        "pipeline_attempts": 0,
+        "pipeline_error_code": "",
+        "pipeline_error_at": null,
+        "created_at": "2026-11-04T10:00:00Z",
+        "workspace": "d29e20b4-e9bf-4ba0-9f6d-ce99727386b6",
+        "uploaded_by": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
+        "brand_kit": null
+      }
+    ],
+    "status_counts": {
+      "all": 3,
+      "in_progress": 1,
+      "to_review": 1,
+      "ready": 1,
+      "failed": 0
     }
-  ],
+  },
+  "project_list_page_2": {
+    "count": 3,
+    "next": null,
+    "previous": "http://testserver/api/v1/projects/?page_size=2&search=clase",
+    "results": [
+      {
+        "id": "df436f76-ce35-49fe-af92-05c2019b3523",
+        "clips": [
+          {
+            "id": "108acab3-16ba-4885-b940-0c2ad40a716a",
+            "layers": [],
+            "render_queued": false,
+            "preview_url": "http://testserver/media/videos/demo/clip.mp4",
+            "thumbnail_url": "http://testserver/media/videos/demo/clip.jpg",
+            "posts": [
+              {
+                "id": "5a1d3e0c-2f4b-4c8e-9b7a-6d2e1f0c3b48",
+                "platform": "TIKTOK",
+                "status": "PUBLISHED",
+                "publish_at": "2026-11-04T10:45:00Z"
+              }
+            ],
+            "title": "El error más común",
+            "s3_object_key": "/srv/media/videos/demo/clip.mp4",
+            "start_time": 12.5,
+            "end_time": 48.0,
+            "virality_score": 87,
+            "ai_reasoning": "Gancho claro en los primeros segundos.",
+            "status": "completed",
+            "created_at": "2026-11-04T10:30:00Z",
+            "project": "df436f76-ce35-49fe-af92-05c2019b3523"
+          }
+        ],
+        "proxy_url": null,
+        "thumbnail_url": "http://testserver/media/videos/demo/clip.jpg",
+        "uploaded_by_detail": {
+          "id": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
+          "name": "alice"
+        },
+        "cost": {
+          "amount": "120.0000000000",
+          "state": "charged",
+          "transaction_id": "d6b70cf0-947a-480f-816f-5b0277a76afd"
+        },
+        "eta_seconds": null,
+        "stage_timings": {
+          "transcribed": {
+            "started_at": null,
+            "finished_at": null,
+            "duration_s": 40.0
+          },
+          "audio_extracted": {
+            "started_at": null,
+            "finished_at": null,
+            "duration_s": 12.5
+          }
+        },
+        "source_file": "http://testserver/media/test/file.mp4",
+        "video_url": null,
+        "aspect_ratio": "9:16",
+        "title": "Clase 1: Presupuesto",
+        "original_r2_key": null,
+        "proxy_r2_key": null,
+        "final_export_r2_key": null,
+        "project_type": "repurpose",
+        "editing_style": "dynamic",
+        "intelligence_level": "fast",
+        "auto_render_bypass": false,
+        "render_layout": "fill",
+        "gameplay_position": "center",
+        "camera_selection_position": "center",
+        "manual_camera_x": 0.5,
+        "manual_camera_y": 0.2,
+        "manual_camera_zoom": 1.0,
+        "pip_corner": "bottom-right",
+        "trending_color": "#FF2D55",
+        "trending_text": "",
+        "speaker_tracking": false,
+        "add_subtitles": true,
+        "subtitle_color": "#FFFF00",
+        "subtitle_with_emojis": false,
+        "subtitle_words_per_segment": 3,
+        "subtitle_size": "medium",
+        "subtitle_position": "bottom",
+        "use_facetracking": false,
+        "remove_silences": false,
+        "metadata": {
+          "reservation_id": "d6b70cf0-947a-480f-816f-5b0277a76afd",
+          "stage_durations": {
+            "transcribed": 40,
+            "audio_extracted": 12.5
+          },
+          "priced_duration_s": 600
+        },
+        "approved_segments": null,
+        "status": "completed",
+        "pipeline_stage": "completed",
+        "pipeline_stage_status": {},
+        "pipeline_attempts": 0,
+        "pipeline_error_code": "",
+        "pipeline_error_at": null,
+        "created_at": "2026-11-04T10:00:00Z",
+        "workspace": "d29e20b4-e9bf-4ba0-9f6d-ce99727386b6",
+        "uploaded_by": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
+        "brand_kit": null
+      }
+    ],
+    "status_counts": {
+      "all": 3,
+      "in_progress": 1,
+      "to_review": 1,
+      "ready": 1,
+      "failed": 0
+    }
+  },
   "project_create_response": {
     "id": "6f1c1f40-8a7e-4f5a-9b1e-0d3f2b8c9a11",
     "clips": [],
     "brand_kit_name": "Estudio Norte",
     "proxy_url": null,
+    "thumbnail_url": null,
     "source_file": "http://localhost:8000/media/videos/raw/2026/11/clase.mp4",
     "video_url": null,
     "aspect_ratio": "9:16",
@@ -1080,6 +978,7 @@
     "clips": [],
     "brand_kit_name": "Estudio Norte",
     "proxy_url": null,
+    "thumbnail_url": null,
     "source_file": "http://localhost:8000/media/videos/raw/2026/11/clase.mp4",
     "video_url": null,
     "aspect_ratio": "9:16",
@@ -1168,6 +1067,9 @@
         "id": "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a01",
         "layers": [],
         "render_queued": false,
+        "preview_url": null,
+        "thumbnail_url": null,
+        "posts": [],
         "title": "Clip 1",
         "s3_object_key": null,
         "start_time": 72.4,
@@ -1182,6 +1084,9 @@
         "id": "d3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a02",
         "layers": [],
         "render_queued": false,
+        "preview_url": null,
+        "thumbnail_url": null,
+        "posts": [],
         "title": "Clip 2",
         "s3_object_key": null,
         "start_time": 132.4,
@@ -1277,6 +1182,133 @@
       "silence_removal": false
     }
   },
+  "project_stage_timings_processing": {
+    "audio_extracted": {
+      "started_at": "2026-11-27T10:00:01.500000+00:00",
+      "finished_at": "2026-11-27T10:00:05.700000+00:00",
+      "duration_s": 4.2
+    },
+    "transcribed": {
+      "started_at": "2026-11-27T10:00:07.200000+00:00",
+      "finished_at": null,
+      "duration_s": null
+    }
+  },
+  "project_stage_timings_failed": {
+    "audio_extracted": {
+      "started_at": null,
+      "finished_at": null,
+      "duration_s": 4.2
+    },
+    "transcribed": {
+      "started_at": "2026-11-27T10:00:07.200000+00:00",
+      "finished_at": "2026-11-27T10:03:00+00:00",
+      "duration_s": null
+    }
+  },
+  "project_activity": [
+    {
+      "id": "7a8b9c0d-1e2f-5a3b-8c4d-5e6f7a8b9caa",
+      "type": "tokens_charged",
+      "actor": null,
+      "created_at": "2026-11-27T10:32:00Z",
+      "description": "Cobro del render",
+      "amount": "-3.0000000000",
+      "reservation_state": "charged"
+    },
+    {
+      "id": "5b0f7c0a-2a53-5b06-8a3e-3c1d0e4f9a22",
+      "type": "render_finished",
+      "actor": null,
+      "created_at": "2026-11-27T10:32:00Z",
+      "description": "Terminó el render: 2 clips listos",
+      "amount": null
+    },
+    {
+      "id": "6f7a8b9c-0d1e-5f2a-8b3c-4d5e6f7a8b99",
+      "type": "tokens_reserved",
+      "actor": {
+        "id": "4d2c8a1e-7b3f-4e6a-9c5d-1f0a2b3c4d5e",
+        "name": "demo"
+      },
+      "created_at": "2026-11-27T10:30:00Z",
+      "description": "Reserva por renderizar «Clip 2»",
+      "amount": "-3.0000000000",
+      "reservation_state": "charged"
+    },
+    {
+      "id": "5e6f7a8b-9c0d-5e1f-8a2b-3c4d5e6f7a88",
+      "type": "tokens_charged",
+      "actor": null,
+      "created_at": "2026-11-27T10:22:00Z",
+      "description": "Cobro del render",
+      "amount": "-5.0000000000",
+      "reservation_state": "charged"
+    },
+    {
+      "id": "4d5e6f7a-8b9c-5d0e-8f1a-2b3c4d5e6f77",
+      "type": "tokens_reserved",
+      "actor": {
+        "id": "4d2c8a1e-7b3f-4e6a-9c5d-1f0a2b3c4d5e",
+        "name": "demo"
+      },
+      "created_at": "2026-11-27T10:20:00Z",
+      "description": "Reserva por renderizar «Clip 1»",
+      "amount": "-5.0000000000",
+      "reservation_state": "charged"
+    },
+    {
+      "id": "0f6a0f0e-6f0e-5c55-9d3c-0d5f4d0b7a11",
+      "type": "tokens_charged",
+      "actor": null,
+      "created_at": "2026-11-27T10:12:00Z",
+      "description": "Cobro del render",
+      "amount": "-18.0000000000",
+      "reservation_state": "charged"
+    },
+    {
+      "id": "9c7d1e2f-3b4a-5c6d-8e9f-0a1b2c3d4e33",
+      "type": "tokens_reserved",
+      "actor": {
+        "id": "4d2c8a1e-7b3f-4e6a-9c5d-1f0a2b3c4d5e",
+        "name": "demo"
+      },
+      "created_at": "2026-11-27T10:10:00Z",
+      "description": "Reserva por el render",
+      "amount": "-18.0000000000",
+      "reservation_state": "charged"
+    },
+    {
+      "id": "1a2b3c4d-5e6f-5a7b-8c9d-0e1f2a3b4c44",
+      "type": "review_approved",
+      "actor": {
+        "id": "4d2c8a1e-7b3f-4e6a-9c5d-1f0a2b3c4d5e",
+        "name": "demo"
+      },
+      "created_at": "2026-11-27T10:10:00Z",
+      "description": "Aprobó 2 clips para renderizar",
+      "amount": null
+    },
+    {
+      "id": "2b3c4d5e-6f7a-5b8c-9d0e-1f2a3b4c5d55",
+      "type": "review_ready",
+      "actor": null,
+      "created_at": "2026-11-27T10:01:00Z",
+      "description": "Listo para revisar: 3 clips sugeridos",
+      "amount": null
+    },
+    {
+      "id": "3c4d5e6f-7a8b-5c9d-8e1f-2a3b4c5d6e66",
+      "type": "project_created",
+      "actor": {
+        "id": "4d2c8a1e-7b3f-4e6a-9c5d-1f0a2b3c4d5e",
+        "name": "demo"
+      },
+      "created_at": "2026-11-27T10:00:00Z",
+      "description": "Creó el proyecto",
+      "amount": null
+    }
+  ],
   "brand_kit": {
     "id": "c3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
     "name": "Estudio Norte",
@@ -1293,6 +1325,23 @@
     "created_at": "2026-11-01T09:00:00.500000Z",
     "workspace": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
     "user": null
+  },
+  "brand_kit_duplicate": {
+    "id": "c3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a77",
+    "name": "Copia de Estudio Norte",
+    "description": "",
+    "primary_font": "http://localhost:8000/media/assets/fonts/c3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a77/Inter.ttf",
+    "secondary_font": null,
+    "primary_color": "#FFFFFF",
+    "secondary_color": "#000",
+    "accent_color": "#ffff00",
+    "watermark_logo": null,
+    "intro_video": null,
+    "outro_video": null,
+    "is_default": false,
+    "created_at": "2026-11-27T09:00:00.500000Z",
+    "workspace": "a3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+    "user": "b3c1e2f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
   },
   "brand_kit_list": [
     {
@@ -1313,7 +1362,257 @@
       "user": null
     }
   ],
+  "workspace_list": [
+    {
+      "id": "04df10b3-7bf7-4bb3-be49-4aca61a84f17",
+      "name": "Espacio de tester",
+      "owner": "ff676ee2-96e2-43dd-8161-8be486fd0a36",
+      "subscription_plan": "602336bf-a7ea-4006-911b-92aa3dca831f",
+      "created_at": "2026-11-26T18:38:47.179339Z",
+      "role": "owner"
+    }
+  ],
+  "workspace_create": {
+    "id": "9b4e4e3e-4d49-489c-be43-7a17d685da9f",
+    "name": "Estudio Norte",
+    "owner": "ff676ee2-96e2-43dd-8161-8be486fd0a36",
+    "subscription_plan": "4ff936be-2ab3-46e2-98d5-c68572bf263d",
+    "created_at": "2026-11-26T18:38:48.143168Z",
+    "role": "owner"
+  },
+  "workspace_detail": {
+    "id": "04df10b3-7bf7-4bb3-be49-4aca61a84f17",
+    "name": "Espacio de tester",
+    "owner": "ff676ee2-96e2-43dd-8161-8be486fd0a36",
+    "subscription_plan": "602336bf-a7ea-4006-911b-92aa3dca831f",
+    "created_at": "2026-11-26T18:38:47.179339Z",
+    "role": "editor",
+    "admins": [
+      {
+        "id": "ff676ee2-96e2-43dd-8161-8be486fd0a36",
+        "name": "tester@test.com",
+        "role": "owner"
+      },
+      {
+        "id": "f650dc0a-df55-43e6-afa8-13d9cfb7b9e1",
+        "name": "Admin",
+        "role": "admin"
+      }
+    ]
+  },
+  "workspace_update": {
+    "id": "04df10b3-7bf7-4bb3-be49-4aca61a84f17",
+    "name": "Canal de Ana",
+    "owner": "ff676ee2-96e2-43dd-8161-8be486fd0a36",
+    "subscription_plan": "602336bf-a7ea-4006-911b-92aa3dca831f",
+    "created_at": "2026-11-26T18:38:47.179339Z",
+    "role": "owner"
+  },
+  "members": {
+    "members": [
+      {
+        "id": "28695be7-3ea8-41a3-9e45-250a79464a03",
+        "user": {
+          "id": "481c25f4-e7e0-4365-8957-28d417bc6446",
+          "name": "",
+          "email": "tester@test.com"
+        },
+        "email": "tester@test.com",
+        "role": "owner",
+        "status": "active",
+        "joined_at": "2026-11-27T09:41:43.320114Z",
+        "invited_by": null
+      },
+      {
+        "id": "19e527dd-26d9-4997-b7dc-fb9a093ccd68",
+        "user": {
+          "id": "74b83b98-6fde-4333-a38c-c1de49c96d7a",
+          "name": "Admin",
+          "email": "admin@test.com"
+        },
+        "email": "admin@test.com",
+        "role": "admin",
+        "status": "active",
+        "joined_at": "2026-11-27T09:41:43.339059Z",
+        "invited_by": null
+      },
+      {
+        "id": "f9d9a255-fbf3-4bc3-8cf2-4c1b40f2ffaf",
+        "user": {
+          "id": "372dcc22-960f-473a-b5f2-60dcd9c755ff",
+          "name": "Editor",
+          "email": "editor@test.com"
+        },
+        "email": "editor@test.com",
+        "role": "editor",
+        "status": "active",
+        "joined_at": "2026-11-27T09:41:43.348038Z",
+        "invited_by": null
+      },
+      {
+        "id": "99a10ee8-7aba-470e-bd85-b2de65d7be7e",
+        "user": {
+          "id": "319776b9-fd8b-42f1-8e10-1b0fa2421b49",
+          "name": "Viewer",
+          "email": "viewer@test.com"
+        },
+        "email": "viewer@test.com",
+        "role": "viewer",
+        "status": "active",
+        "joined_at": "2026-11-27T09:41:43.358117Z",
+        "invited_by": null
+      },
+      {
+        "id": "784dca1f-8f88-4b3d-ac6e-c8ae2a8ea436",
+        "user": null,
+        "email": "invitada@test.com",
+        "role": "editor",
+        "status": "pending",
+        "joined_at": "2026-11-27T09:41:43.369141Z",
+        "invited_by": null
+      }
+    ],
+    "max_members": 5,
+    "seats_used": 5,
+    "limited_by": null
+  },
+  "members_plan_payment": {
+    "members": [
+      {
+        "id": "28695be7-3ea8-41a3-9e45-250a79464a03",
+        "user": {
+          "id": "481c25f4-e7e0-4365-8957-28d417bc6446",
+          "name": "",
+          "email": "tester@test.com"
+        },
+        "email": "tester@test.com",
+        "role": "owner",
+        "status": "active",
+        "joined_at": "2026-11-27T09:41:43.320114Z",
+        "invited_by": null
+      },
+      {
+        "id": "19e527dd-26d9-4997-b7dc-fb9a093ccd68",
+        "user": {
+          "id": "74b83b98-6fde-4333-a38c-c1de49c96d7a",
+          "name": "Admin",
+          "email": "admin@test.com"
+        },
+        "email": "admin@test.com",
+        "role": "admin",
+        "status": "active",
+        "joined_at": "2026-11-27T09:41:43.339059Z",
+        "invited_by": null
+      },
+      {
+        "id": "f9d9a255-fbf3-4bc3-8cf2-4c1b40f2ffaf",
+        "user": {
+          "id": "372dcc22-960f-473a-b5f2-60dcd9c755ff",
+          "name": "Editor",
+          "email": "editor@test.com"
+        },
+        "email": "editor@test.com",
+        "role": "editor",
+        "status": "active",
+        "joined_at": "2026-11-27T09:41:43.348038Z",
+        "invited_by": null
+      },
+      {
+        "id": "99a10ee8-7aba-470e-bd85-b2de65d7be7e",
+        "user": {
+          "id": "319776b9-fd8b-42f1-8e10-1b0fa2421b49",
+          "name": "Viewer",
+          "email": "viewer@test.com"
+        },
+        "email": "viewer@test.com",
+        "role": "viewer",
+        "status": "active",
+        "joined_at": "2026-11-27T09:41:43.358117Z",
+        "invited_by": null
+      },
+      {
+        "id": "784dca1f-8f88-4b3d-ac6e-c8ae2a8ea436",
+        "user": null,
+        "email": "invitada@test.com",
+        "role": "editor",
+        "status": "pending",
+        "joined_at": "2026-11-27T09:41:43.369141Z",
+        "invited_by": null
+      }
+    ],
+    "max_members": 5,
+    "seats_used": 5,
+    "limited_by": {
+      "reason": "pending_payment",
+      "plan_name": "Creador",
+      "effective_at": null
+    }
+  },
+  "member_update": {
+    "id": "719077ee-7c59-4f01-b7e3-ac522e496c7a",
+    "user": {
+      "id": "81ce6735-bc50-4807-a084-900b16ce43e1",
+      "name": "Viewer",
+      "email": "viewer@test.com"
+    },
+    "email": "viewer@test.com",
+    "role": "editor",
+    "status": "active",
+    "joined_at": "2026-11-26T18:38:47.927258Z",
+    "invited_by": null
+  },
+  "workspace_transfer": {
+    "id": "04df10b3-7bf7-4bb3-be49-4aca61a84f17",
+    "name": "Canal de Ana",
+    "owner": "f650dc0a-df55-43e6-afa8-13d9cfb7b9e1",
+    "subscription_plan": "602336bf-a7ea-4006-911b-92aa3dca831f",
+    "created_at": "2026-11-26T18:38:47.179339Z",
+    "role": "admin"
+  },
+  "invitation_invited": {
+    "invited": [
+      {
+        "id": "4b1937c1-9922-4df4-89d6-3fda20c0eb2b",
+        "user": null,
+        "email": "juana@example.com",
+        "role": "editor",
+        "status": "pending",
+        "joined_at": "2026-11-27T06:48:39.712678Z",
+        "invited_by": {
+          "id": "3a1ff98d-970f-4b0d-9c11-fc9b5e03fe64",
+          "name": "Dana Dueña"
+        }
+      }
+    ]
+  },
+  "invitation_preview": {
+    "workspace_id": "bb803959-ccf3-46bd-9a66-322937e18b30",
+    "workspace_name": "Estudio Norte",
+    "inviter_name": "Dana Dueña",
+    "role": "editor",
+    "email": "juana@example.com",
+    "status": "pending",
+    "has_account": false
+  },
+  "invitation_accepted_new_account": {
+    "workspace_id": "bb803959-ccf3-46bd-9a66-322937e18b30",
+    "tokens": {
+      "access": "eyJhbGciOiJIUzI1NiJ9.acceso.firma",
+      "refresh": "eyJhbGciOiJIUzI1NiJ9.refresh.firma"
+    }
+  },
+  "invitation_accepted_session": {
+    "workspace_id": "bb803959-ccf3-46bd-9a66-322937e18b30",
+    "tokens": null
+  },
   "errors": {
+    "brand_kit_copy_failed": {
+      "status": 502,
+      "body": {
+        "error": "No pudimos copiar los archivos del brand kit. Probá de nuevo en unos minutos.",
+        "code": "brand_kit_copy_failed"
+      }
+    },
     "login_401": {
       "status": 401,
       "body": {
@@ -1334,12 +1633,93 @@
         ]
       }
     },
+    "register_400_taken": {
+      "status": 400,
+      "body": {
+        "email": [
+          {
+            "message": "Ya existe una cuenta con este email.",
+            "code": "unique"
+          }
+        ]
+      }
+    },
+    "register_400_weak": {
+      "status": 400,
+      "body": {
+        "password": [
+          "Esa contraseña es muy común. Elegí otra.",
+          "La contraseña no puede ser solo números."
+        ]
+      }
+    },
+    "register_400_terms": {
+      "status": 400,
+      "body": {
+        "terms_accepted": [
+          "Para crear la cuenta tenés que aceptar los términos."
+        ]
+      }
+    },
+    "resend_429": {
+      "status": 429,
+      "body": {
+        "detail": "Demasiados intentos. Probá de nuevo en 60 segundos."
+      }
+    },
+    "password_reset_confirm_400_token": {
+      "status": 400,
+      "body": {
+        "token": [
+          "El link no es válido o ya venció."
+        ]
+      }
+    },
+    "password_reset_confirm_400_password": {
+      "status": 400,
+      "body": {
+        "password": [
+          "Esa contraseña es muy común. Elegí otra.",
+          "La contraseña no puede ser solo números."
+        ]
+      }
+    },
+    "logout_400_other_account": {
+      "status": 400,
+      "body": {
+        "refresh": [
+          "Ese refresh es de otra cuenta: no se cerró nada."
+        ]
+      }
+    },
+    "session_revoked_401": {
+      "status": 401,
+      "body": {
+        "detail": "La sesión se cerró en todos los dispositivos. Iniciá sesión de nuevo.",
+        "code": "session_revoked"
+      }
+    },
+    "refresh_401_session_revoked": {
+      "status": 401,
+      "body": {
+        "detail": "La sesión se cerró en todos los dispositivos. Iniciá sesión de nuevo.",
+        "code": "session_revoked"
+      }
+    },
     "create_400_upload": {
       "status": 400,
       "body": {
         "source_file": [
           "El video supera la duración máxima que podemos procesar (3 h)."
         ]
+      }
+    },
+    "create_413_file_too_large": {
+      "status": 413,
+      "body": {
+        "error": "El archivo pesa más de 2 GB, el máximo que podemos recibir.",
+        "code": "file_too_large",
+        "limit_bytes": 2147483648
       }
     },
     "create_400_required": {
@@ -1448,6 +1828,1786 @@
       "body": {
         "error": "No hay vista previa vigente."
       }
+    },
+    "workspace_403_admins": {
+      "status": 403,
+      "body": {
+        "detail": "Solo el dueño o un admin del espacio pueden hacer esto. Pedile acceso a un admin."
+      }
+    },
+    "workspace_403_owner": {
+      "status": 403,
+      "body": {
+        "detail": "Solo el dueño del espacio puede hacer esto."
+      }
+    },
+    "workspace_404": {
+      "status": 404,
+      "body": {
+        "detail": "No encontramos ese espacio de trabajo."
+      }
+    },
+    "workspace_400_name": {
+      "status": 400,
+      "body": {
+        "name": [
+          "Escribí un nombre para el espacio."
+        ]
+      }
+    },
+    "workspace_delete_400_confirm": {
+      "status": 400,
+      "body": {
+        "confirm_name": [
+          "El nombre no coincide."
+        ]
+      }
+    },
+    "member_400_owner_role": {
+      "status": 400,
+      "body": {
+        "role": [
+          "No se puede cambiar el rol del dueño."
+        ]
+      }
+    },
+    "member_400_owner_remove": {
+      "status": 400,
+      "body": {
+        "detail": "No se puede quitar al dueño del workspace."
+      }
+    },
+    "transfer_400": {
+      "status": 400,
+      "body": {
+        "new_owner_id": [
+          "Tiene que ser un miembro activo del workspace."
+        ]
+      }
+    },
+    "workspace_delete_409_processing": {
+      "status": 409,
+      "body": {
+        "error": "Hay proyectos procesándose o renderizándose en este espacio: esperá a que terminen para borrarlo. Si alguno quedó trabado, borrá ese proyecto primero.",
+        "code": "project_processing"
+      }
+    },
+    "workspace_delete_409_reserved": {
+      "status": 409,
+      "body": {
+        "error": "El espacio tiene tokens reservados que todavía no se liquidaron. Probá de nuevo en unos minutos.",
+        "code": "reservation_open"
+      }
+    },
+    "workspace_delete_409_payment": {
+      "status": 409,
+      "body": {
+        "error": "Hay un pago en curso: terminalo, o esperá a que venza (24 h después de abrirlo).",
+        "code": "payment_pending"
+      }
+    },
+    "workspace_delete_409_posts": {
+      "status": 409,
+      "body": {
+        "error": "Hay publicaciones saliendo a las redes en este momento: esperá a que terminen para borrar el espacio. Si alguna quedó trabada, se libera sola un rato después de su hora de publicación: probá de nuevo más tarde.",
+        "code": "posts_in_flight"
+      }
+    },
+    "workspace_delete_409_balance": {
+      "status": 409,
+      "body": {
+        "error": "Quedan 120.5 tokens en este espacio y no se pueden recuperar después de borrarlo. Usalos o escribinos antes de borrarlo.",
+        "code": "balance_left",
+        "available_balance": "120.5"
+      }
+    },
+    "workspace_delete_409_last": {
+      "status": 409,
+      "body": {
+        "error": "Es tu único espacio de trabajo y no se puede borrar. Creá otro primero, o sumate al de alguien más.",
+        "code": "last_workspace"
+      }
+    },
+    "workspace_create_409_limit": {
+      "status": 409,
+      "body": {
+        "error": "Llegaste al máximo de 10 espacios de trabajo propios. Borrá uno para crear otro.",
+        "code": "workspace_limit"
+      }
+    },
+    "transfer_400_seats": {
+      "status": 400,
+      "body": {
+        "detail": "No quedan lugares en el plan para que sigas como admin después de transferir. Quitá a un miembro o cancelá una invitación, y probá de nuevo."
+      }
+    },
+    "estimate_403_plan": {
+      "status": 403,
+      "body": {
+        "error": "Tu plan Prueba permite videos de hasta 10 min.",
+        "limit": 600,
+        "code": "duration"
+      }
+    },
+    "estimate_400_link": {
+      "status": 400,
+      "body": {
+        "error": "Los proyectos por link se procesan en 720p. Para 1080p o 4K, subí el archivo."
+      }
+    },
+    "usage_400_month": {
+      "status": 400,
+      "body": {
+        "month": [
+          "Mandá el mes como AAAA-MM."
+        ]
+      }
+    },
+    "transactions_403_role": {
+      "status": 403,
+      "body": {
+        "detail": "Solo el dueño o un admin del espacio pueden hacer esto. Pedile acceso a un admin."
+      }
+    },
+    "billing_change_plan_400_current": {
+      "status": 400,
+      "body": {
+        "error": "Ya es tu plan actual.",
+        "code": "nothing_to_cancel",
+        "plan_id": [
+          "Ya es tu plan actual."
+        ]
+      }
+    },
+    "billing_change_plan_403_role": {
+      "status": 403,
+      "body": {
+        "detail": "Solo el dueño o un admin del espacio pueden hacer esto. Pedile acceso a un admin."
+      }
+    },
+    "billing_change_plan_409_seats": {
+      "status": 409,
+      "body": {
+        "error": "Ocupás 4 lugares y el plan Gratis tiene 2. Quitá miembros o invitaciones antes de bajar.",
+        "code": "seats_exceeded",
+        "seats_used": 4,
+        "max_members": 2
+      }
+    },
+    "billing_cancel_pending_409_plan_changed": {
+      "status": 409,
+      "body": {
+        "error": "Tu plan cambió mientras tanto: ahora estás en el plan Pro. No cancelamos nada.",
+        "code": "plan_changed"
+      }
+    },
+    "billing_cancel_pending_409_pending_changed": {
+      "status": 409,
+      "body": {
+        "error": "Mientras tanto cambió lo que estaba pendiente. No cancelamos nada: revisá cómo quedó y, si querés, probá de nuevo.",
+        "code": "pending_changed"
+      }
+    },
+    "billing_cancel_pending_409_nothing": {
+      "status": 409,
+      "body": {
+        "error": "Ya no hay nada pendiente para cancelar.",
+        "code": "nothing_to_cancel"
+      }
+    },
+    "billing_purchase_400_min": {
+      "status": 400,
+      "body": {
+        "custom_tokens": [
+          "El mínimo es 100 tokens."
+        ]
+      }
+    },
+    "billing_purchase_501_no_provider": {
+      "status": 501,
+      "body": {
+        "error": "Los pagos todavía no están habilitados.",
+        "code": "payments_unavailable"
+      }
+    },
+    "invite_400_already_member": {
+      "status": 400,
+      "body": {
+        "emails": [
+          "JUANA@example.com ya es miembro o tiene una invitación pendiente."
+        ]
+      }
+    },
+    "invite_400_invalid_email": {
+      "status": 400,
+      "body": {
+        "emails": [
+          "«juana» no es un email válido."
+        ]
+      }
+    },
+    "invite_400_role": {
+      "status": 400,
+      "body": {
+        "role": [
+          "Elegí un rol: Admin, Editor o Lector."
+        ]
+      }
+    },
+    "invite_403_seats": {
+      "status": 403,
+      "body": {
+        "error": "Tu plan 'Equipo' solo permite 4 miembros. Mejora tu suscripción para invitar más gente.",
+        "code": "seats_exceeded"
+      }
+    },
+    "invite_403_role": {
+      "status": 403,
+      "body": {
+        "detail": "Solo el dueño o un admin del espacio pueden hacer esto. Pedile acceso a un admin."
+      }
+    },
+    "invitation_resend_404": {
+      "status": 404,
+      "body": {
+        "detail": "La invitación ya no está pendiente."
+      }
+    },
+    "invitation_404": {
+      "status": 404,
+      "body": {
+        "detail": "Esta invitación no existe o ya no sirve."
+      }
+    },
+    "invitation_accept_400_weak": {
+      "status": 400,
+      "body": {
+        "password": [
+          "Esa contraseña es muy común. Elegí otra.",
+          "La contraseña no puede ser solo números."
+        ]
+      }
+    },
+    "invitation_accept_401_has_account": {
+      "status": 401,
+      "body": {
+        "detail": "Ya existe una cuenta con el email de la invitación. Iniciá sesión con ese email para aceptarla."
+      }
+    },
+    "invitation_accept_403_other_account": {
+      "status": 403,
+      "body": {
+        "error": "Esta invitación es para otro email. Cerrá sesión y entrá con la cuenta de ese email para aceptarla.",
+        "code": "invitation_email_mismatch"
+      }
+    },
+    "invitation_accept_410": {
+      "status": 410,
+      "body": {
+        "error": "La invitación venció, ya se usó o se canceló. Pedile a quien te invitó que te mande una nueva.",
+        "code": "invitation_invalid"
+      }
+    },
+    "notification_404": {
+      "status": 404,
+      "body": {
+        "detail": "Not found."
+      }
+    },
+    "post_400_bulk_index": {
+      "status": 400,
+      "body": {
+        "caption": [
+          "El texto supera el límite de Instagram Reels (2200 caracteres)."
+        ],
+        "index": 1
+      }
+    },
+    "post_400_tiktok": {
+      "status": 400,
+      "body": {
+        "tiktok": [
+          "Elegí quién puede ver el video."
+        ]
+      }
+    },
+    "post_400_text_missing": {
+      "status": 400,
+      "body": {
+        "error": "No pudimos generar el texto con IA y esta publicación no tiene texto: escribilo o regeneralo.",
+        "code": "post_text_missing"
+      }
+    },
+    "post_403_scheduling": {
+      "status": 403,
+      "body": {
+        "error": "Tu plan no incluye programar publicaciones: publicala ahora o cambiá de plan.",
+        "code": "scheduling"
+      }
+    },
+    "post_403_crossposting": {
+      "status": 403,
+      "body": {
+        "error": "Tu plan permite publicar cada clip en una sola red. Para publicarlo en varias, cambiá de plan.",
+        "code": "crossposting"
+      }
+    },
+    "post_403_seo": {
+      "status": 403,
+      "body": {
+        "error": "Este proyecto no tiene el texto con IA.",
+        "code": "seo"
+      }
+    },
+    "post_409_account_not_connected": {
+      "status": 409,
+      "body": {
+        "error": "La cuenta de YouTube Shorts no está conectada. Conectala para publicar.",
+        "code": "account_not_connected"
+      }
+    },
+    "post_409_in_flight": {
+      "status": 409,
+      "body": {
+        "error": "La publicación ya está en cola: no se puede cambiar.",
+        "code": "post_in_flight"
+      }
+    },
+    "post_409_published": {
+      "status": 409,
+      "body": {
+        "error": "La publicación ya salió: no se puede cancelar.",
+        "code": "post_published"
+      }
+    },
+    "post_409_not_failed": {
+      "status": 409,
+      "body": {
+        "error": "La publicación no está en error: no hay nada que reintentar.",
+        "code": "post_not_failed"
+      }
+    },
+    "post_409_idempotency_key_reused": {
+      "status": 409,
+      "body": {
+        "error": "Esa clave ya se usó para otro pedido.",
+        "code": "idempotency_key_reused"
+      }
+    },
+    "social_400_return_url": {
+      "status": 400,
+      "body": {
+        "return_url": [
+          "La dirección de vuelta tiene que ser de OneCreator."
+        ]
+      }
+    },
+    "social_403_connect": {
+      "status": 403,
+      "body": {
+        "detail": "Solo el dueño o un admin del espacio pueden hacer esto. Pedile acceso a un admin."
+      }
+    },
+    "social_502_connect": {
+      "status": 502,
+      "body": {
+        "error": "No pudimos hablar con Instagram Reels. Probá de nuevo en unos minutos.",
+        "code": "provider_unavailable"
+      }
+    },
+    "social_403_plan": {
+      "status": 403,
+      "body": {
+        "error": "Tu plan no incluye conectar redes. Pasate a un plan pago para conectar las cuentas.",
+        "code": "social_accounts"
+      }
+    },
+    "social_403_email": {
+      "status": 403,
+      "body": {
+        "error": "Verificá tu email para conectar redes.",
+        "code": "email_not_verified"
+      }
+    },
+    "social_409_profiles_limit": {
+      "status": 409,
+      "body": {
+        "error": "Por ahora no podemos conectar más espacios a las redes. Escribinos y lo resolvemos.",
+        "code": "social_profiles_limit"
+      }
     }
+  },
+  "pricing": {
+    "base_cost_per_second_720p": "0.5",
+    "resolution_multipliers": {
+      "720p": "1.0",
+      "1080p": "1.5",
+      "4K": "3.0"
+    },
+    "feature_costs": {
+      "seo_optimization": "5.0",
+      "ai_thumbnail": "15.0"
+    },
+    "link_flat_cost": "10.0",
+    "min_cost": "0.01",
+    "token_price_usd": "0.01",
+    "single_edit_max_duration_seconds": 600,
+    "upload_max_duration_seconds": 10800,
+    "upload_max_size_bytes": 2147483648,
+    "upload_extensions": [
+      ".mp4",
+      ".mov",
+      ".avi"
+    ],
+    "selection_criteria_max_chars": 300,
+    "prompt_max_chars": 1000
+  },
+  "estimate_file": {
+    "base_cost": "135.75",
+    "add_ons_cost": "5.0",
+    "discount_rate": "0.05",
+    "discount_amount": "7.04",
+    "total": "133.71",
+    "available_balance": "496.5000000000",
+    "balance_after": "362.7900000000",
+    "sufficient": true,
+    "has_watermark": false,
+    "eta_seconds": null
+  },
+  "estimate_link": {
+    "base_cost": "10.0",
+    "add_ons_cost": "0",
+    "discount_rate": "0.05",
+    "discount_amount": "0",
+    "total": "10.0",
+    "available_balance": "496.5000000000",
+    "balance_after": "486.5000000000",
+    "sufficient": true,
+    "has_watermark": false,
+    "eta_seconds": null
+  },
+  "wallet": {
+    "id": "ff9d854f-7cdc-4d6d-8698-059bd0b39ccc",
+    "workspace": "8cda70d6-4810-4cd3-a4c3-5be48b44be85",
+    "available_balance": "496.5000000000",
+    "reserved_balance": "3.5000000000",
+    "updated_at": "2026-11-04T15:00:00Z",
+    "spent_this_month": "0.0000000000",
+    "low_balance_threshold": "570.00",
+    "reservations": [
+      {
+        "transaction_id": "d583209f-4833-4632-bfc7-013de23228f8",
+        "project_id": "67d66d7d-03ab-494c-bae1-eaf0cc203cb4",
+        "project_title": "Entrevista con Ana",
+        "amount": "3.5000000000",
+        "created_at": "2026-11-04T15:00:00Z"
+      }
+    ]
+  },
+  "wallet_usage": [
+    {
+      "date": "2026-10-01",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-02",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-03",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-04",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-05",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-06",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-07",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-08",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-09",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-10",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-11",
+      "projects": "12.5000000000",
+      "renders": "5.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-12",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-13",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-14",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-15",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-16",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-17",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-18",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-19",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-20",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-21",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-22",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-23",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-24",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-25",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-26",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-27",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-28",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-29",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-30",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    },
+    {
+      "date": "2026-10-31",
+      "projects": "0.0000000000",
+      "renders": "0.0000000000",
+      "seo": "0.0000000000"
+    }
+  ],
+  "transactions_page": {
+    "count": 6,
+    "next": "http://testserver/api/v1/transactions/?page=2&page_size=4",
+    "previous": null,
+    "results": [
+      {
+        "id": "d583209f-4833-4632-bfc7-013de23228f8",
+        "wallet": "ff9d854f-7cdc-4d6d-8698-059bd0b39ccc",
+        "created_by": "53a17987-adf1-4bc1-a051-f6978c7fd866",
+        "amount": "3.5000000000",
+        "reserved_amount": "3.5000000000",
+        "transaction_type": "SPEND",
+        "status": "RESERVED",
+        "description": "Render de clip: Gancho",
+        "created_at": "2026-11-04T15:00:00Z",
+        "settled_at": null,
+        "kind": "reserved",
+        "created_by_detail": {
+          "id": "53a17987-adf1-4bc1-a051-f6978c7fd866",
+          "name": "alice"
+        },
+        "project": {
+          "id": "67d66d7d-03ab-494c-bae1-eaf0cc203cb4",
+          "title": "Entrevista con Ana"
+        },
+        "category": "render"
+      },
+      {
+        "id": "36cf6983-265b-492d-a43b-9a4eba382bd7",
+        "wallet": "ff9d854f-7cdc-4d6d-8698-059bd0b39ccc",
+        "created_by": null,
+        "amount": "1000.0000000000",
+        "reserved_amount": null,
+        "transaction_type": "DEPOSIT",
+        "status": "PENDING",
+        "description": "Compra de 1000 tokens",
+        "created_at": "2026-10-13T15:00:00Z",
+        "settled_at": null,
+        "kind": "pending",
+        "created_by_detail": null,
+        "project": null,
+        "category": "purchase"
+      },
+      {
+        "id": "0ea55e63-7607-4774-9a77-f229348f768d",
+        "wallet": "ff9d854f-7cdc-4d6d-8698-059bd0b39ccc",
+        "created_by": null,
+        "amount": "7.2500000000",
+        "reserved_amount": "7.2500000000",
+        "transaction_type": "SPEND",
+        "status": "FAILED",
+        "description": "Render de los clips aprobados: Podcast 12",
+        "created_at": "2026-10-12T15:00:00Z",
+        "settled_at": "2026-10-12T15:05:00Z",
+        "kind": "released",
+        "created_by_detail": null,
+        "project": {
+          "id": "ad9dd8e4-b9d7-4dca-9804-3027e53ebc8b",
+          "title": "Podcast 12"
+        },
+        "category": "render"
+      },
+      {
+        "id": "4e1e663b-d149-491e-bf9e-d76db682e2b0",
+        "wallet": "ff9d854f-7cdc-4d6d-8698-059bd0b39ccc",
+        "created_by": null,
+        "amount": "5.0000000000",
+        "reserved_amount": "20.0000000000",
+        "transaction_type": "SPEND",
+        "status": "COMPLETED",
+        "description": "Render de los clips aprobados: Entrevista con Ana",
+        "created_at": "2026-10-11T16:00:00Z",
+        "settled_at": "2026-10-11T16:30:00Z",
+        "kind": "charged",
+        "created_by_detail": null,
+        "project": {
+          "id": "67d66d7d-03ab-494c-bae1-eaf0cc203cb4",
+          "title": "Entrevista con Ana"
+        },
+        "category": "render"
+      }
+    ],
+    "totals": {
+      "charged": {
+        "count": 2,
+        "amount": "17.5000000000"
+      },
+      "pending": {
+        "count": 1,
+        "amount": "1000.0000000000"
+      },
+      "purchase": {
+        "count": 1,
+        "amount": "5000.0000000000"
+      },
+      "released": {
+        "count": 1,
+        "amount": "22.2500000000",
+        "partial_count": 1
+      },
+      "reserved": {
+        "count": 1,
+        "amount": "3.5000000000"
+      }
+    }
+  },
+  "transactions_export": "fecha,concepto,proyecto,tipo,monto,estado,transaccion\n2026-10-12T12:05:00-03:00,Render de los clips aprobados: Podcast 12,Podcast 12,Devuelto,7.25,Devuelto,0ea55e63-7607-4774-9a77-f229348f768d\n2026-10-12T12:00:00-03:00,Render de los clips aprobados: Podcast 12,Podcast 12,Reserva,-7.25,Devuelto,0ea55e63-7607-4774-9a77-f229348f768d\n2026-10-11T13:30:00-03:00,Render de los clips aprobados: Entrevista con Ana,Entrevista con Ana,Devuelto,15.00,Cobrado,4e1e663b-d149-491e-bf9e-d76db682e2b0\n2026-10-11T13:00:00-03:00,Render de los clips aprobados: Entrevista con Ana,Entrevista con Ana,Reserva,-20.00,Cobrado,4e1e663b-d149-491e-bf9e-d76db682e2b0\n2026-10-11T12:00:00-03:00,Procesamiento: Entrevista con Ana,Entrevista con Ana,Reserva,-12.50,Cobrado,b18a3ecb-3fbb-40ee-8c7a-cc18cad90b97\n2026-10-10T12:00:00-03:00,Compra de 5000 tokens,,Compra,5000.00,Compra,2624153a-de28-46b5-b443-96afe8e6b766\n",
+  "_about_billing": "Los cuerpos billing_* salieron del backend real (apps/payments/views_subscription.py y views_purchases.py, proveedor simulado), no escritos a mano.",
+  "billing_subscription_free": {
+    "plan": {
+      "id": "8abd95d6-4af0-4ef4-b9c6-48346bf6e6c4",
+      "name": "Gratis",
+      "max_video_duration_seconds": 600,
+      "max_resolution": "720p",
+      "has_watermark": true,
+      "allow_scheduling": false,
+      "allow_crossposting": false,
+      "has_seo_optimization": false,
+      "has_thumbnail_engine": false,
+      "allow_social_accounts": false,
+      "base_discount_rate": "0.00",
+      "max_members": 2,
+      "is_active": true,
+      "price_usd_monthly": "0.00",
+      "description": "Para probar con videos cortos.",
+      "sort_order": 1,
+      "is_recommended": false
+    },
+    "status": "active",
+    "renews_at": null,
+    "pending_plan": null,
+    "pending_payment": null
+  },
+  "billing_change_plan_checkout": {
+    "applied": "now",
+    "checkout_url": "http://localhost:3000/dev/checkout?compra=9e9a01ba-999a-495e-b9d0-cfcc842702e5&volver=http%3A%2F%2Flocalhost%3A3000%2Fuso%2Fplanes",
+    "subscription": {
+      "plan": {
+        "id": "8abd95d6-4af0-4ef4-b9c6-48346bf6e6c4",
+        "name": "Gratis",
+        "max_video_duration_seconds": 600,
+        "max_resolution": "720p",
+        "has_watermark": true,
+        "allow_scheduling": false,
+        "allow_crossposting": false,
+        "has_seo_optimization": false,
+        "has_thumbnail_engine": false,
+        "allow_social_accounts": false,
+        "base_discount_rate": "0.00",
+        "max_members": 2,
+        "is_active": true,
+        "price_usd_monthly": "0.00",
+        "description": "Para probar con videos cortos.",
+        "sort_order": 1,
+        "is_recommended": false
+      },
+      "status": "active",
+      "renews_at": null,
+      "pending_plan": null,
+      "pending_payment": {
+        "id": "9e9a01ba-999a-495e-b9d0-cfcc842702e5",
+        "plan_id": "128f9ed2-0bce-4c78-9d88-955b1d7d8ca5",
+        "plan_name": "Pro",
+        "expires_at": "2026-11-27T21:22:37.012345Z"
+      }
+    }
+  },
+  "billing_change_plan_period_end": {
+    "applied": "period_end",
+    "checkout_url": null,
+    "subscription": {
+      "plan": {
+        "id": "128f9ed2-0bce-4c78-9d88-955b1d7d8ca5",
+        "name": "Pro",
+        "max_video_duration_seconds": 10800,
+        "max_resolution": "4K",
+        "has_watermark": false,
+        "allow_scheduling": true,
+        "allow_crossposting": true,
+        "has_seo_optimization": true,
+        "has_thumbnail_engine": false,
+        "allow_social_accounts": true,
+        "base_discount_rate": "0.10",
+        "max_members": 10,
+        "is_active": true,
+        "price_usd_monthly": "49.00",
+        "description": "Para equipos que publican en todas las redes.",
+        "sort_order": 3,
+        "is_recommended": true
+      },
+      "status": "active",
+      "renews_at": "2026-12-26T21:22:37.055166Z",
+      "pending_plan": {
+        "id": "8abd95d6-4af0-4ef4-b9c6-48346bf6e6c4",
+        "name": "Gratis",
+        "effective_at": "2026-12-26T21:22:37.055166Z"
+      },
+      "pending_payment": null
+    }
+  },
+  "billing_change_plan_cancel": {
+    "applied": "now",
+    "checkout_url": null,
+    "subscription": {
+      "plan": {
+        "id": "128f9ed2-0bce-4c78-9d88-955b1d7d8ca5",
+        "name": "Pro",
+        "max_video_duration_seconds": 10800,
+        "max_resolution": "4K",
+        "has_watermark": false,
+        "allow_scheduling": true,
+        "allow_crossposting": true,
+        "has_seo_optimization": true,
+        "has_thumbnail_engine": false,
+        "allow_social_accounts": true,
+        "base_discount_rate": "0.10",
+        "max_members": 10,
+        "is_active": true,
+        "price_usd_monthly": "49.00",
+        "description": "Para equipos que publican en todas las redes.",
+        "sort_order": 3,
+        "is_recommended": true
+      },
+      "status": "active",
+      "renews_at": "2026-12-26T21:22:37.055166Z",
+      "pending_plan": null,
+      "pending_payment": null
+    }
+  },
+  "billing_cancel_pending": {
+    "subscription": {
+      "plan": {
+        "id": "128f9ed2-0bce-4c78-9d88-955b1d7d8ca5",
+        "name": "Pro",
+        "max_video_duration_seconds": 10800,
+        "max_resolution": "4K",
+        "has_watermark": false,
+        "allow_scheduling": true,
+        "allow_crossposting": true,
+        "has_seo_optimization": true,
+        "has_thumbnail_engine": false,
+        "allow_social_accounts": true,
+        "base_discount_rate": "0.10",
+        "max_members": 10,
+        "is_active": true,
+        "price_usd_monthly": "49.00",
+        "description": "Para equipos que publican en todas las redes.",
+        "sort_order": 3,
+        "is_recommended": true
+      },
+      "status": "active",
+      "renews_at": "2026-12-26T21:22:37.055166Z",
+      "pending_plan": null,
+      "pending_payment": null
+    }
+  },
+  "billing_token_packages": {
+    "packages": [
+      {
+        "id": "pack-1000",
+        "tokens": 1000,
+        "price_usd": "10.00",
+        "discount_rate": "0.00"
+      },
+      {
+        "id": "pack-5000",
+        "tokens": 5000,
+        "price_usd": "45.00",
+        "discount_rate": "0.10"
+      },
+      {
+        "id": "pack-15000",
+        "tokens": 15000,
+        "price_usd": "120.00",
+        "discount_rate": "0.20"
+      }
+    ],
+    "custom_price_per_token_usd": "0.01",
+    "custom_min_tokens": 100,
+    "local_currency": "ARS",
+    "usd_to_local_rate": "1450"
+  },
+  "billing_token_purchase_pending": {
+    "id": "7a208f87-8c1a-47d8-8d13-5b67cb1c286a",
+    "status": "pending",
+    "tokens": 1000,
+    "amount_usd": "10.00",
+    "plan_id": null,
+    "checkout_url": "http://localhost:3000/dev/checkout?compra=7a208f87-8c1a-47d8-8d13-5b67cb1c286a&volver=http%3A%2F%2Flocalhost%3A3000%2Fuso%2Fcomprar%2Fresultado",
+    "failure_reason": null,
+    "created_at": "2026-11-26T21:22:37.020663Z",
+    "balance_after": null
+  },
+  "billing_token_purchase_approved": {
+    "id": "7a208f87-8c1a-47d8-8d13-5b67cb1c286a",
+    "status": "approved",
+    "tokens": 1000,
+    "amount_usd": "10.00",
+    "plan_id": null,
+    "checkout_url": null,
+    "failure_reason": null,
+    "created_at": "2026-11-26T21:22:37.020663Z",
+    "balance_after": "1000.0000000000"
+  },
+  "billing_token_purchase_rejected": {
+    "id": "a95f3649-3e9f-4118-9809-220747abbc61",
+    "status": "rejected",
+    "tokens": 2500,
+    "amount_usd": "25.00",
+    "plan_id": null,
+    "checkout_url": null,
+    "failure_reason": "El banco rechazó el pago. Probá con otra tarjeta.",
+    "created_at": "2026-11-26T21:22:37.033431Z",
+    "balance_after": null
+  },
+  "billing_plan_payment_pending": {
+    "id": "9e9a01ba-999a-495e-b9d0-cfcc842702e5",
+    "status": "pending",
+    "tokens": 0,
+    "amount_usd": "49.00",
+    "plan_id": "128f9ed2-0bce-4c78-9d88-955b1d7d8ca5",
+    "checkout_url": "http://localhost:3000/dev/checkout?compra=9e9a01ba-999a-495e-b9d0-cfcc842702e5&volver=http%3A%2F%2Flocalhost%3A3000%2Fuso%2Fplanes",
+    "failure_reason": null,
+    "created_at": "2026-11-26T21:22:37.046003Z",
+    "balance_after": null
+  },
+  "billing_plan_payment_approved": {
+    "id": "9e9a01ba-999a-495e-b9d0-cfcc842702e5",
+    "status": "approved",
+    "tokens": 0,
+    "amount_usd": "49.00",
+    "plan_id": "128f9ed2-0bce-4c78-9d88-955b1d7d8ca5",
+    "checkout_url": null,
+    "failure_reason": null,
+    "created_at": "2026-11-26T21:22:37.046003Z",
+    "balance_after": null
+  },
+  "_about_notifications": "Las claves `notifications_*`, `notification_*` y el error `notification_404` las arma back/apps/notifications/tests/test_contract_fixture.py con los eventos reales (apps/notifications/services.py) y el reloj fijo, y compara cada valor con este archivo. Para regenerarlas: `PRINT_DRF_FIXTURE=1 python -m pytest apps/notifications/tests/test_contract_fixture.py -s`.",
+  "notifications_list": {
+    "unread_count": 6,
+    "results": [
+      {
+        "id": "5b0e7c52-93d1-4e0a-b1c4-7d2a9f3e6b15",
+        "type": "post_failed",
+        "title": "Clip 0: no sabemos si se publicó en TikTok",
+        "body": "No sabemos si se publicó: TikTok no respondió a tiempo. Revisá la cuenta antes de reintentar.",
+        "created_at": "2026-11-04T15:55:00Z",
+        "read_at": null,
+        "project_id": "c6b2f6a0-9523-4300-8a9f-f5f467637bda",
+        "post_id": "e3a1d7f4-2c68-4b9a-8f05-6a4c1b2d9e70"
+      },
+      {
+        "id": "0c8f6b1e-4d3a-4b52-9a7e-2f1d5e6c7a80",
+        "type": "low_balance",
+        "title": "Te quedan 300 tokens",
+        "body": "El saldo quedó por debajo de lo que cuesta un video promedio.",
+        "created_at": "2026-11-04T15:50:00Z",
+        "read_at": null,
+        "project_id": null,
+        "post_id": null
+      },
+      {
+        "id": "952d29a2-80fc-4259-a84c-d89e9823b204",
+        "type": "project_ready",
+        "title": "Podcast Ep. 42 está listo para revisar",
+        "body": "Encontramos 9 clips.",
+        "created_at": "2026-11-04T15:40:00Z",
+        "read_at": null,
+        "project_id": "1346791c-355e-4251-9ee1-53ca50c07703",
+        "post_id": null
+      },
+      {
+        "id": "6254ffef-7b7b-43b6-bee1-d66dd2970d1e",
+        "type": "payment_rejected",
+        "title": "No pudimos cobrar tu compra de 5.000 tokens",
+        "body": "No se cobró nada. Podés intentarlo de nuevo.",
+        "created_at": "2026-11-04T15:30:00Z",
+        "read_at": null,
+        "project_id": null,
+        "post_id": null
+      },
+      {
+        "id": "86efcbe9-abf5-42cf-9e8f-ff988472d1e4",
+        "type": "payment_approved",
+        "title": "Se acreditaron 1.500 tokens",
+        "body": "Tu compra se aprobó.",
+        "created_at": "2026-11-04T15:20:00Z",
+        "read_at": null,
+        "project_id": null,
+        "post_id": null
+      },
+      {
+        "id": "a4a1cb48-0d9d-40b2-ac13-97a3a2fcbb63",
+        "type": "project_failed",
+        "title": "Charla TEDx no se pudo procesar",
+        "body": "Te devolvimos 12,50 tokens.",
+        "created_at": "2026-11-04T15:10:00Z",
+        "read_at": null,
+        "project_id": "7e8faef4-87c7-4d4b-8c24-1922834fd8df",
+        "post_id": null
+      },
+      {
+        "id": "a6f39564-7d30-4a97-8564-68ae0c47da07",
+        "type": "render_finished",
+        "title": "Entrevista con Ana: terminó el render",
+        "body": "4 clips listos.",
+        "created_at": "2026-11-04T15:00:00Z",
+        "read_at": "2026-11-04T16:00:00Z",
+        "project_id": "c6b2f6a0-9523-4300-8a9f-f5f467637bda",
+        "post_id": null
+      }
+    ]
+  },
+  "notification_read": {
+    "id": "a6f39564-7d30-4a97-8564-68ae0c47da07",
+    "type": "render_finished",
+    "title": "Entrevista con Ana: terminó el render",
+    "body": "4 clips listos.",
+    "created_at": "2026-11-04T15:00:00Z",
+    "read_at": "2026-11-04T16:00:00Z",
+    "project_id": "c6b2f6a0-9523-4300-8a9f-f5f467637bda",
+    "post_id": null
+  },
+  "_about_posts": "Las claves `posts_*` y los errores `post_*` las arma back/apps/videos/tests/test_posts_contract_fixture.py con la API real de publicaciones (crear, en lote, editar, publicar un borrador, reintentar, regenerar el texto y la lista) y el reloj fijo, y compara cada valor con este archivo. Para regenerarlas: `PRINT_DRF_FIXTURE=1 python -m pytest apps/videos/tests/test_posts_contract_fixture.py -s`.",
+  "posts_create_draft": {
+    "id": "630e4950-3746-413d-9d99-043f90285c99",
+    "video_clip": "0dc70729-33ab-44f5-b453-00fef4865779",
+    "platform": "TIKTOK",
+    "publish_at": "2026-11-27T15:00:00Z",
+    "status": "DRAFT",
+    "error_log": null,
+    "retry_count": 0,
+    "generated_caption": null,
+    "generated_hashtags": null,
+    "created_at": "2026-11-27T15:00:00Z",
+    "updated_at": "2026-11-27T15:00:00Z",
+    "caption": "",
+    "hashtags": [],
+    "seo_status": "pending",
+    "clip": {
+      "id": "0dc70729-33ab-44f5-b453-00fef4865779",
+      "title": "La remontada",
+      "project_id": "c7ff8921-56b7-4a84-b894-63bb90d5df3c",
+      "project_title": "Entrevista con Ana",
+      "duration_seconds": 30.5,
+      "thumbnail_url": null
+    },
+    "post_url": null,
+    "error_message": null,
+    "error_code": null,
+    "tiktok": null
+  },
+  "posts_create_scheduled": {
+    "id": "c1efe9bb-9501-495d-bc2c-f3331b06c5e6",
+    "video_clip": "484fcfda-b4cf-4cbd-a02b-5abc79141a5b",
+    "platform": "INSTAGRAM_REELS",
+    "publish_at": "2026-11-28T15:00:00Z",
+    "status": "SCHEDULED",
+    "error_log": null,
+    "retry_count": 0,
+    "generated_caption": null,
+    "generated_hashtags": null,
+    "created_at": "2026-11-27T15:01:00Z",
+    "updated_at": "2026-11-27T15:01:00Z",
+    "caption": "Arrancó el podcast 12",
+    "hashtags": [
+      "podcast",
+      "charlas"
+    ],
+    "seo_status": "none",
+    "clip": {
+      "id": "484fcfda-b4cf-4cbd-a02b-5abc79141a5b",
+      "title": "Intro del podcast",
+      "project_id": "8dd220ef-38d9-439d-9c7d-6159db4f1fb7",
+      "project_title": "Podcast 12",
+      "duration_seconds": 30.5,
+      "thumbnail_url": null
+    },
+    "post_url": null,
+    "error_message": null,
+    "error_code": null,
+    "tiktok": null
+  },
+  "posts_create_now": {
+    "id": "6e0d76c5-c085-4e2e-a138-379d8f4c1c71",
+    "video_clip": "484fcfda-b4cf-4cbd-a02b-5abc79141a5b",
+    "platform": "YOUTUBE_SHORTS",
+    "publish_at": "2026-11-27T15:02:00Z",
+    "status": "SCHEDULED",
+    "error_log": null,
+    "retry_count": 0,
+    "generated_caption": null,
+    "generated_hashtags": null,
+    "created_at": "2026-11-27T15:02:00Z",
+    "updated_at": "2026-11-27T15:02:00Z",
+    "caption": "Ya salió",
+    "hashtags": [],
+    "seo_status": "none",
+    "clip": {
+      "id": "484fcfda-b4cf-4cbd-a02b-5abc79141a5b",
+      "title": "Intro del podcast",
+      "project_id": "8dd220ef-38d9-439d-9c7d-6159db4f1fb7",
+      "project_title": "Podcast 12",
+      "duration_seconds": 30.5,
+      "thumbnail_url": null
+    },
+    "post_url": null,
+    "error_message": null,
+    "error_code": null,
+    "tiktok": null
+  },
+  "posts_bulk": {
+    "posts": [
+      {
+        "id": "e17b8bd3-ecdc-4e99-a5a2-b46d769b91a7",
+        "video_clip": "892e3073-f692-4cce-b84d-635ab3406a8f",
+        "platform": "INSTAGRAM_REELS",
+        "publish_at": "2026-11-28T15:00:00Z",
+        "status": "SCHEDULED",
+        "error_log": null,
+        "retry_count": 0,
+        "generated_caption": null,
+        "generated_hashtags": null,
+        "created_at": "2026-11-27T15:03:00Z",
+        "updated_at": "2026-11-27T15:03:00Z",
+        "caption": "El cierre",
+        "hashtags": [],
+        "seo_status": "none",
+        "clip": {
+          "id": "892e3073-f692-4cce-b84d-635ab3406a8f",
+          "title": "El cierre",
+          "project_id": "209a1f33-c0bd-46a0-b39f-be3427a21473",
+          "project_title": "Podcast 12 (cierre)",
+          "duration_seconds": 30.5,
+          "thumbnail_url": null
+        },
+        "post_url": null,
+        "error_message": null,
+        "error_code": null,
+        "tiktok": null
+      },
+      {
+        "id": "1bcc82ab-86a2-4418-9d55-bfbbed427abc",
+        "video_clip": "892e3073-f692-4cce-b84d-635ab3406a8f",
+        "platform": "TIKTOK",
+        "publish_at": "2026-11-28T16:00:00Z",
+        "status": "SCHEDULED",
+        "error_log": null,
+        "retry_count": 0,
+        "generated_caption": null,
+        "generated_hashtags": null,
+        "created_at": "2026-11-27T15:03:00Z",
+        "updated_at": "2026-11-27T15:03:00Z",
+        "caption": "",
+        "hashtags": [],
+        "seo_status": "none",
+        "clip": {
+          "id": "892e3073-f692-4cce-b84d-635ab3406a8f",
+          "title": "El cierre",
+          "project_id": "209a1f33-c0bd-46a0-b39f-be3427a21473",
+          "project_title": "Podcast 12 (cierre)",
+          "duration_seconds": 30.5,
+          "thumbnail_url": null
+        },
+        "post_url": null,
+        "error_message": null,
+        "error_code": null,
+        "tiktok": {
+          "allow_duet": false,
+          "allow_stitch": false,
+          "allow_comment": true,
+          "brand_organic": false,
+          "privacy_level": "PUBLIC_TO_EVERYONE",
+          "branded_content": false
+        }
+      }
+    ]
+  },
+  "posts_update": {
+    "id": "c1efe9bb-9501-495d-bc2c-f3331b06c5e6",
+    "video_clip": "484fcfda-b4cf-4cbd-a02b-5abc79141a5b",
+    "platform": "INSTAGRAM_REELS",
+    "publish_at": "2026-11-29T15:00:00Z",
+    "status": "SCHEDULED",
+    "error_log": null,
+    "retry_count": 0,
+    "generated_caption": null,
+    "generated_hashtags": null,
+    "created_at": "2026-11-27T15:01:00Z",
+    "updated_at": "2026-11-27T15:04:00Z",
+    "caption": "Arrancó el podcast 12: no te lo pierdas",
+    "hashtags": [
+      "podcast",
+      "charlas"
+    ],
+    "seo_status": "none",
+    "clip": {
+      "id": "484fcfda-b4cf-4cbd-a02b-5abc79141a5b",
+      "title": "Intro del podcast",
+      "project_id": "8dd220ef-38d9-439d-9c7d-6159db4f1fb7",
+      "project_title": "Podcast 12",
+      "duration_seconds": 30.5,
+      "thumbnail_url": null
+    },
+    "post_url": null,
+    "error_message": null,
+    "error_code": null,
+    "tiktok": null
+  },
+  "posts_publish_draft": {
+    "id": "630e4950-3746-413d-9d99-043f90285c99",
+    "video_clip": "0dc70729-33ab-44f5-b453-00fef4865779",
+    "platform": "TIKTOK",
+    "publish_at": "2026-11-27T15:05:00Z",
+    "status": "SCHEDULED",
+    "error_log": null,
+    "retry_count": 0,
+    "generated_caption": "La remontada más épica del año",
+    "generated_hashtags": [
+      "futbol",
+      "remontada",
+      "viral"
+    ],
+    "created_at": "2026-11-27T15:00:00Z",
+    "updated_at": "2026-11-27T15:05:00Z",
+    "caption": "La remontada más épica del año",
+    "hashtags": [
+      "futbol",
+      "remontada",
+      "viral"
+    ],
+    "seo_status": "ready",
+    "clip": {
+      "id": "0dc70729-33ab-44f5-b453-00fef4865779",
+      "title": "La remontada",
+      "project_id": "c7ff8921-56b7-4a84-b894-63bb90d5df3c",
+      "project_title": "Entrevista con Ana",
+      "duration_seconds": 30.5,
+      "thumbnail_url": null
+    },
+    "post_url": null,
+    "error_message": null,
+    "error_code": null,
+    "tiktok": {
+      "allow_duet": false,
+      "allow_stitch": false,
+      "allow_comment": true,
+      "brand_organic": false,
+      "privacy_level": "PUBLIC_TO_EVERYONE",
+      "branded_content": false
+    }
+  },
+  "posts_retry": {
+    "id": "a91087bc-9d39-4ed8-bba3-0dbed54d22bb",
+    "video_clip": "0dc70729-33ab-44f5-b453-00fef4865779",
+    "platform": "INSTAGRAM_REELS",
+    "publish_at": "2026-11-27T15:06:00Z",
+    "status": "SCHEDULED",
+    "error_log": null,
+    "retry_count": 4,
+    "generated_caption": null,
+    "generated_hashtags": null,
+    "created_at": "2026-11-27T15:06:00Z",
+    "updated_at": "2026-11-27T15:06:00Z",
+    "caption": "La remontada, de nuevo",
+    "hashtags": [],
+    "seo_status": "none",
+    "clip": {
+      "id": "0dc70729-33ab-44f5-b453-00fef4865779",
+      "title": "La remontada",
+      "project_id": "c7ff8921-56b7-4a84-b894-63bb90d5df3c",
+      "project_title": "Entrevista con Ana",
+      "duration_seconds": 30.5,
+      "thumbnail_url": null
+    },
+    "post_url": null,
+    "error_message": null,
+    "error_code": null,
+    "tiktok": null
+  },
+  "posts_retry_seo_failed": {
+    "id": "24068233-c2c2-4538-bb1a-0d6f14922393",
+    "video_clip": "0dc70729-33ab-44f5-b453-00fef4865779",
+    "platform": "YOUTUBE_SHORTS",
+    "publish_at": "2026-11-28T18:00:00Z",
+    "status": "DRAFT",
+    "error_log": "seo_no_clip_transcript",
+    "retry_count": 0,
+    "generated_caption": null,
+    "generated_hashtags": null,
+    "created_at": "2026-11-27T15:06:00Z",
+    "updated_at": "2026-11-27T15:07:00Z",
+    "caption": "",
+    "hashtags": [],
+    "seo_status": "failed",
+    "clip": {
+      "id": "0dc70729-33ab-44f5-b453-00fef4865779",
+      "title": "La remontada",
+      "project_id": "c7ff8921-56b7-4a84-b894-63bb90d5df3c",
+      "project_title": "Entrevista con Ana",
+      "duration_seconds": 30.5,
+      "thumbnail_url": null
+    },
+    "post_url": null,
+    "error_message": null,
+    "error_code": null,
+    "tiktok": null
+  },
+  "posts_regenerate_seo": {
+    "id": "3a7d20d9-bc0d-40bc-b9e8-26ba93c51938",
+    "video_clip": "0dc70729-33ab-44f5-b453-00fef4865779",
+    "platform": "TIKTOK",
+    "publish_at": "2026-11-27T15:00:00Z",
+    "status": "DRAFT",
+    "error_log": null,
+    "retry_count": 0,
+    "generated_caption": "Mirá cómo lo dieron vuelta",
+    "generated_hashtags": [
+      "futbol",
+      "remontada"
+    ],
+    "created_at": "2026-11-27T15:08:00Z",
+    "updated_at": "2026-11-27T15:09:00Z",
+    "caption": "Mirá cómo lo dieron vuelta",
+    "hashtags": [
+      "futbol",
+      "remontada"
+    ],
+    "seo_status": "pending",
+    "clip": {
+      "id": "0dc70729-33ab-44f5-b453-00fef4865779",
+      "title": "La remontada",
+      "project_id": "c7ff8921-56b7-4a84-b894-63bb90d5df3c",
+      "project_title": "Entrevista con Ana",
+      "duration_seconds": 30.5,
+      "thumbnail_url": null
+    },
+    "post_url": null,
+    "error_message": null,
+    "error_code": null,
+    "tiktok": null
+  },
+  "posts_list": {
+    "count": 8,
+    "next": null,
+    "previous": null,
+    "results": [
+      {
+        "id": "3a7d20d9-bc0d-40bc-b9e8-26ba93c51938",
+        "video_clip": "0dc70729-33ab-44f5-b453-00fef4865779",
+        "platform": "TIKTOK",
+        "publish_at": "2026-11-27T15:00:00Z",
+        "status": "DRAFT",
+        "error_log": null,
+        "retry_count": 0,
+        "generated_caption": "Mirá cómo lo dieron vuelta",
+        "generated_hashtags": [
+          "futbol",
+          "remontada"
+        ],
+        "created_at": "2026-11-27T15:08:00Z",
+        "updated_at": "2026-11-27T15:09:00Z",
+        "caption": "Mirá cómo lo dieron vuelta",
+        "hashtags": [
+          "futbol",
+          "remontada"
+        ],
+        "seo_status": "pending",
+        "clip": {
+          "id": "0dc70729-33ab-44f5-b453-00fef4865779",
+          "title": "La remontada",
+          "project_id": "c7ff8921-56b7-4a84-b894-63bb90d5df3c",
+          "project_title": "Entrevista con Ana",
+          "duration_seconds": 30.5,
+          "thumbnail_url": null
+        },
+        "post_url": null,
+        "error_message": null,
+        "error_code": null,
+        "tiktok": null
+      },
+      {
+        "id": "6e0d76c5-c085-4e2e-a138-379d8f4c1c71",
+        "video_clip": "484fcfda-b4cf-4cbd-a02b-5abc79141a5b",
+        "platform": "YOUTUBE_SHORTS",
+        "publish_at": "2026-11-27T15:02:00Z",
+        "status": "SCHEDULED",
+        "error_log": null,
+        "retry_count": 0,
+        "generated_caption": null,
+        "generated_hashtags": null,
+        "created_at": "2026-11-27T15:02:00Z",
+        "updated_at": "2026-11-27T15:02:00Z",
+        "caption": "Ya salió",
+        "hashtags": [],
+        "seo_status": "none",
+        "clip": {
+          "id": "484fcfda-b4cf-4cbd-a02b-5abc79141a5b",
+          "title": "Intro del podcast",
+          "project_id": "8dd220ef-38d9-439d-9c7d-6159db4f1fb7",
+          "project_title": "Podcast 12",
+          "duration_seconds": 30.5,
+          "thumbnail_url": null
+        },
+        "post_url": null,
+        "error_message": null,
+        "error_code": null,
+        "tiktok": null
+      },
+      {
+        "id": "630e4950-3746-413d-9d99-043f90285c99",
+        "video_clip": "0dc70729-33ab-44f5-b453-00fef4865779",
+        "platform": "TIKTOK",
+        "publish_at": "2026-11-27T15:05:00Z",
+        "status": "SCHEDULED",
+        "error_log": null,
+        "retry_count": 0,
+        "generated_caption": "La remontada más épica del año",
+        "generated_hashtags": [
+          "futbol",
+          "remontada",
+          "viral"
+        ],
+        "created_at": "2026-11-27T15:00:00Z",
+        "updated_at": "2026-11-27T15:05:00Z",
+        "caption": "La remontada más épica del año",
+        "hashtags": [
+          "futbol",
+          "remontada",
+          "viral"
+        ],
+        "seo_status": "ready",
+        "clip": {
+          "id": "0dc70729-33ab-44f5-b453-00fef4865779",
+          "title": "La remontada",
+          "project_id": "c7ff8921-56b7-4a84-b894-63bb90d5df3c",
+          "project_title": "Entrevista con Ana",
+          "duration_seconds": 30.5,
+          "thumbnail_url": null
+        },
+        "post_url": null,
+        "error_message": null,
+        "error_code": null,
+        "tiktok": {
+          "allow_duet": false,
+          "allow_stitch": false,
+          "allow_comment": true,
+          "brand_organic": false,
+          "privacy_level": "PUBLIC_TO_EVERYONE",
+          "branded_content": false
+        }
+      },
+      {
+        "id": "a91087bc-9d39-4ed8-bba3-0dbed54d22bb",
+        "video_clip": "0dc70729-33ab-44f5-b453-00fef4865779",
+        "platform": "INSTAGRAM_REELS",
+        "publish_at": "2026-11-27T15:06:00Z",
+        "status": "SCHEDULED",
+        "error_log": null,
+        "retry_count": 4,
+        "generated_caption": null,
+        "generated_hashtags": null,
+        "created_at": "2026-11-27T15:06:00Z",
+        "updated_at": "2026-11-27T15:06:00Z",
+        "caption": "La remontada, de nuevo",
+        "hashtags": [],
+        "seo_status": "none",
+        "clip": {
+          "id": "0dc70729-33ab-44f5-b453-00fef4865779",
+          "title": "La remontada",
+          "project_id": "c7ff8921-56b7-4a84-b894-63bb90d5df3c",
+          "project_title": "Entrevista con Ana",
+          "duration_seconds": 30.5,
+          "thumbnail_url": null
+        },
+        "post_url": null,
+        "error_message": null,
+        "error_code": null,
+        "tiktok": null
+      },
+      {
+        "id": "e17b8bd3-ecdc-4e99-a5a2-b46d769b91a7",
+        "video_clip": "892e3073-f692-4cce-b84d-635ab3406a8f",
+        "platform": "INSTAGRAM_REELS",
+        "publish_at": "2026-11-28T15:00:00Z",
+        "status": "SCHEDULED",
+        "error_log": null,
+        "retry_count": 0,
+        "generated_caption": null,
+        "generated_hashtags": null,
+        "created_at": "2026-11-27T15:03:00Z",
+        "updated_at": "2026-11-27T15:03:00Z",
+        "caption": "El cierre",
+        "hashtags": [],
+        "seo_status": "none",
+        "clip": {
+          "id": "892e3073-f692-4cce-b84d-635ab3406a8f",
+          "title": "El cierre",
+          "project_id": "209a1f33-c0bd-46a0-b39f-be3427a21473",
+          "project_title": "Podcast 12 (cierre)",
+          "duration_seconds": 30.5,
+          "thumbnail_url": null
+        },
+        "post_url": null,
+        "error_message": null,
+        "error_code": null,
+        "tiktok": null
+      },
+      {
+        "id": "1bcc82ab-86a2-4418-9d55-bfbbed427abc",
+        "video_clip": "892e3073-f692-4cce-b84d-635ab3406a8f",
+        "platform": "TIKTOK",
+        "publish_at": "2026-11-28T16:00:00Z",
+        "status": "SCHEDULED",
+        "error_log": null,
+        "retry_count": 0,
+        "generated_caption": null,
+        "generated_hashtags": null,
+        "created_at": "2026-11-27T15:03:00Z",
+        "updated_at": "2026-11-27T15:03:00Z",
+        "caption": "",
+        "hashtags": [],
+        "seo_status": "none",
+        "clip": {
+          "id": "892e3073-f692-4cce-b84d-635ab3406a8f",
+          "title": "El cierre",
+          "project_id": "209a1f33-c0bd-46a0-b39f-be3427a21473",
+          "project_title": "Podcast 12 (cierre)",
+          "duration_seconds": 30.5,
+          "thumbnail_url": null
+        },
+        "post_url": null,
+        "error_message": null,
+        "error_code": null,
+        "tiktok": {
+          "allow_duet": false,
+          "allow_stitch": false,
+          "allow_comment": true,
+          "brand_organic": false,
+          "privacy_level": "PUBLIC_TO_EVERYONE",
+          "branded_content": false
+        }
+      },
+      {
+        "id": "24068233-c2c2-4538-bb1a-0d6f14922393",
+        "video_clip": "0dc70729-33ab-44f5-b453-00fef4865779",
+        "platform": "YOUTUBE_SHORTS",
+        "publish_at": "2026-11-28T18:00:00Z",
+        "status": "DRAFT",
+        "error_log": "seo_no_clip_transcript",
+        "retry_count": 0,
+        "generated_caption": null,
+        "generated_hashtags": null,
+        "created_at": "2026-11-27T15:06:00Z",
+        "updated_at": "2026-11-27T15:07:00Z",
+        "caption": "",
+        "hashtags": [],
+        "seo_status": "failed",
+        "clip": {
+          "id": "0dc70729-33ab-44f5-b453-00fef4865779",
+          "title": "La remontada",
+          "project_id": "c7ff8921-56b7-4a84-b894-63bb90d5df3c",
+          "project_title": "Entrevista con Ana",
+          "duration_seconds": 30.5,
+          "thumbnail_url": null
+        },
+        "post_url": null,
+        "error_message": null,
+        "error_code": null,
+        "tiktok": null
+      },
+      {
+        "id": "c1efe9bb-9501-495d-bc2c-f3331b06c5e6",
+        "video_clip": "484fcfda-b4cf-4cbd-a02b-5abc79141a5b",
+        "platform": "INSTAGRAM_REELS",
+        "publish_at": "2026-11-29T15:00:00Z",
+        "status": "SCHEDULED",
+        "error_log": null,
+        "retry_count": 0,
+        "generated_caption": null,
+        "generated_hashtags": null,
+        "created_at": "2026-11-27T15:01:00Z",
+        "updated_at": "2026-11-27T15:04:00Z",
+        "caption": "Arrancó el podcast 12: no te lo pierdas",
+        "hashtags": [
+          "podcast",
+          "charlas"
+        ],
+        "seo_status": "none",
+        "clip": {
+          "id": "484fcfda-b4cf-4cbd-a02b-5abc79141a5b",
+          "title": "Intro del podcast",
+          "project_id": "8dd220ef-38d9-439d-9c7d-6159db4f1fb7",
+          "project_title": "Podcast 12",
+          "duration_seconds": 30.5,
+          "thumbnail_url": null
+        },
+        "post_url": null,
+        "error_message": null,
+        "error_code": null,
+        "tiktok": null
+      }
+    ],
+    "status_counts": {
+      "DRAFT": 2,
+      "SCHEDULED": 6,
+      "QUEUED": 0,
+      "PROCESSING": 0,
+      "PUBLISHED": 0,
+      "FAILED": 0
+    }
+  },
+  "social_accounts_none": [
+    {
+      "platform": "TIKTOK",
+      "status": "disconnected",
+      "username": null,
+      "connected_at": null,
+      "limits": {
+        "caption_max_chars": 2200,
+        "hashtags_max": 30,
+        "max_duration_seconds": 600,
+        "aspect_ratios": [
+          "9:16"
+        ]
+      },
+      "tiktok": null
+    },
+    {
+      "platform": "INSTAGRAM_REELS",
+      "status": "disconnected",
+      "username": null,
+      "connected_at": null,
+      "limits": {
+        "caption_max_chars": 2200,
+        "hashtags_max": 30,
+        "max_duration_seconds": 900,
+        "aspect_ratios": [
+          "9:16"
+        ]
+      },
+      "tiktok": null
+    },
+    {
+      "platform": "YOUTUBE_SHORTS",
+      "status": "disconnected",
+      "username": null,
+      "connected_at": null,
+      "limits": {
+        "caption_max_chars": 5000,
+        "hashtags_max": 15,
+        "max_duration_seconds": 180,
+        "aspect_ratios": [
+          "9:16"
+        ]
+      },
+      "tiktok": null
+    }
+  ],
+  "social_accounts": [
+    {
+      "platform": "TIKTOK",
+      "status": "connected",
+      "username": "@estudionorte",
+      "connected_at": "2026-11-02T02:11:53Z",
+      "limits": {
+        "caption_max_chars": 2200,
+        "hashtags_max": 30,
+        "max_duration_seconds": 600,
+        "aspect_ratios": [
+          "9:16"
+        ]
+      },
+      "tiktok": {
+        "privacy_options": [
+          "PUBLIC_TO_EVERYONE",
+          "MUTUAL_FOLLOW_FRIENDS",
+          "SELF_ONLY"
+        ],
+        "comment_disabled": false,
+        "duet_disabled": false,
+        "stitch_disabled": false
+      }
+    },
+    {
+      "platform": "INSTAGRAM_REELS",
+      "status": "expired",
+      "username": "@estudio.norte",
+      "connected_at": "2026-10-09T20:36:58Z",
+      "limits": {
+        "caption_max_chars": 2200,
+        "hashtags_max": 30,
+        "max_duration_seconds": 900,
+        "aspect_ratios": [
+          "9:16"
+        ]
+      },
+      "tiktok": null
+    },
+    {
+      "platform": "YOUTUBE_SHORTS",
+      "status": "disconnected",
+      "username": null,
+      "connected_at": null,
+      "limits": {
+        "caption_max_chars": 5000,
+        "hashtags_max": 15,
+        "max_duration_seconds": 180,
+        "aspect_ratios": [
+          "9:16"
+        ]
+      },
+      "tiktok": null
+    }
+  ],
+  "social_connect": {
+    "connect_url": "https://profile.ayrshare.com?session=ayr_ls_kJ8mQ2vX9pLn"
   }
 }

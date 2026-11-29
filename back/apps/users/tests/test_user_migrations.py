@@ -31,6 +31,8 @@ class NullPasswordMigrationTests(TransactionTestCase):
         other = OldUser.objects.create(username="social2", email="social2@test.com", password=None)
 
         _migrate(self.migrate_to)
+        # Today's models (and the API below) need the rest of the schema.
+        call_command("migrate", verbosity=0)
 
         social = User.objects.get(pk=social.pk)
         assert social.password and not social.has_usable_password()
@@ -73,6 +75,8 @@ class CaseInsensitiveEmailMigrationTests(TransactionTestCase):
         old = OldUser.objects.create(username="mixto", email="Mixto@Ejemplo.COM", password="x", pending_email="Nuevo@Otro.COM")
 
         _migrate(self.migrate_to)
+        # Today's models (creating a user makes its workspace) need the rest of the schema.
+        call_command("migrate", verbosity=0)
 
         migrated = User.objects.get(pk=old.pk)
         assert (migrated.email, migrated.pending_email) == ("Mixto@ejemplo.com", "Nuevo@otro.com")
@@ -170,3 +174,34 @@ class NormalizedEmailDomainMigrationTests(TransactionTestCase):
 
         with self.assertNoLogs("apps.users.migrations.0008_dominios_de_email_normalizados", level="WARNING"):
             _migrate(self.migrate_to)
+
+
+class InvitationsRollbackTests(TransactionTestCase):
+    """
+    0011 makes WorkspaceMember.user nullable for the invitations to emails
+    without an account. Going back, the column is NOT NULL again: the reverse
+    deletes those rows first, so a rollback does not stop on them.
+    """
+
+    back_to = [("users", "0010_sesiones_revocadas")]
+
+    def tearDown(self):
+        call_command("migrate", verbosity=0)
+
+    def test_going_back_deletes_the_invitations_without_an_account_and_keeps_the_members(self):
+        from apps.users.models import WorkspaceMember
+
+        owner = User.objects.create_user(username="duena", email="duena@test.com", password="password")
+        from apps.payments.models import SubscriptionPlan
+
+        workspace = owner.owned_workspaces.get()
+        workspace.subscription_plan = SubscriptionPlan.objects.create(name="Equipo de la vuelta atrás", max_members=5)
+        workspace.save(update_fields=["subscription_plan"])
+        WorkspaceMember.objects.create(workspace=workspace, status="pending", invited_email="sin-cuenta@example.com")
+
+        old_apps = _migrate(self.back_to)
+
+        OldMember = old_apps.get_model("users", "WorkspaceMember")
+        assert list(OldMember.objects.values_list("user_id", "status")) == [(owner.pk, "active")]
+        with pytest.raises(IntegrityError), transaction.atomic():
+            OldMember.objects.create(workspace_id=workspace.pk, user=None)

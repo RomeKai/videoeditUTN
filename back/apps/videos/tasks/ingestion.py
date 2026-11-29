@@ -64,6 +64,7 @@ from django.db import DatabaseError, transaction
 from django.db.models import F, Q
 from django.core.cache import cache
 from apps.videos.models import VideoProject, VideoClip, ScheduledPost
+from apps.notifications.services import AUTO_RENDER_UNPAID, notify_project_failed, notify_project_ready
 from backend.celery import app as celery_app
 from celery.exceptions import Reject
 
@@ -106,6 +107,90 @@ PTE_PARSE_RETRY_SECONDS = (30, 90)
 # the broker did not take its ingestion (views._fail_unqueued_project). Its
 # message may still arrive later: it is never resumed.
 INGESTION_NOT_QUEUED = 'IngestionNotQueued'
+# pipeline_error_code of a project recover_stuck_renders failed and refunded:
+# its ingestion made no progress for too long, with no worker and no re-queue
+# left (tasks/render_recovery.py). The fail replaces its chain (below), so no
+# copy of its messages runs it again; a re-dispatch does, paying again.
+INGESTION_STUCK = 'IngestionStuck'
+# When a delivery started running the ingestion (ISO time), and how many times
+# recover_stuck_renders re-queued it (in a row without a start, and in all)
+# and when. A re-dispatch that reopens the project starts its own count.
+INGESTION_STARTED_AT_KEY = 'ingestion_started_at'
+INGESTION_RECOVERY_REQUEUES_KEY = 'ingestion_recovery_requeues'
+INGESTION_RECOVERY_REQUEUES_TOTAL_KEY = 'ingestion_recovery_requeues_total'
+INGESTION_RECOVERY_REQUEUED_AT_KEY = 'ingestion_recovery_requeued_at'
+INGESTION_RECOVERY_KEYS = (
+    INGESTION_RECOVERY_REQUEUES_KEY, INGESTION_RECOVERY_REQUEUES_TOTAL_KEY, INGESTION_RECOVERY_REQUEUED_AT_KEY,
+)
+# The chain of messages that may run the ingestion now. Whatever sends a new
+# message to a project that may still have an older one alive (a re-dispatch,
+# the moderation override in the admin, a re-queue of recover_stuck_renders)
+# stores a fresh token here and passes it as the task's ``chain`` kwarg, and
+# every re-publish of that delivery carries it on. A message of another chain
+# runs nothing: a copy that was only delayed (a backed-up queue, a countdown
+# held by a busy worker, the visibility timeout of a dead host) can neither
+# reopen a failed (refunded) project for free nor run stages next to the
+# current one. A message without a token (the creation's, and any queued
+# before tokens existed) is the chain of a project that has none stored yet.
+INGESTION_CHAIN_KEY = 'ingestion_chain'
+
+
+def new_ingestion_chain():
+    """A fresh chain token (see INGESTION_CHAIN_KEY)."""
+    return uuid.uuid4().hex
+
+
+def _chain_kwargs(chain):
+    """The task kwargs that carry ``chain`` on (none for the chain without a token)."""
+    return {'chain': chain} if chain else {}
+
+
+def _chain_current(metadata, chain):
+    """A message of ``chain`` belongs to the chain stored in the project's ``metadata``."""
+    return ((metadata or {}).get(INGESTION_CHAIN_KEY) or None) == (chain or None)
+
+
+def _fail_with_new_chain(project_id, expected_stage=None):
+    """
+    ``mark_failed`` and a chain no message has, in one transaction: every
+    message sent before the failure (a copy of the delivery that failed it,
+    which a re-publish that reached the broker and still raised leaves
+    behind, or any older one) is of another chain, so only a token minted
+    afterwards (a re-dispatch, the override) reopens the project. Returns
+    whether this call failed it.
+    """
+    with transaction.atomic():
+        failed = mark_failed(project_id, expected_stage=expected_stage)
+        if failed:
+            _merge_metadata(project_id, {INGESTION_CHAIN_KEY: new_ingestion_chain()})
+    return failed
+
+
+def _hand_to_review(project_id):
+    """
+    Clips selected, no render dispatched: the ingestion work is delivered, so
+    its creation is charged, an auto-render reserved and never dispatched pays
+    for nothing and is returned, and the project waits for the review. The
+    path of a run without auto_render_bypass; recover_stuck_renders takes it
+    for one that may no longer render (too old). Guarded: only a project still
+    ingesting at clips_selected moves, so a later user action is never undone.
+    Returns whether it moved.
+    """
+    _commit_ingestion_reservation(project_id)
+    try:
+        _refund_undispatched_auto_render(project_id)
+    except DatabaseError as exc:
+        # settle_stale_reservations returns it later (not_dispatched).
+        logger.error(
+            "pipeline.auto_render_refund_failed project_id=%s error=%s", project_id, type(exc).__name__,
+        )
+    moved = bool(VideoProject.objects.filter(
+        pk=project_id, pipeline_stage=PipelineStage.CLIPS_SELECTED,
+        status__in=[VideoProject.Status.UPLOADED, VideoProject.Status.INGESTING],
+    ).update(status=VideoProject.Status.AWAITING_APPROVAL))
+    if moved:
+        notify_project_ready(project_id)
+    return moved
 
 _CLIP_SUGGESTION_FIELDS = {'start', 'end', 'title', 'virality_score', 'reasoning'}
 
@@ -116,6 +201,7 @@ def _running_stage(project_id, stage, attempt):
     # status writes are guarded by it so a worker that lost ownership stays silent.
     owner_stage = STAGE_ORDER[STAGE_ORDER.index(stage) - 1]
     set_stage_status(project_id, stage, StageStatus.RUNNING, expected_stage=owner_stage)
+    _record_stage_start(project_id, stage, attempt)
     logger.info(
         "pipeline.stage_started project_id=%s stage=%s attempt=%d", project_id, stage, attempt,
         extra={'project_id': str(project_id), 'stage': str(stage), 'attempt': attempt},
@@ -166,7 +252,159 @@ def _running_stage(project_id, stage, attempt):
             'duration_s': duration_s,
         },
     )
-    _record_stage_duration(project_id, stage, duration_s)
+    if stage != PipelineStage.RENDER_DISPATCHED:
+        # The render only started: it ends when its last clip does, and
+        # finalize_project_render records it (_metadata_with_render_finished).
+        _record_stage_duration(project_id, stage, duration_s)
+
+
+def _metadata_dict(value):
+    """A dict of the metadata to add a key to, or a new one when what is there is not a dict."""
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _metadata_for_new_run(metadata):
+    """
+    The metadata of a failed project that a new run reopens: without the
+    counters of recover_stuck_renders and without the starts of the stages the
+    old run did not finish (``stage_started_at`` of a stage that has no
+    ``stage_durations``). A start that stayed would make the stage of the new
+    run look days old if nothing overwrote it.
+    """
+    fresh = {key: value for key, value in metadata.items() if key not in INGESTION_RECOVERY_KEYS}
+    started = fresh.get('stage_started_at')
+    if isinstance(started, dict):
+        durations = _metadata_dict(fresh.get('stage_durations'))
+        finished = {stage: at for stage, at in started.items() if stage in durations}
+        if finished != started:
+            fresh['stage_started_at'] = finished
+    return fresh
+
+
+RENDER_STAGE = str(PipelineStage.RENDER_DISPATCHED)
+
+
+def _metadata_with_render_started(metadata, now=None):
+    """
+    ``metadata`` with the start of a render that is dispatched now, for the
+    «Renderizar» step of the process timeline (stage_timings): its start in
+    ``stage_started_at`` and nothing of an earlier render (its duration and
+    its end), so the step reads as running again and never shows the times
+    of the render before. Only for a dispatch that renders the project
+    (``_metadata_for_render_dispatch`` decides): the approval of the review,
+    the auto-render, a whole video, «renderizar todo de nuevo» and a
+    re-dispatch of one of them at render_dispatched. Pure: the caller holds
+    the project row lock and writes the result in the update it already makes.
+    """
+    fresh = _metadata_dict(metadata)
+    started = _metadata_dict(fresh.get('stage_started_at'))
+    started[RENDER_STAGE] = (now or timezone.now()).isoformat()
+    fresh['stage_started_at'] = started
+    for key in ('stage_durations', 'stage_finished_at'):
+        values = fresh.get(key)
+        if isinstance(values, dict) and RENDER_STAGE in values:
+            fresh[key] = {stage: value for stage, value in values.items() if stage != RENDER_STAGE}
+    return fresh
+
+
+def _render_times_closed(metadata):
+    """The «Renderizar» step has the end of a render (``metadata`` of the project): it describes one that closed."""
+    if not isinstance(metadata, dict):
+        return False
+    return any(
+        isinstance(metadata.get(key), dict) and RENDER_STAGE in metadata[key]
+        for key in ('stage_finished_at', 'stage_durations')
+    )
+
+
+def _metadata_for_render_dispatch(metadata, renders_project, now=None):
+    """
+    ``metadata`` for a render that is dispatched now. The «Renderizar» step
+    describes the render of the project: the approval of the review, the
+    auto-render, the whole video or «renderizar todo de nuevo»
+    (``renders_project``). Those start it again
+    (``_metadata_with_render_started``). The render of one clip (its editor,
+    a retry) leaves the times of the project's render as they are: the step
+    keeps its start, its duration and its end, and the close of that clip
+    writes nothing (``_metadata_with_render_finished`` measures no start that
+    already has its end). Only when the step has no closed render to keep (the
+    project's render never ended, or wrote no times) the clip's render starts
+    it: a start left there would be closed by this render and measured from
+    days ago. Pure, like ``_metadata_with_render_started``.
+    """
+    if renders_project or not _render_times_closed(metadata):
+        return _metadata_with_render_started(metadata, now)
+    return _metadata_dict(metadata)
+
+
+def _metadata_with_render_finished(metadata, now=None):
+    """
+    ``metadata`` with the end of the render that just closed: how long it took
+    since its start (``stage_durations``) and when it ended
+    (``stage_finished_at``), as ``_record_stage_duration`` writes them for the
+    other stages. Without a start that can be read (a render dispatched before
+    the start was recorded), or with one in the future, ``metadata`` comes
+    back as it is: a duration is never made up. The same when the render
+    already has its end (``stage_finished_at``): every start deletes it
+    (``_metadata_with_render_started``), so a start that still has one is of
+    an earlier render. That is the render of one clip, which leaves the times
+    of the project's render alone (``_metadata_for_render_dispatch``), or a
+    render reserved before the starts were written, over a project whose
+    auto-render left a start days ago: measured from it, it would last days.
+    Pure, like ``_metadata_with_render_started``.
+    """
+    now = now or timezone.now()
+    if not isinstance(metadata, dict):
+        return metadata
+    finished = metadata.get('stage_finished_at')
+    if isinstance(finished, dict) and RENDER_STAGE in finished:
+        return metadata
+    started = metadata.get('stage_started_at')
+    value = started.get(RENDER_STAGE) if isinstance(started, dict) else None
+    try:
+        started_at = datetime.fromisoformat(value) if isinstance(value, str) else None
+        if started_at is None or timezone.is_naive(started_at) or started_at > now:
+            return metadata
+        duration_s = round((now - started_at).total_seconds(), 3)
+    except (ValueError, OverflowError):
+        return metadata
+    fresh = dict(metadata)
+    fresh['stage_durations'] = {**_metadata_dict(fresh.get('stage_durations')), RENDER_STAGE: duration_s}
+    fresh['stage_finished_at'] = {**_metadata_dict(fresh.get('stage_finished_at')), RENDER_STAGE: now.isoformat()}
+    return fresh
+
+
+def _record_stage_start(project_id, stage, attempt):
+    """
+    When ``stage`` started, in ``metadata['stage_started_at']``, so the process
+    timeline of the web app shows the stage that is running, or the one that
+    failed, with its start (stage_timings). Only a Celery retry of the same
+    message (``attempt`` above 1) keeps the start that is there. Every other
+    delivery runs with attempt 1 and writes it again: a re-queue of the sweep,
+    a wait for capacity, a redelivery after a lost worker and a re-dispatch
+    (which also drops the old start when it reopens the project,
+    ``_metadata_for_new_run``). As with the durations, it must never break the
+    pipeline.
+    """
+    try:
+        with transaction.atomic():
+            project = VideoProject.objects.select_for_update().only('metadata').get(pk=project_id)
+            metadata = _metadata_dict(project.metadata)
+            started = _metadata_dict(metadata.get('stage_started_at'))
+            if attempt > 1 and isinstance(started.get(str(stage)), str):
+                return
+            if str(stage) == RENDER_STAGE:
+                # A render dispatched by the pipeline (auto-render, a whole video).
+                metadata = _metadata_with_render_started(metadata)
+            else:
+                started[str(stage)] = timezone.now().isoformat()
+                metadata['stage_started_at'] = started
+            VideoProject.objects.filter(pk=project_id).update(metadata=metadata)
+    except Exception as exc:  # a metric must never fail a stage
+        logger.warning(
+            "pipeline.stage_start_not_saved project_id=%s stage=%s error=%s",
+            project_id, stage, type(exc).__name__,
+        )
 
 
 def _record_stage_duration(project_id, stage, duration_s):
@@ -179,10 +417,14 @@ def _record_stage_duration(project_id, stage, duration_s):
     try:
         with transaction.atomic():
             project = VideoProject.objects.select_for_update().only('metadata').get(pk=project_id)
-            metadata = dict(project.metadata or {})
-            durations = dict(metadata.get('stage_durations') or {})
+            metadata = _metadata_dict(project.metadata)
+            durations = _metadata_dict(metadata.get('stage_durations'))
             durations[str(stage)] = duration_s
             metadata['stage_durations'] = durations
+            # When it ended, for the process timeline of the web app (stage_timings).
+            finished = _metadata_dict(metadata.get('stage_finished_at'))
+            finished[str(stage)] = timezone.now().isoformat()
+            metadata['stage_finished_at'] = finished
             VideoProject.objects.filter(pk=project_id).update(metadata=metadata)
     except Exception as exc:  # a metric must never fail a stage
         logger.warning(
@@ -207,6 +449,7 @@ def _generate_proxy(project, source_path, user_id):
         os.path.dirname(source_path), f"proxy_{project.id}_{uuid.uuid4().hex[:8]}.mp4"
     )
     started = time.monotonic()
+    proxy_r2_key = None
     try:
         FFmpegManager.generate_web_proxy(source_path, proxy_local_path)
         proxy_r2_key = CloudflareR2Manager.upload_video(proxy_local_path, user_id, str(project.id))
@@ -223,7 +466,10 @@ def _generate_proxy(project, source_path, user_id):
             project.id, type(proxy_exc).__name__,
         )
     finally:
-        FFmpegManager.cleanup_local_file(proxy_local_path)
+        # With local storage (USE_R2=False) upload_video keeps a file outside a temp folder where
+        # it is and answers its own path: that file is the proxy the review screen plays now.
+        if proxy_r2_key != proxy_local_path:
+            FFmpegManager.cleanup_local_file(proxy_local_path)
 
 
 @celery_app.task(name='apps.videos.tasks.generate_proxy_task', ignore_result=True)
@@ -368,7 +614,7 @@ class _PromptParseCapacity:
             self.gate.settle(reservation, _llm_usage_by_model(self.models, result.attempts or [result.usage]))
 
 
-def _wait_for_capacity(project_id, exc, attempt, owner_stage, retries, parse_retries=0):
+def _wait_for_capacity(project_id, exc, attempt, owner_stage, retries, parse_retries=0, chain=None):
     """
     Re-queues the ingestion after the capacity wait instead of blocking the
     worker. Not a failed attempt: pipeline_attempts and the usage rows are not
@@ -379,6 +625,7 @@ def _wait_for_capacity(project_id, exc, attempt, owner_stage, retries, parse_ret
     call that keeps failing still runs out of retries (PIPELINE_MAX_RETRIES)
     even when capacity waits sit between its attempts. So does the prompt
     parser's own count (``parse_retries``): a capacity wait never refills it.
+    And so does its ``chain``: the re-queue is the same chain.
     """
     from apps.videos.services.ai.capacity import CapacityTimeoutError
 
@@ -423,7 +670,7 @@ def _wait_for_capacity(project_id, exc, attempt, owner_stage, retries, parse_ret
     _publish_requeue(
         process_initial_ingestion,
         lambda: process_initial_ingestion.apply_async(
-            args=[str(project_id)], kwargs={'parse_retries': parse_retries},
+            args=[str(project_id)], kwargs={'parse_retries': parse_retries, **_chain_kwargs(chain)},
             countdown=countdown, retries=retries,
         ),
         "pipeline.requeue_not_published", project_id, "capacity",
@@ -629,7 +876,6 @@ def _refund_ingestion_reservation(project_id):
     """
     from django.core.exceptions import ValidationError
 
-    # Deferred: wallet_service imports this module at load time.
     from apps.payments.services.wallet_service import PaymentError, rollback_reservation
 
     try:
@@ -674,7 +920,6 @@ def _commit_ingestion_reservation(project_id):
     """
     from django.core.exceptions import ValidationError
 
-    # Deferred: wallet_service imports this module at load time.
     from apps.payments.services.wallet_service import PaymentError, commit_reservation
 
     reservation_id = None
@@ -966,10 +1211,30 @@ CLIP_RENDER = PaidClipRender(
     'clip_render_reservation_id', 'clip_render_clip_ids', 'clip_render_seconds', 'render.clip_',
 )
 PAID_CLIP_RENDERS = (AUTO_RENDER, APPROVED_RENDER, CLIP_RENDER)
+# What the last CLIP_RENDER renders (views_clips._start_paid_render writes it
+# with the reservation): RENDER_SCOPE_CLIP for one clip (its editor, a retry),
+# RENDER_SCOPE_PROJECT for the project («renderizar todo de nuevo», and any
+# render of a whole video: its one clip is the project). A render reserved
+# before the key existed has none and counts as the project's. It decides who
+# writes the times of the «Renderizar» step (``_metadata_for_render_dispatch``)
+# and what the bell says when it closes (finalize_project_render).
+CLIP_RENDER_SCOPE_KEY = 'clip_render_scope'
+RENDER_SCOPE_CLIP = 'clip'
+RENDER_SCOPE_PROJECT = 'project'
+# How each render closed, oldest first: ``{'reservation', 'scope', 'clips',
+# 'ready', 'failed', 'kept'}`` of the reservation that paid it, written by the
+# close of the fan-out (``_close_render_fan_out``) in the update that ends the
+# project. The clips it was for, how many ended delivered (``ready``, the
+# ones that kept the file they had included: ``kept``) and how many failed.
+# The activity of the project reads one ``render_finished`` per entry
+# (services/project_activity.py); the newest RENDER_OUTCOMES_KEPT stay.
+RENDER_OUTCOMES_KEY = 'render_outcomes'
+RENDER_OUTCOMES_KEPT = 50
 # The clips of a CLIP_RENDER that were delivered before it reset them to DRAFT:
 # ``{clip_id: {'status': ..., 'key': ...}}``. Their old file stays until a new
 # one replaces it. Only a new file counts as delivered, and a render of one
-# that fails gives it back as it was (``_restore_rerendered_clips``).
+# that fails gives it back as it was (``_restore_rerendered_clips``). Dropped
+# once that render is settled and nothing is left to give back.
 CLIP_RENDER_PREVIOUS_KEY = 'clip_render_previous'
 # pipeline_error_code of a failed project whose re-dispatch was refunded
 # because the broker did not take it (views_clips.ProjectRedispatchView): a
@@ -993,6 +1258,88 @@ def _renders_per_clip(metadata):
     render_video_segments never renders, fails or settles it.
     """
     return APPROVED_RENDER in _paid_clip_renders(metadata or {})
+
+
+def _clip_scope_render_reserved(metadata):
+    """The render still RESERVED is of one clip (CLIP_RENDER_SCOPE_KEY): not the project's."""
+    return (metadata or {}).get(CLIP_RENDER_SCOPE_KEY) == RENDER_SCOPE_CLIP and _clip_render_reserved(metadata)
+
+
+def _render_outcome(project, metadata):
+    """
+    How the render that closes now ended, for RENDER_OUTCOMES_KEY: the entry
+    of the reservation still RESERVED that pays it (a render asked for later
+    first, then the approval, the auto-render and, for a whole video, its
+    creation), or None when none is. Read under the project row lock, before
+    the settle. A clip the render found delivered and that ended FAILED with
+    the file it had is counted as kept, not as failed: it is given back
+    (``_restore_rerendered_clips``). That restore runs in a transaction of its
+    own before the close, so another close (the pre-flight of a paid render,
+    the sweep) can end the project between the clip failing and its restore;
+    the outcome says where the clip ends, not where this close found it.
+    """
+    candidates = [(paid.reservation_key, paid) for paid in reversed(_paid_clip_renders(metadata))]
+    if _is_whole_video(project):
+        candidates.append(('reservation_id', None))
+    ids = set()
+    for key, _paid in candidates:
+        try:
+            ids.add(str(uuid.UUID(str(metadata.get(key)))))
+        except ValueError:
+            continue
+    reserved = {
+        str(pk) for pk in Transaction.objects.filter(
+            pk__in=ids, status=Transaction.Status.RESERVED,
+        ).values_list('pk', flat=True)
+    } if ids else set()
+    for key, paid in candidates:
+        reservation_id = str(metadata.get(key))
+        if reservation_id not in reserved:
+            continue
+        clips = VideoClip.objects.filter(project_id=project.pk)
+        paid_ids = metadata.get(paid.clip_ids_key) if paid is not None else None
+        if paid_ids is not None:
+            clips = clips.filter(pk__in=paid_ids)
+        previous = (metadata.get(CLIP_RENDER_PREVIOUS_KEY) or {}) if paid is CLIP_RENDER else {}
+        rows = list(clips.values_list('pk', 'status', 's3_object_key'))
+        done = (VideoClip.Status.COMPLETED, VideoClip.Status.PUBLISHED)
+
+        def had(pk, file_key):
+            """The clip has the file it had when this render found it delivered."""
+            before = previous.get(str(pk))
+            return (
+                isinstance(before, dict) and before.get('status') in done
+                and bool(before.get('key')) and file_key == before['key']
+            )
+
+        kept = sum(
+            1 for pk, status, file_key in rows
+            if had(pk, file_key) and status in (*done, VideoClip.Status.FAILED)
+        )
+        failed = sum(
+            1 for pk, status, file_key in rows if status == VideoClip.Status.FAILED and not had(pk, file_key)
+        )
+        fresh = sum(1 for pk, status, file_key in rows if status in done and not had(pk, file_key))
+        scope = metadata.get(CLIP_RENDER_SCOPE_KEY) if paid is CLIP_RENDER else None
+        return {
+            'reservation': reservation_id,
+            'scope': RENDER_SCOPE_CLIP if scope == RENDER_SCOPE_CLIP else RENDER_SCOPE_PROJECT,
+            'clips': len(rows),
+            'ready': fresh + kept,
+            'failed': failed,
+            'kept': kept,
+        }
+    return None
+
+
+def _metadata_with_render_outcome(metadata, outcome):
+    """``metadata`` with ``outcome`` as the newest of RENDER_OUTCOMES_KEY (one per reservation). Pure."""
+    before = metadata.get(RENDER_OUTCOMES_KEY)
+    kept = [
+        entry for entry in (before if isinstance(before, list) else [])
+        if isinstance(entry, dict) and entry.get('reservation') != outcome['reservation']
+    ]
+    return {**metadata, RENDER_OUTCOMES_KEY: [*kept, outcome][-RENDER_OUTCOMES_KEPT:]}
 
 
 def _clip_render_reserved(metadata):
@@ -1020,27 +1367,58 @@ def render_queued_rule(project):
     from before them), every draft waits. A draft that a render settled
     before never delivered does not wait.
     """
-    if project.pipeline_stage != PipelineStage.RENDER_DISPATCHED:
-        return lambda clip_id: False
-    metadata = project.metadata or {}
-    paid_renders = _paid_clip_renders(metadata)
-    whole = _is_whole_video(project)
-    if whole:
-        # Its creation pays the first render; one asked for later, its own.
-        paid_renders = [paid for paid in paid_renders if paid is CLIP_RENDER]
-    elif not paid_renders:
-        return lambda clip_id: True
-    linked = {paid.reservation_key: str(metadata[paid.reservation_key]) for paid in paid_renders}
-    if whole and metadata.get('reservation_id'):
-        linked['reservation_id'] = str(metadata['reservation_id'])
+    return render_queued_rules([project])[project.pk]
+
+
+def render_queued_rules(projects):
+    """
+    ``{project id: its render_queued_rule}`` for several projects (a page of
+    the list), reading the reservations of all of them together: one query at
+    most, however many of them render.
+    """
+    rules, waiting = {}, {}
+    for project in projects:
+        if project.pipeline_stage != PipelineStage.RENDER_DISPATCHED:
+            rules[project.pk] = _no_draft_waits
+            continue
+        metadata = project.metadata or {}
+        paid_renders = _paid_clip_renders(metadata)
+        whole = _is_whole_video(project)
+        if whole:
+            # Its creation pays the first render; one asked for later, its own.
+            paid_renders = [paid for paid in paid_renders if paid is CLIP_RENDER]
+        elif not paid_renders:
+            rules[project.pk] = _every_draft_waits
+            continue
+        linked = {paid.reservation_key: str(metadata[paid.reservation_key]) for paid in paid_renders}
+        if whole and metadata.get('reservation_id'):
+            linked['reservation_id'] = str(metadata['reservation_id'])
+        waiting[project.pk] = (metadata, paid_renders, linked)
+    wanted = {reservation for _, _, linked in waiting.values() for reservation in linked.values()}
     reserved = {
         str(pk) for pk in Transaction.objects.filter(
-            pk__in=list(linked.values()), status=Transaction.Status.RESERVED,
+            pk__in=list(wanted), status=Transaction.Status.RESERVED,
         ).values_list('pk', flat=True)
-    } if linked else set()
-    if linked.get('reservation_id') in reserved:
-        return lambda clip_id: True
-    paying = [paid for paid in paid_renders if linked[paid.reservation_key] in reserved]
+    } if wanted else set()
+    for project_id, (metadata, paid_renders, linked) in waiting.items():
+        if linked.get('reservation_id') in reserved:
+            rules[project_id] = _every_draft_waits
+        else:
+            rules[project_id] = _drafts_paid_by(
+                metadata, [paid for paid in paid_renders if linked[paid.reservation_key] in reserved],
+            )
+    return rules
+
+
+def _no_draft_waits(clip_id):
+    return False
+
+
+def _every_draft_waits(clip_id):
+    return True
+
+
+def _drafts_paid_by(metadata, paying):
     return lambda clip_id: any(_pays_for(metadata, paid, clip_id) for paid in paying)
 
 
@@ -1100,6 +1478,7 @@ def _reserve_auto_render(project_id, resuming=False):
             txn = wallet_service.reserve_funds(
                 wallet_id=wallet.id, amount=cost, user=project.uploaded_by,
                 description=f"Render automático: {project.title}"[:255],
+                project=project, category=Transaction.Category.RENDER,
             )
         except (wallet_service.InsufficientFundsError, PlanLimitExceededError, FeatureNotAllowedError) as exc:
             reason = 'insufficient_funds' if isinstance(exc, wallet_service.InsufficientFundsError) else 'plan_limit'
@@ -1177,6 +1556,31 @@ def _rerendered_clips_to_restore(metadata):
     return previous, statuses
 
 
+def _restore_pending(metadata):
+    """
+    Whether ``_restore_rerendered_clips`` would give a clip back now, read
+    from a project's ``metadata`` without any lock: a clip a render asked for
+    later found delivered is in a status it is given back from with its old
+    file, or one that was PUBLISHED is COMPLETED with a new file. One query.
+    """
+    previous, statuses = _rerendered_clips_to_restore(metadata or {})
+    delivered = (VideoClip.Status.COMPLETED, VideoClip.Status.PUBLISHED)
+    wanted = {
+        str(pk): before for pk, before in previous.items()
+        if before.get('status') in delivered and before.get('key')
+    }
+    if not wanted:
+        return False
+    for pk, status, key in VideoClip.objects.filter(pk__in=list(wanted)).values_list('pk', 'status', 's3_object_key'):
+        before = wanted[str(pk)]
+        if status in statuses and key == before['key']:
+            return True
+        published = before['status'] == VideoClip.Status.PUBLISHED
+        if published and status == VideoClip.Status.COMPLETED and key != before['key']:
+            return True
+    return False
+
+
 def _restore_rerendered_clips(project_id):
     """
     A clip that was delivered and rendered again (CLIP_RENDER) keeps what the
@@ -1192,17 +1596,12 @@ def _restore_rerendered_clips(project_id):
     Read again under it, a draft whose new render was reserved meanwhile is
     left alone; restored, that render would skip it as already rendered and
     be refunded without rendering what the user paid for. Conditional
-    updates, idempotent.
+    updates, idempotent. Returns how many clips it changed, both kinds.
     """
     metadata = VideoProject.objects.filter(pk=project_id).values_list('metadata', flat=True).first() or {}
-    previous, statuses = _rerendered_clips_to_restore(metadata)
-    if not previous:
-        return 0
-    published = [pk for pk, before in previous.items() if before.get('status') == VideoClip.Status.PUBLISHED]
-    if not (
-        VideoClip.objects.filter(pk__in=list(previous), status__in=statuses).exists()
-        or VideoClip.objects.filter(pk__in=published, status=VideoClip.Status.COMPLETED).exists()
-    ):
+    if not _restore_pending(metadata):
+        if CLIP_RENDER_PREVIOUS_KEY in metadata and not _clip_render_reserved(metadata):
+            _forget_rerendered_clips(project_id)
         return 0
     restored = 0
     with transaction.atomic():
@@ -1218,12 +1617,33 @@ def _restore_rerendered_clips(project_id):
                 pk=clip_id, status__in=statuses, s3_object_key=key,
             ).update(status=status, render_claim_token=None, render_unfinished_starts=0)
             if status == VideoClip.Status.PUBLISHED:
-                VideoClip.objects.filter(pk=clip_id, status=VideoClip.Status.COMPLETED).exclude(
+                restored += VideoClip.objects.filter(pk=clip_id, status=VideoClip.Status.COMPLETED).exclude(
                     s3_object_key=key,
                 ).update(status=status)
+        _forget_rerendered_clips(project_id)
     if restored:
         logger.info("render.clip_restored project_id=%s clips=%d", project_id, restored)
     return restored
+
+
+def _forget_rerendered_clips(project_id):
+    """
+    Drops CLIP_RENDER_PREVIOUS_KEY once its render is settled and nothing is
+    left to give back: no settle reads it any more (``_clip_render_settlement``
+    only while RESERVED), and recover_stuck_renders only looks at projects
+    that still have it. Decided again under the row lock: a paid render
+    reserved meanwhile writes its own and keeps it.
+    """
+    with transaction.atomic():
+        project = VideoProject.objects.select_for_update().filter(pk=project_id).first()
+        metadata = dict((project.metadata if project else None) or {})
+        if (
+            CLIP_RENDER_PREVIOUS_KEY not in metadata or _clip_render_reserved(metadata)
+            or _restore_pending(metadata)
+        ):
+            return
+        metadata.pop(CLIP_RENDER_PREVIOUS_KEY)
+        VideoProject.objects.filter(pk=project_id).update(metadata=metadata)
 
 
 def _clip_render_charge(project, txn_amount, delivered_seconds, paid=AUTO_RENDER):
@@ -1249,7 +1669,8 @@ def _settle_clip_render_reservations(project_id):
     try:
         _restore_rerendered_clips(project_id)
     except DatabaseError as exc:
-        # Display only: the next finalize or paid render restores them.
+        # Display only, and the settle stays: recover_stuck_renders retries the
+        # restore of a project whose render asked for later is settled.
         logger.error("render.clip_restore_failed project_id=%s error=%s", project_id, type(exc).__name__)
 
 
@@ -1263,7 +1684,6 @@ def _settle_clip_render_reservation(project_id, paid):
     """
     from django.core.exceptions import ValidationError
 
-    # Deferred: wallet_service imports this module at load time.
     from apps.payments.services.wallet_service import (
         PaymentError, commit_partial_reservation, rollback_reservation,
     )
@@ -1340,7 +1760,6 @@ def _settle_whole_video_reservation(project_id):
     """
     from django.core.exceptions import ValidationError
 
-    # Deferred: wallet_service imports this module at load time.
     from apps.payments.services.wallet_service import PaymentError, rollback_reservation
 
     project = VideoProject.objects.filter(pk=project_id).first()
@@ -1577,10 +1996,13 @@ def _resume_render_dispatch(project_id, progress=None):
     return f"Render re-dispatched for {project_id}: {len(clip_ids)} clips"
 
 
-def _run_ingestion(project_id, attempt, progress=None, lock=None, parse_retries=0):
+def _run_ingestion(project_id, attempt, progress=None, lock=None, parse_retries=0, chain=None):
     """
     ``progress['stage']`` always holds the stage this worker believes the project
     is at, so a failure handler can guard its writes by ownership.
+
+    ``chain`` is the token of the message (INGESTION_CHAIN_KEY): one of
+    another chain never reopens a failed project nor runs an ingestion stage.
     """
     progress = progress if progress is not None else {}
 
@@ -1592,6 +2014,7 @@ def _run_ingestion(project_id, attempt, progress=None, lock=None, parse_retries=
     project = VideoProject.objects.get(pk=project_id)
     stage = project.pipeline_stage
     progress['stage'] = stage
+    reopened = False
 
     if stage == PipelineStage.FAILED:
         if project.pipeline_error_code == INGESTION_NOT_QUEUED:
@@ -1613,15 +2036,35 @@ def _run_ingestion(project_id, attempt, progress=None, lock=None, parse_retries=
             # is never run by a late copy of its message, and one refunded
             # after this reopen sees the project no longer failed and keeps
             # its reservation (views_clips.ProjectRedispatchView).
-            code = VideoProject.objects.select_for_update().filter(pk=project_id).values_list(
-                'pipeline_error_code', flat=True,
-            ).first()
+            code, metadata = VideoProject.objects.select_for_update().filter(pk=project_id).values_list(
+                'pipeline_error_code', 'metadata',
+            ).first() or ('', None)
+            metadata = metadata or {}
             if code in (REDISPATCH_NOT_QUEUED, INGESTION_NOT_QUEUED):
                 # INGESTION_NOT_QUEUED again, now under the lock: the create
                 # view may have failed it after the read above.
                 logger.warning("pipeline.redispatch_skipped project_id=%s reason=%s", project_id, code)
                 return f"Not resumed {project_id}: it was refunded when its message could not be queued"
+            if not _chain_current(metadata, chain):
+                # Only the message of whatever asked for this resume (a
+                # re-dispatch, the override) reopens it: a copy of an older
+                # chain that was only delayed (a re-queue of the sweep, the
+                # original message) would run what was refunded for free.
+                logger.warning("pipeline.redispatch_skipped project_id=%s reason=stale_chain", project_id)
+                return f"Not resumed {project_id}: its message belongs to a chain that was replaced"
             reopen(project_id, stage)
+            # A re-dispatch is a new run: recover_stuck_renders counts its
+            # re-queues anew, and the stage the old run left unfinished
+            # forgets its start (the new run writes its own).
+            fresh = _metadata_for_new_run(metadata)
+            if stage == PipelineStage.RENDER_DISPATCHED:
+                # Nothing else writes the start of a render that resumes
+                # (_resume_render_dispatch runs no stage). The render of one
+                # clip that resumes keeps the times of the project's render.
+                fresh = _metadata_for_render_dispatch(fresh, not _clip_scope_render_reserved(fresh))
+            if fresh != metadata:
+                VideoProject.objects.filter(pk=project_id).update(metadata=fresh)
+        reopened = True
         progress['stage'] = stage
 
     if stage in TERMINAL_STAGES:
@@ -1650,11 +2093,26 @@ def _run_ingestion(project_id, attempt, progress=None, lock=None, parse_retries=
                 # re-dispatched once the workspace has tokens. Projects
                 # dispatched before auto-render was charged have no key and
                 # resume as they started.
-                mark_failed(project_id, expected_stage=PipelineStage.RENDER_DISPATCHED)
+                failed = _fail_with_new_chain(project_id, expected_stage=PipelineStage.RENDER_DISPATCHED)
                 record_error(project_id, 'AutoRenderNotPaid')
+                if failed:
+                    notify_project_failed(project_id, reason=AUTO_RENDER_UNPAID)
                 logger.warning("pipeline.redispatch_skipped project_id=%s reason=auto_render_unpaid", project_id)
                 return f"Not resumed {project_id}: its auto-render cannot be paid"
         return _resume_render_dispatch(project_id, progress)
+
+    if not reopened and not _chain_current(project.metadata, chain):
+        # Another chain owns the ingestion now (a re-queue of the sweep, a
+        # re-dispatch): this copy runs nothing, so two chains never run stages,
+        # plan capacity waits or spend retries side by side. The token only
+        # changes under this lock or while the project is failed.
+        logger.warning("pipeline.chain_stale project_id=%s stage=%s", project_id, stage)
+        return f"Skipped {project_id}: its message belongs to a chain that was replaced"
+
+    # This delivery runs the ingestion now (the lock is ours): recover_stuck_renders
+    # measures "no progress" from the last start. Compare-and-set, like the status
+    # below: a project that moved meanwhile is not this run's.
+    _merge_metadata(project_id, {INGESTION_STARTED_AT_KEY: timezone.now().isoformat()}, expected_stage=stage)
 
     # Prompt-to-Edit (PTE-01b): parse and apply once, before any stage reads the
     # project settings (idempotent; a project without a prompt is untouched).
@@ -1751,23 +2209,11 @@ def _run_ingestion(project_id, attempt, progress=None, lock=None, parse_retries=
                 _stage_dispatch_render(project_id, progress)
         else:
             # The clips exist: the ingestion work is delivered and its tokens are
-            # charged (already, if an auto-render could not be paid).
-            _commit_ingestion_reservation(project_id)
-            # An auto-render reserved by an earlier run that never dispatched
-            # (the bypass was turned off since) pays for nothing: returned.
-            try:
-                _refund_undispatched_auto_render(project_id)
-            except DatabaseError as exc:
-                # settle_stale_reservations returns it later (not_dispatched).
-                logger.error(
-                    "pipeline.auto_render_refund_failed project_id=%s error=%s", project_id, type(exc).__name__,
-                )
+            # charged (already, if an auto-render could not be paid). An
+            # auto-render reserved by an earlier run that never dispatched (the
+            # bypass was turned off since) pays for nothing: returned.
+            _hand_to_review(project_id)
             logger.info("⏳ Ingestion complete. Awaiting user approval.")
-            # Guarded: a redelivered task must not undo a later user action.
-            VideoProject.objects.filter(
-                pk=project_id,
-                status__in=[VideoProject.Status.UPLOADED, VideoProject.Status.INGESTING],
-            ).update(status=VideoProject.Status.AWAITING_APPROVAL)
 
     return f"Ingestion Success {project_id}"
 
@@ -1783,7 +2229,6 @@ def _refund_undispatched_auto_render(project_id):
     Under the row lock; returns whether it refunded. A reservation another
     settle returned meanwhile is not an error; a database error propagates.
     """
-    # Deferred: wallet_service imports this module at load time.
     from apps.payments.services.wallet_service import PaymentError, rollback_reservation
 
     with transaction.atomic():
@@ -1842,7 +2287,10 @@ def _record_pipeline_failure(project_id, exc, attempt, final, stage=None):
             # failed because of it.
             logger.warning("pipeline.fail_skipped project_id=%s reason=work_done", project_id)
         elif final:
-            failed_now = mark_failed(project_id, expected_stage=stage)
+            # With a new chain: a copy of this very delivery (a re-publish
+            # that reached the broker and raised anyway) never reopens what
+            # is refunded below.
+            failed_now = _fail_with_new_chain(project_id, expected_stage=stage)
     except (DatabaseError, VideoProject.DoesNotExist) as record_exc:
         logger.error(
             "pipeline.failure_not_recorded project_id=%s error=%s",
@@ -1854,8 +2302,10 @@ def _record_pipeline_failure(project_id, exc, attempt, final, stage=None):
     # provider or pipeline error): the reservation goes back. Only the call that
     # failed the project refunds it, so a project another worker moved on keeps it.
     if failed_now:
+        refunds_since = timezone.now()
         _refund_ingestion_reservation(project_id)
         _settle_clip_render_reservations(project_id)
+        notify_project_failed(project_id, since=refunds_since)
 
 
 # acks_late + reject_on_worker_lost: if the worker dies mid-task (OOM during
@@ -1874,7 +2324,7 @@ def _record_pipeline_failure(project_id, exc, attempt, final, stage=None):
     soft_time_limit=getattr(settings, 'PIPELINE_SOFT_TIME_LIMIT', 2 * 3600),
     time_limit=getattr(settings, 'PIPELINE_TIME_LIMIT', 2 * 3600 + 300),
 )
-def process_initial_ingestion(self, project_id, lock_retries=0, parse_retries=0):
+def process_initial_ingestion(self, project_id, lock_retries=0, parse_retries=0, chain=None):
     """
     Multimodal Ingestion Pipeline V2 (Paper Edit V1 + Video Sync), recoverable.
     Retryable errors back off exponentially (TD-04: replaces the fixed 60s
@@ -1882,6 +2332,9 @@ def process_initial_ingestion(self, project_id, lock_retries=0, parse_retries=0)
 
     Waiting for a busy project lock has its own counter (``lock_retries``,
     AICORE-18): lock contention never spends the retries meant for errors.
+    ``chain`` is the token of the chain the message belongs to
+    (INGESTION_CHAIN_KEY): every re-queue carries it on, and ``self.retry``
+    keeps the kwargs.
     """
     from apps.videos.services.ai.prompt_validator import PromptParseRetry
 
@@ -1893,7 +2346,7 @@ def process_initial_ingestion(self, project_id, lock_retries=0, parse_retries=0)
     progress = {}
     try:
         with project_lock(project_id) as lock:
-            return _run_ingestion(project_id, attempt, progress, lock, parse_retries)
+            return _run_ingestion(project_id, attempt, progress, lock, parse_retries, chain=chain)
     except PromptParseRetry:
         # Re-queued, not self.retry(): the stages keep their whole retry budget.
         countdown = PTE_PARSE_RETRY_SECONDS[min(parse_retries, len(PTE_PARSE_RETRY_SECONDS) - 1)]
@@ -1908,7 +2361,7 @@ def process_initial_ingestion(self, project_id, lock_retries=0, parse_retries=0)
             self,
             lambda: process_initial_ingestion.apply_async(
                 args=[str(project_id)],
-                kwargs={'lock_retries': lock_retries, 'parse_retries': parse_retries + 1},
+                kwargs={'lock_retries': lock_retries, 'parse_retries': parse_retries + 1, **_chain_kwargs(chain)},
                 countdown=countdown,
                 retries=self.request.retries,
             ),
@@ -1929,7 +2382,7 @@ def process_initial_ingestion(self, project_id, lock_retries=0, parse_retries=0)
                 self,
                 lambda: process_initial_ingestion.apply_async(
                     args=[str(project_id)],
-                    kwargs={'lock_retries': lock_retries + 1, 'parse_retries': parse_retries},
+                    kwargs={'lock_retries': lock_retries + 1, 'parse_retries': parse_retries, **_chain_kwargs(chain)},
                     countdown=PIPELINE_LOCK_RETRY_SECONDS,
                     retries=self.request.retries,
                 ),
@@ -1955,7 +2408,7 @@ def process_initial_ingestion(self, project_id, lock_retries=0, parse_retries=0)
         try:
             return _wait_for_capacity(
                 project_id, exc, attempt, progress.get('stage'), self.request.retries,
-                parse_retries,
+                parse_retries, chain,
             )
         except Reject:
             # The re-queue was not published: this message goes back to the

@@ -8,13 +8,15 @@ import { seoPending, useUpdatePost } from '@/api/hooks';
 import { useBillingDialogs } from '@/dialogs';
 import { errorMessage } from '@/lib/error-messages';
 import { formatDateTime, formatNumber, formatTimeZone } from '@/lib/format';
-import { Badge, Banner, Button, Field, Input, NETWORKS, NetworkChip, Num, Skeleton, Textarea, VideoThumb, cx, useToast } from '@/ui';
-import { StatusBadge } from './PostBits';
+import { Badge, Banner, Button, Field, Input, NETWORKS, NetworkChip, Num, Skeleton, Textarea, cx, useToast } from '@/ui';
+import { PostThumb, StatusBadge } from './PostBits';
 import type { PostActions } from './PostList';
 import { forgetDraft } from './draftRegistry';
+import { hasAiText } from './publish';
 import styles from './Publicaciones.module.css';
 import {
   NETWORK_NOUN,
+  accountLabel,
   accountOf,
   dayKey,
   failureMessage,
@@ -23,6 +25,7 @@ import {
   isCancellable,
   isEditable,
   isStuck,
+  mayBeOut,
   needsReconnect,
   parseHashtags,
   shortDayTime,
@@ -43,6 +46,8 @@ function EditForm({ post, account, onDone }: { post: ScheduledPost; account?: So
   const billing = useBillingDialogs();
   const update = useUpdatePost();
   const scheduled = post.status === 'SCHEDULED';
+  // What the form opened with: the post can change under it (its AI text lands while it is open).
+  const [opened] = useState(() => ({ caption: post.caption, hashtags: post.hashtags, overAi: hasAiText(post) }));
   const [caption, setCaption] = useState(post.caption);
   const [tags, setTags] = useState(formatHashtags(post.hashtags));
   const [day, setDay] = useState(dayKey(new Date(post.publish_at)));
@@ -67,8 +72,18 @@ function EditForm({ post, account, onDone }: { post: ScheduledPost; account?: So
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     const moved = at && at.getTime() !== new Date(post.publish_at).getTime();
+    // Only what the person changed: a text that landed while the form was open is never replaced by the
+    // empty one it opened with (review of #214: moving only the time sent the post out without text).
+    const captionChanged = caption !== opened.caption;
+    const tagsChanged = hashtags.join(' ') !== opened.hashtags.join(' ');
+    const text = {
+      ...(captionChanged ? { caption } : {}),
+      ...(tagsChanged ? { hashtags } : {}),
+      // Written over the AI text the form showed: an empty part removes it instead of falling back to it.
+      ...((captionChanged || tagsChanged) && opened.overAi ? { replaces_ai_text: true } : {}),
+    };
     update.mutate(
-      { id: post.id, caption, hashtags, ...(moved && at ? { publish_at: at.toISOString() } : {}) },
+      { id: post.id, ...text, ...(moved && at ? { publish_at: at.toISOString() } : {}) },
       {
         onSuccess: (saved) => {
           // Edited by hand: if it was a helper draft a panel left behind, it is the person's now and nobody discards it.
@@ -186,9 +201,9 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
     <div className={cx(inDrawer && styles.inDrawer)}>
       <div className={styles.detailBody}>
         <div className={styles.dclip}>
-          <VideoThumb ratio="9:16" seed={post.video_clip} duration={post.clip.duration_seconds} className={styles.dthumb} />
+          <PostThumb clip={post.clip} duration={post.clip.duration_seconds} className={styles.dthumb} />
           <div className={styles.dmeta}>
-            <StatusBadge status={post.status} />
+            <StatusBadge status={post.status} unconfirmed={mayBeOut(post)} />
             <h3 className="t-h3">{post.clip.title}</h3>
             <Link className={`t-small muted ${styles.ulink}`} href={`/proyectos/${post.clip.project_id}/clips`}>
               {post.clip.project_title}
@@ -198,12 +213,13 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
 
         {failed ? (
           <Banner tone="err" live="alert" title={failureMessage(post, accounts)}>
-            Falló el <Num>{formatDateTime(post.updated_at)}</Num>. El clip no se publicó.
+            {/* An uncertain outcome is not "no se publicó": the title already says it may be out. */}
+            Falló el <Num>{formatDateTime(post.updated_at)}</Num>. {mayBeOut(post) ? 'Puede que el clip se haya publicado igual.' : 'El clip no se publicó.'}
           </Banner>
         ) : null}
         {stuck ? (
           <Banner tone="warn" title="Está tardando más de lo normal">
-            Si sigue así, podés reintentar la publicación.
+            Si sigue así, podés reintentar la publicación. Antes, fijate en {noun} si ya salió: reintentar la publica de nuevo.
           </Banner>
         ) : null}
         {post.status === 'DRAFT' ? (
@@ -226,8 +242,9 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
               <div>
                 <dt>Cuenta</dt>
                 <dd>
-                  {account?.username ?? 'Sin cuenta'}
-                  {accountStatus && account?.status !== 'connected' ? (
+                  {accountLabel(post, accounts)}
+                  {/* Already out: the state of the account today changes nothing for this post. */}
+                  {accountStatus && account?.status !== 'connected' && post.status !== 'PUBLISHED' ? (
                     <Badge tone={accountStatus.tone} size="sm" dot>
                       {accountStatus.label}
                     </Badge>
@@ -289,7 +306,7 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
                 {siblings.map((sibling) => (
                   <button key={sibling.id} type="button" className={styles.sibling} onClick={() => actions.open(sibling)}>
                     <NetworkChip platform={sibling.platform} size="sm" />
-                    <StatusBadge status={sibling.status} size="sm" />
+                    <StatusBadge status={sibling.status} size="sm" unconfirmed={mayBeOut(sibling)} />
                   </button>
                 ))}
               </div>
@@ -335,7 +352,11 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
             ) : null}
           </div>
           {failed && reconnect ? (
-            <p className="t-small subtle">Reintentar se habilita cuando reconectes la cuenta de {noun}. Editar y Reprogramar ya no están: pasó la hora de salida.</p>
+            <p className="t-small subtle">
+              Reintentar se habilita cuando reconectes la cuenta de {noun}. Editar y Reprogramar ya no están:{' '}
+              {/* Disconnecting a network fails what was going out on it, also what was scheduled for later. */}
+              {post.error_code === 'account_not_connected' ? `la publicación falló porque la cuenta de ${noun} se desconectó.` : 'pasó la hora de salida.'}
+            </p>
           ) : null}
           {post.status === 'QUEUED' || post.status === 'PROCESSING' ? (
             <p className="t-small subtle">
@@ -343,7 +364,7 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
               Esta pantalla se actualiza sola.
             </p>
           ) : null}
-          {isCancellable(post.status) ? (
+          {isCancellable(post) ? (
             <Button variant="ghost" size="sm" className={styles.cancelBtn} onClick={() => actions.askCancel(post)} {...actions.publishGate}>
               {post.status === 'DRAFT' ? 'Borrar el borrador' : 'Cancelar publicación'}
             </Button>

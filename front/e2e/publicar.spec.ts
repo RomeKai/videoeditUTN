@@ -23,9 +23,10 @@ test.describe('E1 · Publicar y E2 · Publicaciones', () => {
     await panel.getByLabel('Quién puede ver este video').selectOption({ label: 'Todos' });
     await expect(panel.getByRole('tab', { name: /TikTok/ })).toContainText('Listo');
 
-    // The project asked for SEO: the text arrives by itself, marked as suggested by the AI.
+    // The project asked for SEO: the text arrives by itself, marked as suggested by the AI. This clip already
+    // went out on TikTok, so its AI text is reused instead of asked for again (like the backend).
     await expect(panel.getByText('Sugerido por IA')).toBeVisible({ timeout: 15_000 });
-    await expect(panel.getByLabel('Caption')).toHaveValue(/^Lo mejor de «/);
+    await expect(panel.getByLabel('Caption')).toHaveValue(/^Subimos a 3\.000 metros/);
 
     await publish.click();
     await expect(page.getByText(/se está publicando en TikTok e Instagram/)).toBeVisible();
@@ -84,29 +85,57 @@ test.describe('E1 · Publicar y E2 · Publicaciones', () => {
   });
 
   test('lista: reintentar la que falló, reprogramar y cancelar', async ({ page }) => {
+    // The seed is relative to "now" and «Reintentar» moves the failed post to "now", so a time written here by hand
+    // is, at some minute of the day, the time of another row (or the one the post already has). The clock is fixed,
+    // and the new time is half an hour past it: the rows are at "now", 4 minutes later or 1 minute earlier, whole
+    // hours apart, so no row has that minute. `E2E_NOW=2026-11-25T07:45:00Z` moves the clock: it holds at any time.
+    await page.clock.setFixedTime(process.env.E2E_NOW ? new Date(process.env.E2E_NOW) : new Date(2026, 10, 25, 10, 0, 0));
     await useScenario(page, 'estudio-norte');
     const problems = watch(page);
     await page.goto('/publicaciones?vista=lista');
     await settle(page);
+    // In the browser: its clock and its time zone are the ones the list is drawn with.
+    const time = await page.evaluate(() => {
+      const date = new Date(Date.now() + 30 * 60_000);
+      return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    });
+    const atThatTime = page.getByRole('row').filter({ has: page.getByRole('cell', { name: time, exact: true }) });
     await expect(page.getByText(/no salió en TikTok/)).toBeVisible();
-    await page.getByRole('table').getByRole('button', { name: /^Reintentar «/ }).click();
+    await expect(atThatTime).toHaveCount(0);
+    // The failed one, by its name: with the clock fixed the one «Publicando» counts as stuck and offers «Reintentar» too.
+    await page.getByRole('table').getByRole('button', { name: 'Reintentar «El formato que sí funcionó» en TikTok' }).click();
     await expect(page.getByText(/^Reintentando «/)).toBeVisible();
     await expect(page.getByText(/no salió en TikTok/)).toBeHidden();
 
     await page.getByRole('table').getByRole('button', { name: /^Reprogramar/ }).first().click();
     const detail = page.getByRole('complementary', { name: 'Detalle de la publicación' });
     await expect(detail.getByRole('form', { name: 'Editar la publicación' })).toBeVisible();
-    await detail.getByLabel('Hora').fill('07:45');
+    await detail.getByLabel('Hora').fill(time);
     await detail.getByRole('button', { name: 'Guardar' }).click();
-    await expect(page.getByText(/^Reprogramada para el .*07:45$/)).toBeVisible();
-    await expect(page.getByRole('row').filter({ hasText: '07:45' })).toHaveCount(1);
+    await expect(page.getByText(new RegExp(`^Reprogramada para el .*${time}$`))).toBeVisible();
+    await expect(atThatTime).toHaveCount(1);
 
     await detail.getByRole('button', { name: 'Cancelar publicación' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Cancelar publicación' }).click();
     await expect(page.getByText('Publicación cancelada')).toBeVisible();
-    await expect(page.getByRole('row').filter({ hasText: '07:45' })).toHaveCount(0);
+    await expect(atThatTime).toHaveCount(0);
     await expect(detail).toBeHidden();
     expectClean(problems, 'lista de publicaciones');
+  });
+
+  test('campana: «una publicación falló» abre el detalle de esa publicación', async ({ page }) => {
+    await useScenario(page, 'estudio-norte');
+    const problems = watch(page);
+    await page.goto('/proyectos');
+    await settle(page);
+    await page.getByRole('button', { name: /Notificaciones/ }).click();
+    const bell = page.getByRole('dialog', { name: 'Notificaciones' });
+    await bell.getByRole('button', { name: /no se pudo publicar en TikTok/ }).click();
+    await expect(page).toHaveURL(/\/publicaciones\?detalle=/);
+    const detail = page.getByRole('dialog', { name: 'Detalle de la publicación' });
+    await expect(detail).toBeVisible();
+    await expect(detail.getByText('TikTok rechazó la publicación. Revisá el video y el texto, y reintentá.')).toBeVisible();
+    expectClean(problems, 'Publicaciones desde la campana');
   });
 
   test('semana, mes y vacío', async ({ page }) => {
@@ -122,7 +151,7 @@ test.describe('E1 · Publicar y E2 · Publicaciones', () => {
     // Opening a card shows its detail in the side panel.
     await page.getByRole('grid').getByRole('button', { name: /TikTok: Error/ }).click();
     const detail = page.getByRole('dialog', { name: 'Detalle de la publicación' });
-    await expect(detail.getByText('La red rechazó el video.', { exact: false })).toBeVisible();
+    await expect(detail.getByText('TikTok rechazó la publicación.', { exact: false })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(detail).toBeHidden();
     expectClean(problems, 'calendario');
@@ -318,5 +347,71 @@ test.describe('E1 · Publicar y E2 · Publicaciones', () => {
     // The user's own draft is not a helper draft: it is still there.
     await expect(drafts(page)).toContainText('1');
     expectClean(problems, 'borradores');
+  });
+
+  test('mes: arrastrar una programada a otro día la reprograma, y a un día que ya pasó no', async ({ page }) => {
+    // The seed is relative to "now": a fixed day keeps the scheduled card on Thursday 26 Nov 2026, 14:00.
+    await page.clock.setFixedTime(new Date(2026, 10, 25, 10, 0, 0));
+    await useScenario(page, 'estudio-norte');
+    const problems = watch(page);
+    const patches: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'PATCH') patches.push(new URL(request.url()).pathname);
+    });
+    await page.goto('/publicaciones?vista=mes');
+    await settle(page);
+    const grid = page.getByRole('grid', { name: 'Publicaciones de noviembre de 2026' });
+    await expect(page.getByText('Arrastrá una publicación programada para cambiarle el día.')).toBeVisible();
+    const cells = grid.getByRole('gridcell');
+    // The grid starts on Monday 26 Oct: 2 Nov is the 8th cell, 26 Nov the 32nd and 30 Nov the 36th.
+    const [past, from, to] = [cells.nth(7), cells.nth(31), cells.nth(35)];
+    await expect(to).toContainText('30');
+    const card = from.locator('[draggable="true"]');
+    await expect(card).toHaveCount(1);
+    const name = (await card.getAttribute('aria-label')) ?? '';
+    expect(name).toMatch(/^jue 26 nov, 14:00\. .*Programado/);
+
+    // A day that already went by takes nothing (where the rehearsal's script dropped it).
+    await card.dragTo(past);
+    await expect(from.locator('[draggable="true"]')).toHaveCount(1);
+    expect(patches).toEqual([]);
+
+    await from.locator('[draggable="true"]').dragTo(to);
+    await expect(page.getByText(/pasó al lun 30 nov, 14:00/)).toBeVisible();
+    await expect(to.locator('[draggable="true"]')).toHaveAttribute('aria-label', /^lun 30 nov, 14:00\. /);
+    await expect(from.locator('[draggable="true"]')).toHaveCount(0);
+    expect(patches).toHaveLength(1);
+    // It was written, not only drawn: the list says the same after a reload.
+    await page.goto('/publicaciones?vista=lista');
+    await settle(page);
+    await expect(page.getByRole('rowheader', { name: /lun 30 nov/i })).toBeVisible();
+    await expect(page.getByRole('rowheader', { name: /jue 26 nov/i })).toHaveCount(0);
+    expectClean(problems, 'arrastrar en el mes');
+  });
+
+  test('lista: un nombre de cuenta largo se corta y no se encima con la hora', async ({ page }) => {
+    const long = '@workspacedelbackendconunnombrelarguisimo';
+    await useScenario(page, 'estudio-norte');
+    const problems = watch(page);
+    await page.goto('/publicaciones?vista=lista');
+    await settle(page);
+    // The connected accounts get a long name in the mocked database, and the list is read again.
+    await page.evaluate((username) => {
+      const db = JSON.parse(window.localStorage.getItem('oc.mock.db') ?? '{}') as { socialAccounts: Array<{ username: string | null }> };
+      for (const account of db.socialAccounts) if (account.username) account.username = username;
+      window.localStorage.setItem('oc.mock.db', JSON.stringify(db));
+    }, long);
+    await page.reload();
+    await settle(page);
+    const account = page.getByRole('table').getByTitle(long).first();
+    await expect(account).toBeVisible();
+    const row = page.getByRole('row').filter({ has: page.getByTitle(long) }).first();
+    const [nameBox, networkCell, timeCell] = await Promise.all([account.boundingBox(), row.getByRole('cell').nth(1).boundingBox(), row.getByRole('cell').nth(2).boundingBox()]);
+    if (!nameBox || !networkCell || !timeCell) throw new Error('la fila no está a la vista');
+    // The name ends inside its own column, before the time starts, and is cut with an ellipsis.
+    expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(networkCell.x + networkCell.width);
+    expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(timeCell.x + 1);
+    expect(await account.evaluate((node) => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis')).toBe(true);
+    expectClean(problems, 'lista con un nombre de cuenta largo');
   });
 });

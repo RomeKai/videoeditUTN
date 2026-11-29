@@ -43,7 +43,7 @@ function firstCode(value: unknown): string | undefined {
 }
 
 /** Proposed machine-readable codes of a plan 403. */
-export const PLAN_LIMIT_CODES = new Set(['duration', 'resolution', 'seo', 'scheduling', 'crossposting', 'seats_exceeded', 'plan_limit']);
+export const PLAN_LIMIT_CODES = new Set(['duration', 'resolution', 'seo', 'scheduling', 'crossposting', 'social_accounts', 'seats_exceeded', 'plan_limit']);
 /** What PricingEngine raises today (English, no code). */
 export const PLAN_LIMIT_MESSAGE = /exceeds your plan limit|does not support .+ rendering|not allowed in your current plan/i;
 
@@ -61,8 +61,10 @@ export class ApiError extends Error {
   readonly fieldErrors: Record<string, string[]>;
   /** Codes per field (proposed `{message, code}` items), e.g. `{ source_file: 'too_long' }`. */
   readonly fieldCodes: Record<string, string>;
+  /** HTTP method of the request, when it is known. */
+  readonly method: string | undefined;
 
-  constructor(status: number, endpointId: string, data: unknown) {
+  constructor(status: number, endpointId: string, data: unknown, method?: string) {
     const body: ApiErrorData = data && typeof data === 'object' && !Array.isArray(data) ? (data as ApiErrorData) : {};
     const fieldErrors: Record<string, string[]> = {};
     const fieldCodes: Record<string, string> = {};
@@ -88,6 +90,24 @@ export class ApiError extends Error {
     this.code = typeof body.code === 'string' ? body.code : Object.values(fieldCodes)[0];
     this.fieldErrors = fieldErrors;
     this.fieldCodes = fieldCodes;
+    this.method = method;
+  }
+
+  /**
+   * A write answered 502, 503 or 504 by something that is not the API: a proxy or gateway in front of
+   * a backend that was slow or restarting. Django may have done it (created the project, reserved the
+   * tokens) and only the answer was lost, as with a write that timed out (`NetworkError.outcomeUnknown`).
+   *
+   * The API's own errors always carry `error`, `detail` or `code`: an endpoint that says 502/503 that
+   * way refused the request, and so did the maintenance middleware (a 503 with only `detail`, answered
+   * before any view ran). Those did nothing. So for a write that gets the maintenance 503 `{detail}`,
+   * maintenance wins: page K5, and no «puede que se haya hecho». A 503 that is not JSON is both: K5 (the
+   * platform is down, see `isMaintenance` in ./client) and an outcome nobody knows.
+   */
+  get outcomeUnknown(): boolean {
+    if (this.method === undefined || this.method === 'GET') return false;
+    if (this.status !== 502 && this.status !== 503 && this.status !== 504) return false;
+    return this.data.error === undefined && this.data.detail === undefined && this.data.code === undefined;
   }
 
   /** 402: not enough tokens. `required` is what the action costs. Opens dialog D2. */
@@ -169,9 +189,12 @@ export class UploadStalledError extends Error {
   }
 }
 
-/** Whether the error is a write whose answer never came: it may have been done (see `NetworkError.outcomeUnknown`). */
-export function isOutcomeUnknown(error: unknown): error is NetworkError {
-  return error instanceof NetworkError && error.outcomeUnknown;
+/**
+ * Whether the error is a write whose answer never came, or came from a gateway and not from the API: it may
+ * have been done (see `NetworkError.outcomeUnknown` and `ApiError.outcomeUnknown`).
+ */
+export function isOutcomeUnknown(error: unknown): error is NetworkError | ApiError {
+  return (error instanceof NetworkError || error instanceof ApiError) && error.outcomeUnknown;
 }
 
 /** The answer (or the request) does not match the contract's zod schema. */
@@ -191,11 +214,22 @@ export class ContractError extends Error {
   }
 }
 
+/**
+ * Why the session ended: it ran out (`expired`), or the person closed it on every device from
+ * another one (`revoked`: a 401 with `code: "session_revoked"`, apps/users/tokens.py).
+ */
+export type SessionEndReason = 'expired' | 'revoked';
+
+/** `code` of the 401 of a session closed with «cerrar sesión en todos los dispositivos». */
+export const SESSION_REVOKED_CODE = 'session_revoked';
+
 /** The refresh token is no longer valid: dialog D9 asks for the password again. */
 export class SessionExpiredError extends Error {
   readonly name = 'SessionExpiredError';
-  constructor() {
-    super('Tu sesión venció');
+  readonly reason: SessionEndReason;
+  constructor(reason: SessionEndReason = 'expired') {
+    super(reason === 'revoked' ? 'La sesión se cerró en todos los dispositivos' : 'Tu sesión venció');
+    this.reason = reason;
   }
 }
 

@@ -1,6 +1,8 @@
+import { formatNumber, formatTokens, plural } from '@/lib/format';
 import type { Role } from '../contracts/common';
 import type { PipelineStage } from '../contracts/projects';
-import { KIND, mid, newId, type MockClip, type MockDb, type MockProject, type MockTransaction, type MockWallet, type PaidRender } from './db';
+import { KIND, mid, newId, type MockActivity, type MockClip, type MockDb, type MockProject, type MockTransaction, type MockWallet, type PaidRender } from './db';
+import { failPublish, postFailedNotification } from './publish-errors';
 import { buildClips, PLAN_IDS, priceOf, stageStatusFor } from './seed';
 
 /** Pace of the simulated pipeline: slow enough to see each step with the 5 s polling, fast enough to click through. */
@@ -57,10 +59,12 @@ export function reserveFunds(
     wallet: wallet.id,
     created_by: input.userId,
     amount: input.amount,
+    reserved_amount: input.amount,
     transaction_type: 'SPEND',
     status: 'RESERVED',
     description: input.description,
     created_at: iso(now),
+    settled_at: null,
     kind: 'reserved',
     created_by_detail: user ? { id: user.id, name: user.name } : null,
     project: input.project,
@@ -79,6 +83,7 @@ export function settleReservation(db: MockDb, transactionId: string, now: number
   wallet.updated_at = iso(now);
   transaction.status = 'COMPLETED';
   transaction.kind = 'charged';
+  transaction.settled_at = iso(now);
 }
 
 /**
@@ -103,6 +108,7 @@ export function settleReservationPartially(db: MockDb, transactionId: string, am
   transaction.amount = charged;
   transaction.status = 'COMPLETED';
   transaction.kind = 'charged';
+  transaction.settled_at = iso(now);
   return released;
 }
 
@@ -116,7 +122,40 @@ export function releaseReservation(db: MockDb, transactionId: string, now: numbe
   wallet.updated_at = iso(now);
   transaction.status = 'FAILED';
   transaction.kind = 'released';
+  transaction.settled_at = iso(now);
   return transaction.amount;
+}
+
+/**
+ * How a reservation ended, as the backend says it in the three activity items of the transaction
+ * (services/project_activity.py · `_reservation_state`).
+ */
+export function reservationStateOf(transaction: Pick<MockTransaction, 'status' | 'amount' | 'reserved_amount'>): NonNullable<MockActivity['reservation_state']> {
+  if (transaction.status === 'COMPLETED') return transaction.reserved_amount !== null && transaction.reserved_amount > transaction.amount ? 'partially_charged' : 'charged';
+  return transaction.status === 'FAILED' ? 'refunded' : 'reserved';
+}
+
+/** The activity of a project as the API serves it: each token item of a known reservation says how that reservation ended. */
+export function serveActivity(db: MockDb, projectId: string): Array<Omit<MockActivity, 'project' | '_transaction'>> {
+  return db.activity
+    .filter((item) => item.project === projectId)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .map(({ project: _project, _transaction, ...item }) => {
+      void _project;
+      const transaction = _transaction && item.type.startsWith('tokens_') ? db.transactions.find((entry) => entry.id === _transaction) : undefined;
+      return transaction ? { ...item, reservation_state: reservationStateOf(transaction) } : item;
+    });
+}
+
+/** Releases every open reservation of the project, with one refund item each. Returns the total. */
+function refundReservations(db: MockDb, project: MockProject, now: number): number {
+  let refunded = 0;
+  for (const id of project._reservations) {
+    const amount = releaseReservation(db, id, now);
+    if (amount > 0) addActivity(db, project, 'tokens_refunded', 'Devolución de la reserva', now, { amount, transactionId: id });
+    refunded += amount;
+  }
+  return refunded;
 }
 
 export function addActivity(
@@ -125,7 +164,7 @@ export function addActivity(
   type: MockDb['activity'][number]['type'],
   description: string,
   now: number,
-  options: { actorId?: string | null; amount?: number | null } = {},
+  options: { actorId?: string | null; amount?: number | null; transactionId?: string } = {},
 ): void {
   const actor = options.actorId ? db.users.find((item) => item.id === options.actorId) : null;
   db.activity.unshift({
@@ -136,17 +175,24 @@ export function addActivity(
     created_at: iso(now),
     description,
     amount: options.amount ?? null,
+    ...(options.transactionId ? { _transaction: options.transactionId } : {}),
   });
 }
 
-/** In-app notification for every active member of the workspace. */
+/**
+ * In-app notification for every active member of the workspace, like the backend
+ * (apps/notifications/services.py). With `only`, just for that user, if they are still a member.
+ */
 export function notify(
   db: MockDb,
   workspace: string,
   input: { type: MockDb['notifications'][number]['type']; title: string; body: string; project_id?: string | null; post_id?: string | null },
   now: number,
+  only?: string | null,
 ): void {
-  const members = db.members.filter((member) => member.workspace === workspace && member.status === 'active' && member.user);
+  const members = db.members.filter(
+    (member) => member.workspace === workspace && member.status === 'active' && member.user && (only === undefined || member.user === only),
+  );
   for (const member of members) {
     db.notifications.unshift({
       id: newId(),
@@ -171,6 +217,17 @@ export function notify(
   });
 }
 
+/**
+ * The body of `render_finished`, like the backend: what is ready, or that part failed and what went back.
+ * A render that ends complete and still returns tokens had a clip rendered again that failed: it kept its file.
+ */
+function renderFinishedBody(ready: number, partial: boolean, returned: number): string {
+  const refund = returned > 0 ? ` Te devolvimos ${formatTokens(round2(returned))}.` : '';
+  if (partial) return `Parte del render falló.${refund}`;
+  if (returned > 0) return `No pudimos volver a generar todos los clips: los que ya tenías quedaron como estaban.${refund}`;
+  return ready <= 1 ? 'Tu video está listo.' : `${ready} clips listos.`;
+}
+
 export function roleIn(db: MockDb, workspaceId: string, userId: string): Role | null {
   const workspace = db.workspaces.find((item) => item.id === workspaceId);
   if (!workspace) return null;
@@ -185,13 +242,15 @@ function failProject(db: MockDb, project: MockProject, code: string, now: number
   project.pipeline_error_at = iso(now);
   project.pipeline_stage_status = stageStatusFor(project.pipeline_stage, 'failed');
   project.eta_seconds = null;
-  let refunded = 0;
-  for (const id of project._reservations) refunded += releaseReservation(db, id, now);
+  // The stage it stopped at keeps its start and gets when it stopped (stage_timings of a failed project).
+  project.stage_timings = Object.fromEntries(
+    Object.entries(project.stage_timings ?? {}).map(([name, timing]) => [name, timing.duration_s === null && timing.started_at ? { ...timing, finished_at: iso(now) } : timing]),
+  );
   if (project.cost) project.cost = { ...project.cost, state: 'refunded' };
   delete project._sim;
   addActivity(db, project, 'project_failed', 'El proceso falló', now);
-  if (refunded > 0) addActivity(db, project, 'tokens_refunded', 'Devolución de la reserva', now, { amount: refunded });
-  notify(db, project.workspace, { type: 'project_failed', title: `${project.title} no se pudo procesar`, body: refunded > 0 ? `Te devolvimos ${refunded} tokens.` : 'No se cobró nada.', project_id: project.id }, now);
+  const refunded = refundReservations(db, project, now);
+  notify(db, project.workspace, { type: 'project_failed', title: `${project.title} no se pudo procesar`, body: refunded > 0 ? `Te devolvimos ${formatTokens(refunded)}.` : 'No se cobró nada.', project_id: project.id }, now);
 }
 
 export function startRender(project: MockProject, now: number, sim: { failOneClip?: boolean } = {}): void {
@@ -263,9 +322,22 @@ function tickIngest(db: MockDb, project: MockProject, now: number): void {
   if (wait > 0 && time >= SIM.stageMs + wait) time -= wait;
   const step = Math.floor(time / SIM.stageMs);
 
+  // Like the backend: the finished stages with their times, and the one at `running` with its start alone.
+  const stageStart = (index: number) => sim.startedAt + SIM.queueMs + (index > 0 ? wait : 0) + index * SIM.stageMs;
+  const timingsAt = (running: number) =>
+    Object.fromEntries(
+      RUNNING_STAGE.slice(0, running + 1).map((name, index) => [
+        name,
+        index < running
+          ? { started_at: iso(stageStart(index)), finished_at: iso(stageStart(index) + SIM.stageMs), duration_s: SIM.stageMs / 1000 }
+          : { started_at: iso(stageStart(index)), finished_at: null, duration_s: null },
+      ]),
+    );
   if (sim.failAt) {
     const failStep = RUNNING_STAGE.indexOf(sim.failAt.stage);
     if (step > failStep) {
+      // The stage it fails at started, even when no tick saw it running.
+      project.stage_timings = timingsAt(failStep);
       project.pipeline_stage = FINISHED_STAGE[failStep] ?? 'uploaded';
       failProject(db, project, sim.failAt.code, now);
       return;
@@ -275,6 +347,7 @@ function tickIngest(db: MockDb, project: MockProject, now: number): void {
     const finished = FINISHED_STAGE[step] ?? 'uploaded';
     project.pipeline_stage = finished;
     project.pipeline_stage_status = stageStatusFor(finished, 'running');
+    project.stage_timings = timingsAt(step);
     if (step >= 2 && project._transcriptSeed === null) {
       project._transcriptSeed = Math.floor(sim.startedAt % 100_000);
       project.proxy_r2_key = `videos/proxy/${project.id}.mp4`;
@@ -334,7 +407,7 @@ function tickIngest(db: MockDb, project: MockProject, now: number): void {
   if (creation?.status === 'RESERVED') {
     settleReservation(db, creation.id, now);
     if (project.cost) project.cost = { ...project.cost, state: 'charged' };
-    addActivity(db, project, 'tokens_charged', 'Cobro del procesamiento', now, { amount: -creation.amount });
+    addActivity(db, project, 'tokens_charged', processingChargeLabel(db, creation.id), now, { amount: -creation.amount, transactionId: creation.id });
   }
   const count = Math.min(20, Math.max(1, project.metadata.max_clips ?? 8));
   const seedIndex = Math.floor(sim.startedAt % 9_000) + 500;
@@ -399,30 +472,109 @@ function tickRender(db: MockDb, project: MockProject, now: number): void {
   const single = project.project_type === 'single_edit';
   if (single && failed > 0) {
     // The whole-video edit is charged on delivery and refunded when the render fails.
-    let refunded = 0;
-    for (const id of project._reservations) refunded += releaseReservation(db, id, now);
+    const refunded = refundReservations(db, project, now);
     if (project.cost) project.cost = { ...project.cost, state: 'refunded' };
-    if (refunded > 0) addActivity(db, project, 'tokens_refunded', 'Devolución de la reserva', now, { amount: refunded });
-    notify(db, project.workspace, { type: 'project_failed', title: `${project.title} no se pudo generar`, body: `Te devolvimos ${refunded} tokens.`, project_id: project.id }, now);
+    notify(db, project.workspace, { type: 'project_failed', title: `${project.title} no se pudo generar`, body: refunded > 0 ? `Te devolvimos ${formatTokens(refunded)}.` : 'No se cobró nada.', project_id: project.id }, now);
     return;
   }
-  let charged = 0;
   let returned = 0;
   const delivered = project.clips.length > 0 ? (project.clips.length - failed) / project.clips.length : 1;
+  // One charge (and one refund) per reservation, like the backend: each says which transaction it settles.
+  const settled: Array<{ id: string; charged: number; returned: number; render: boolean; description: string }> = [];
   for (const id of project._reservations) {
     const transaction = db.transactions.find((item) => item.id === id);
     if (transaction?.status !== 'RESERVED') continue;
+    const render = transaction.category === 'render';
+    let back = 0;
     // The render of the clips that failed is not charged; the processing of the video is.
-    if (failed > 0 && transaction.category === 'render') returned += settleReservationPartially(db, id, transaction.amount * delivered, now);
+    if (failed > 0 && render) back = settleReservationPartially(db, id, transaction.amount * delivered, now);
     else settleReservation(db, id, now);
-    charged += transaction.amount;
+    returned += back;
+    const after = db.transactions.find((item) => item.id === id);
+    settled.push({ id, charged: after?.status === 'COMPLETED' ? after.amount : 0, returned: back, render, description: transaction.description });
   }
-  if (returned > 0) addActivity(db, project, 'tokens_refunded', 'Devolución por los clips que no se generaron', now, { amount: round2(returned) });
+  for (const item of settled) {
+    if (item.returned > 0) addActivity(db, project, 'tokens_refunded', 'Devolución por los clips que no se generaron', now, { amount: round2(item.returned), transactionId: item.id });
+  }
   if (project.cost) project.cost = { ...project.cost, state: 'charged' };
-  addActivity(db, project, 'render_finished', 'Terminó el render', now);
-  if (charged > 0) addActivity(db, project, 'tokens_charged', 'Cobro del procesamiento', now, { amount: -charged });
+  // Every clip failed and its render came back whole: it delivered nothing (project_activity.py · `_refunded_render_text`).
+  const renders = settled.filter((item) => item.render);
+  const nothing = renders.length > 0 && renders.every((item) => item.charged === 0 && item.returned > 0);
+  const back = renders.reduce((sum, item) => sum + item.returned, 0);
+  addActivity(db, project, 'render_finished', nothing ? `No se pudo renderizar: no se generó ningún clip. Te devolvimos ${formatTokens(round2(back))}.` : renderFinishedText(project), now);
+  for (const item of settled) {
+    if (item.charged > 0) addActivity(db, project, 'tokens_charged', item.render ? renderChargeLabel(item.description) : processingChargeLabel(db, item.id), now, { amount: -item.charged, transactionId: item.id });
+  }
   const ready = project.clips.length - failed;
-  notify(db, project.workspace, { type: 'render_finished', title: `${project.title}: terminó el render`, body: single ? 'Tu video está listo.' : `${ready} clips listos.`, project_id: project.id }, now);
+  notify(db, project.workspace, { type: 'render_finished', title: `${project.title}: terminó el render`, body: renderFinishedBody(ready, failed > 0, returned), project_id: project.id }, now);
+}
+
+const CLIP_RENDER_PREFIXES = [
+  ['Render de clip: ', 'renderizar'],
+  ['Reintento de clip: ', 'reintentar'],
+] as const;
+
+/** The title a reservation of one clip was written with (project_activity.py · `_clip_title`), or ''. */
+function clipRenderTitle(description: string): string {
+  for (const [prefix] of CLIP_RENDER_PREFIXES) {
+    if (description.startsWith(prefix)) return description.slice(prefix.length).trim();
+  }
+  return '';
+}
+
+/**
+ * What the charge of a render is called, like the backend (project_activity.py · `_purpose`): after its
+ * reservation ("Reserva por reintentar «Clip»" is charged as "Cobro por reintentar «Clip»"), so two charges
+ * of the same amount say which is which. The approval's is "the render".
+ */
+export function renderChargeLabel(description: string): string {
+  for (const [prefix, what] of CLIP_RENDER_PREFIXES) {
+    const title = description.startsWith(prefix) ? description.slice(prefix.length).trim() : '';
+    if (title) return `Cobro por ${what} «${title}»`;
+  }
+  if (description.startsWith('Render con otro estilo: ')) return 'Cobro por renderizar todo de nuevo';
+  if (description.startsWith('Render automático: ') || description.startsWith('Render sin revisar: ')) return 'Cobro por renderizar sin revisar';
+  return 'Cobro del render';
+}
+
+/**
+ * What the charge of the processing is called, like the backend (project_activity.py · `_REDISPATCH`):
+ * the one a re-dispatch reserved again («Reserva por volver a procesar») is charged as such.
+ */
+function processingChargeLabel(db: MockDb, transactionId: string): string {
+  const again = db.activity.some((item) => item._transaction === transactionId && item.type === 'tokens_reserved' && item.description === 'Reserva por volver a procesar');
+  return again ? 'Cobro por volver a procesar' : 'Cobro del procesamiento';
+}
+
+/** What `render_finished` says of a render that delivered something, like the backend (project_activity.py · `build_activity`): the clips the project has. */
+function renderFinishedText(project: MockProject): string {
+  const ready = project.clips.filter((clip) => clip.status === 'completed' || clip.status === 'published').length;
+  const failed = project.clips.filter((clip) => clip.status === 'failed').length;
+  if (project.project_type === 'single_edit') return failed > 0 ? 'El render del video falló' : 'Terminó el render del video';
+  const clips = plural(ready, 'clip listo', 'clips listos');
+  return failed > 0 ? `Terminó el render: ${clips} y ${failed} con error` : `Terminó el render: ${clips}`;
+}
+
+/**
+ * What `render_finished` says of a paid render that was returned whole, like the backend
+ * (project_activity.py · `_refunded_render_text`): it delivered nothing. The clips it was for that are
+ * delivered all the same are the ones the user had (given back as they were): all of them, "the clip(s)
+ * before stayed"; only some (the others were failed before it and still are), "the ones you had stayed".
+ */
+function refundedRenderText(project: MockProject, paid: PaidRender, description: string, returned: number): string {
+  const refund = `Te devolvimos ${formatTokens(round2(returned))}.`;
+  const single = project.project_type === 'single_edit';
+  const kept = paid.clipIds.filter((id) => ['completed', 'published'].includes(project.clips.find((clip) => clip.id === id)?.status ?? '')).length;
+  if (kept > 0 && kept === paid.clipIds.length) {
+    const what = single ? 'quedó el video anterior' : kept === 1 ? 'quedó el clip anterior' : 'quedaron los clips anteriores';
+    return `No se pudo volver a renderizar: ${what}. ${refund}`;
+  }
+  if (kept > 0) return `No se pudo volver a renderizar: ${kept === 1 ? 'quedó el clip que ya tenías' : 'quedaron los clips que ya tenías'}. ${refund}`;
+  // A retry is of a failed clip, and so is the render of one clip that ended failed: there was nothing to keep.
+  const clipFailed = paid.scope === 'clip' && paid.clipIds.some((id) => project.clips.find((clip) => clip.id === id)?.status === 'failed');
+  if (description.startsWith('Reintento de clip: ') || clipFailed) return `No se pudo renderizar el clip: sigue con error. ${refund}`;
+  if (single) return `El render del video falló. ${refund}`;
+  return `No se pudo renderizar: no se generó ningún clip. ${refund}`;
 }
 
 /**
@@ -454,20 +606,46 @@ function finishPaidRender(db: MockDb, project: MockProject, paid: PaidRender, no
   project.status = failed > 0 ? 'partial' : 'completed';
   project.pipeline_stage = failed > 0 ? 'partial' : 'completed';
   project.pipeline_stage_status = stageStatusFor('clips_selected', null);
+  // The close ends the step only if this render started it (`_metadata_with_render_finished`).
+  const running = project.stage_timings?.render_dispatched;
+  if (running?.started_at && running.duration_s === null) {
+    const started = new Date(running.started_at).getTime();
+    project.stage_timings = { ...project.stage_timings, render_dispatched: { started_at: running.started_at, finished_at: iso(now), duration_s: Math.max(0, (now - started) / 1000) } };
+  }
   const transaction = db.transactions.find((item) => item.id === paid.reservation);
   const amount = transaction?.status === 'RESERVED' ? transaction.amount : 0;
   const charge = reserved <= 0 || delivered >= reserved ? amount : round2(amount * (delivered / reserved));
   const returned = settleReservationPartially(db, paid.reservation, charge, now);
-  addActivity(db, project, 'render_finished', 'Terminó el render', now);
-  if (amount - returned > 0) addActivity(db, project, 'tokens_charged', 'Cobro del render', now, { amount: -round2(amount - returned) });
-  if (returned > 0) addActivity(db, project, 'tokens_refunded', 'Devolución por lo que no se generó', now, { amount: round2(returned) });
+  const description = transaction?.description ?? '';
+  // Returned whole: that render delivered nothing, whatever the project has from before.
+  const nothing = amount > 0 && returned >= amount;
+  // Charged in part with nothing left in error: what it could not generate got back the file it had (the bell's words).
+  const restored = !nothing && returned > 0 && failed === 0 && project.project_type !== 'single_edit';
+  // One `render_finished` per render, each with its own words: the render of one clip names it.
+  const clipTitle = paid.scope === 'clip' ? clipRenderTitle(description) : '';
+  const finished = nothing
+    ? refundedRenderText(project, paid, description, returned)
+    : clipTitle
+      ? `Terminó el render de «${clipTitle}»`
+      : restored
+        ? `No pudimos volver a generar todos los clips: los que ya tenías quedaron como estaban. Te devolvimos ${formatTokens(round2(returned))}.`
+        : renderFinishedText(project);
+  addActivity(db, project, 'render_finished', finished, now);
+  if (amount - returned > 0) addActivity(db, project, 'tokens_charged', renderChargeLabel(description), now, { amount: -round2(amount - returned), transactionId: paid.reservation });
+  if (returned > 0) addActivity(db, project, 'tokens_refunded', 'Devolución por lo que no se generó', now, { amount: round2(returned), transactionId: paid.reservation });
+  if (paid.scope === 'clip') {
+    // The render of one clip is not the project's (notifications/services.py · `notify_clip_render_finished`):
+    // delivered, it tells nobody; returned whole, the bell says what the activity says, word for word.
+    if (nothing) notify(db, project.workspace, { type: 'render_finished', title: `${project.title}: no se pudo renderizar un clip`, body: finished, project_id: project.id }, now);
+    return;
+  }
   notify(
     db,
     project.workspace,
     {
       type: 'render_finished',
       title: `${project.title}: terminó el render`,
-      body: delivered >= reserved ? 'Tus clips están listos.' : returned > 0 ? `Parte del render falló. Te devolvimos ${round2(returned)} tokens.` : 'Parte del render falló.',
+      body: renderFinishedBody(project.clips.length - failed, failed > 0, returned),
       project_id: project.id,
     },
     now,
@@ -483,10 +661,14 @@ const SEO_VARIANTS: Array<{ caption: (title: string) => string; hashtags: string
 
 function tickPosts(db: MockDb, now: number): void {
   for (const post of db.posts) {
-    // The beat: a scheduled post whose time arrived goes to the queue.
-    if (post.status === 'SCHEDULED' && new Date(post.publish_at).getTime() <= now && !post._sim) {
+    // The dispatcher: a scheduled post whose time arrived goes to the queue. "Publish now" is one of them too
+    // (the backend leaves it SCHEDULED and runs dispatch_scheduled_posts_batch right after the request): it keeps
+    // its clock and its fate. A post with no caption of its own waits for its AI text (waits_for_ai_text): it goes
+    // on the tick after the text lands.
+    const waitsForText = post.seo_status === 'pending' && (!post.caption || post.caption === post.generated_caption);
+    if (post.status === 'SCHEDULED' && new Date(post.publish_at).getTime() <= now && !waitsForText) {
       post.status = 'QUEUED';
-      post._sim = { startedAt: now };
+      post._sim = { ...post._sim, startedAt: post._sim?.startedAt ?? now };
     }
     if (!post._sim) continue;
     const elapsed = now - post._sim.startedAt;
@@ -499,9 +681,12 @@ function tickPosts(db: MockDb, now: number): void {
       const variant = SEO_VARIANTS[index] as (typeof SEO_VARIANTS)[number];
       post.generated_caption = variant.caption(post.clip.title);
       post.generated_hashtags = variant.hashtags;
-      // A regeneration replaces the text; the first generation only fills what is empty.
-      if (!post.caption || regen > 0) post.caption = post.generated_caption;
-      if (post.hashtags.length === 0 || regen > 0) post.hashtags = post.generated_hashtags;
+      // A regeneration replaces the text (unless the user saved theirs after asking); the first generation only
+      // fills what is empty. A part the user emptied over the AI's stays empty (`_cleared`).
+      const replaces = regen > 0 && !post._sim.keepText;
+      if (replaces) delete post._cleared;
+      if ((!post.caption && !post._cleared?.caption) || replaces) post.caption = post.generated_caption;
+      if ((post.hashtags.length === 0 && !post._cleared?.hashtags) || replaces) post.hashtags = post.generated_hashtags;
     }
     if (post.status !== 'QUEUED' && post.status !== 'PROCESSING') {
       if (post.seo_status !== 'pending') delete post._sim;
@@ -514,12 +699,9 @@ function tickPosts(db: MockDb, now: number): void {
     }
     post.updated_at = iso(now);
     if (post._sim.fails) {
-      post.status = 'FAILED';
       post.retry_count += 1;
-      post.error_log = 'AyrshareError: upstream rejected the media';
-      post.error_message = 'La red rechazó el video. Revisá que la cuenta siga conectada y volvé a intentarlo.';
-      post.error_code = 'media_rejected';
-      notify(db, post.workspace, { type: 'post_failed', title: 'No pudimos publicar un clip', body: post.clip.title, project_id: post.clip.project_id, post_id: post.id }, now);
+      failPublish(post, 'provider_rejected', 'ayrshare http=400 code=138');
+      notify(db, post.workspace, postFailedNotification(post), now);
     } else {
       post.status = 'PUBLISHED';
       post.post_url = `https://example.com/${post.platform.toLowerCase()}/post/${post.id.slice(0, 8)}`;
@@ -535,6 +717,23 @@ function tickPosts(db: MockDb, now: number): void {
   }
 }
 
+/** A payment was approved or rejected: for who started it, with the backend's texts. */
+function notifyPayment(db: MockDb, purchase: MockDb['purchases'][number], now: number): void {
+  if (!purchase._by) return;
+  const approved = purchase.status === 'approved';
+  const plan = purchase.plan_id ? db.plans.find((item) => item.id === purchase.plan_id)?.name : null;
+  const tokens = formatNumber(purchase.tokens);
+  const title = purchase.plan_id
+    ? approved
+      ? `Tu plan ahora es ${plan}`
+      : `No pudimos cobrar el plan ${plan}`
+    : approved
+      ? `Se acreditaron ${tokens} tokens`
+      : `No pudimos cobrar tu compra de ${tokens} tokens`;
+  const body = !approved ? 'No se cobró nada. Podés intentarlo de nuevo.' : purchase.plan_id ? 'El pago se aprobó.' : 'Tu compra se aprobó.';
+  notify(db, purchase.workspace, { type: approved ? 'payment_approved' : 'payment_rejected', title, body }, now, purchase._by);
+}
+
 function tickPurchases(db: MockDb, now: number): void {
   for (const purchase of db.purchases) {
     if (purchase.status !== 'pending' || purchase._settleAt === null || now < purchase._settleAt) continue;
@@ -543,6 +742,7 @@ function tickPurchases(db: MockDb, now: number): void {
     if (purchase._reject) {
       purchase.status = 'rejected';
       purchase.failure_reason = 'El banco rechazó el pago. Probá con otra tarjeta.';
+      notifyPayment(db, purchase, now);
       continue;
     }
     if (purchase.plan_id) {
@@ -554,6 +754,7 @@ function tickPurchases(db: MockDb, now: number): void {
         workspace.renews_at = iso(now + 30 * 24 * 3600 * 1000);
       }
       purchase.status = 'approved';
+      notifyPayment(db, purchase, now);
       continue;
     }
     const wallet = walletOf(db, purchase.workspace);
@@ -567,15 +768,18 @@ function tickPurchases(db: MockDb, now: number): void {
       wallet: wallet.id,
       created_by: null,
       amount: purchase.tokens,
+      reserved_amount: null,
       transaction_type: 'DEPOSIT',
       status: 'COMPLETED',
       description: `Compra de ${purchase.tokens} tokens`,
       created_at: iso(now),
+      settled_at: null,
       kind: 'purchase',
       created_by_detail: null,
       project: null,
       category: 'purchase',
     });
+    notifyPayment(db, purchase, now);
   }
 }
 

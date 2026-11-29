@@ -1,8 +1,12 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { http, HttpResponse } from 'msw';
+import { API_URL } from '@/api/config';
 import type { Plan } from '@/api/contracts/billing';
+import { server } from '@/api/mocks/server';
 import { loadDb, saveDb } from '@/api/mocks/state';
+import { formatDateTime } from '@/lib/format';
 import { BuyTokensScreen, parseTokenAmount } from './BuyTokensScreen';
 import { leaveTo } from './leave';
 import { movementConcept, signedAmount } from './movements';
@@ -62,6 +66,7 @@ const plan = (overrides: Partial<Plan>): Plan => ({
   allow_crossposting: true,
   has_seo_optimization: true,
   has_thumbnail_engine: false,
+  allow_social_accounts: true,
   base_discount_rate: 0.1,
   max_members: 10,
   is_active: true,
@@ -71,6 +76,30 @@ const plan = (overrides: Partial<Plan>): Plan => ({
   is_recommended: true,
   ...overrides,
 });
+
+/** A plan payment to Estudio waiting for its checkout, as the workspace left it. */
+const seedPendingPlanPayment = (id: string, extra?: (db: ReturnType<typeof loadDb>) => void) => () => {
+  const db = loadDb();
+  const workspace = db.workspaces[0];
+  const studio = db.plans.find((item) => item.name === 'Estudio');
+  if (!workspace || !studio) throw new Error('faltan datos');
+  db.purchases.push({
+    id,
+    workspace: workspace.id,
+    status: 'pending',
+    tokens: 0,
+    amount_usd: 129,
+    plan_id: studio.id,
+    checkout_url: `http://localhost:3000/dev/checkout?compra=${id}`,
+    failure_reason: null,
+    created_at: new Date().toISOString(),
+    balance_after: null,
+    _settleAt: null,
+    _reject: false,
+  });
+  extra?.(db);
+  saveDb(db);
+};
 
 describe('utilidades de Uso', () => {
   it('arma los meses del filtro y sus nombres', () => {
@@ -143,6 +172,13 @@ describe('utilidades de Uso', () => {
     expect(features.find((item) => item.key === 'crossposting')).toMatchObject({ included: false, availableIn: 'Pro' });
     expect(features.find((item) => item.key === 'watermark')).toMatchObject({ included: false, availableIn: 'Creador' });
     expect(features.find((item) => item.key === 'members')).toMatchObject({ included: true, value: '2' });
+    // Connecting networks: the paid plans. From a backend that does not send the flag yet, no row and no loss.
+    const gratis = { ...free, allow_social_accounts: false };
+    expect(planFeatures(gratis, [gratis, creator, pro]).find((item) => item.key === 'social')).toMatchObject({ included: false, availableIn: 'Creador' });
+    expect(planLosses(pro, gratis)).toContain('Conectar o reconectar redes (las conectadas siguen publicando)');
+    const older = { ...pro, allow_social_accounts: undefined };
+    expect(planFeatures(older, [older]).some((item) => item.key === 'social')).toBe(false);
+    expect(planLosses(pro, { ...free, allow_social_accounts: undefined })).not.toContain('Conectar o reconectar redes (las conectadas siguen publicando)');
   });
 });
 
@@ -162,6 +198,24 @@ describe('G1 · Resumen', () => {
     expect(await within(latest).findByText('Compra de 1.000 tokens')).toBeInTheDocument();
     expect(await screen.findByRole('img', { name: /Consumo por día en/ })).toBeInTheDocument();
     expect(screen.queryByText('Te queda poco saldo')).not.toBeInTheDocument();
+  });
+
+  it('con un pago de plan pendiente lo dice y lleva a Planes; sin uno, no', async () => {
+    const view = renderScreen(<UsageOverview />, { scenario: 'plan-con-checkout', prepare: seedPendingPlanPayment('66666666-6666-4666-8666-666666666666') });
+    const line = (await screen.findByText('Tenés un pago pendiente para pasar al plan Estudio.')).closest('[role="note"]') as HTMLElement;
+    expect(within(line).getByRole('link', { name: 'Ver en Planes' })).toHaveAttribute('href', '/uso/planes');
+    view.unmount();
+
+    renderScreen(<UsageOverview />, { scenario: 'plan-con-checkout' });
+    await screen.findByRole('region', { name: 'Plan actual' });
+    expect(screen.queryByText(/Tenés un pago pendiente/)).not.toBeInTheDocument();
+  });
+
+  it('a un Editor no le habla del pago del plan: no puede abrir Planes', async () => {
+    renderScreen(<UsageOverview />, { scenario: 'rol-editor', prepare: seedPendingPlanPayment('66666666-6666-4666-8666-666666666666') });
+    await screen.findByRole('region', { name: 'Saldo de tokens' });
+    await screen.findByText(/Los movimientos y los planes los ven/);
+    expect(screen.queryByText(/Tenés un pago pendiente/)).not.toBeInTheDocument();
   });
 
   it('con el navegador ya en diciembre (UTC) y el workspace todavía en noviembre, el mes es noviembre', async () => {
@@ -227,12 +281,35 @@ describe('G2 · Movimientos', () => {
     await user.click(screen.getByRole('button', { name: 'Exportar CSV' }));
     await waitFor(() => expect(download.downloadText).toHaveBeenCalledTimes(1));
     const [csv, filename] = download.downloadText.mock.calls[0] as [string, string];
-    expect(csv.split('\n')[0]).toBe('fecha,concepto,tipo,monto');
-    expect(csv).toContain('reserved');
-    expect(csv).not.toContain('charged');
-    // Lo reservado sale con el mismo signo que en la pantalla.
-    expect(csv.split('\n').slice(1).every((line) => line.split(',').pop()?.startsWith('-'))).toBe(true);
+    expect(csv.split('\n')[0]).toBe('fecha,concepto,proyecto,tipo,monto,estado,transaccion');
+    // One row per change of the balance: each open reservation took its amount.
+    expect(csv).toContain(',Reserva,');
+    expect(csv).toContain(',Reservado,');
+    expect(csv).not.toContain(',Cobrado,');
+    expect(csv.split('\n').slice(1).every((line) => line.split(',').at(-3)?.startsWith('-'))).toBe(true);
     expect(filename).toMatch(/^movimientos-\d{4}-\d{2}\.csv$/);
+  });
+
+  it('un cobro parcial dice cuánto devolvió y «Devuelto» lo suma', async () => {
+    const user = userEvent.setup();
+    renderScreen(<MovementsScreen />, {
+      prepare: () => {
+        const db = loadDb();
+        const charged = db.transactions
+          .filter((item) => item.kind === 'charged')
+          .sort((a, b) => (b.settled_at ?? b.created_at).localeCompare(a.settled_at ?? a.created_at))[0];
+        if (!charged) throw new Error('sin cobros');
+        // Reserved 15 more than it charged: commit_partial_reservation gave them back.
+        charged.reserved_amount = charged.amount + 15;
+        saveDb(db);
+      },
+    });
+    await screen.findByRole('table', { name: /Movimientos de/ });
+    await user.selectOptions(screen.getByLabelText('Filtrar por mes'), 'Todos los meses');
+    const table = await screen.findByRole('table', { name: 'Movimientos de todos los meses' });
+    expect(within(table).getByText('Devolvimos 15 de lo reservado')).toBeInTheDocument();
+    const totals = screen.getByRole('region', { name: 'Totales de todos los meses' });
+    expect(within(totals).getByText(/1 cobro parcial/)).toBeInTheDocument();
   });
 
   it('el día 1 los cobros de ayer quedan en el mes anterior y se llegan con el filtro de mes', async () => {
@@ -272,29 +349,56 @@ describe('G2 · Movimientos', () => {
 });
 
 describe('G3 · Planes', () => {
-  it('marca el plan actual; bajar muestra qué se pierde, queda programado y se puede cancelar', async () => {
+  it('marca el plan actual; bajar a otro plan pago se paga y se aplica al momento', async () => {
     const user = userEvent.setup();
     renderScreen(<PlansScreen />, { scenario: 'plan-estudio' });
     const current = await screen.findByRole('article', { name: 'Plan Estudio, tu plan' });
     expect(within(current).getAllByText('Tu plan').length).toBeGreaterThan(0);
+    expect(within(current).getByText(/vence el/)).toBeInTheDocument();
+    expect(within(screen.getByRole('article', { name: /^Plan Pro/ })).getByText('Se paga y se aplica al momento.')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Bajar a Pro' }));
     const dialog = await screen.findByRole('alertdialog', { name: '¿Bajar a Pro?' });
+    expect(within(dialog).getByText(/^Se paga USD 49 por mes y se aplica al momento, cuando se confirma el pago\. Lo que queda de tu período de Estudio \(hasta el .+\) no se descuenta\.$/)).toBeInTheDocument();
     // Pro and Estudio both allow 3 h (the upload ceiling): the duration is not lost.
     expect(within(dialog).queryByText(/^Videos de hasta/)).not.toBeInTheDocument();
     expect(within(dialog).getByText('Miembros: 10 (hoy 15)')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Bajar a Pro' }));
 
-    expect(await screen.findByText(/^Tu plan pasa a Pro el /, { selector: 'p' })).toBeInTheDocument();
+    expect(await screen.findByText('Listo: ya estás en el plan Pro.')).toBeInTheDocument();
+    expect(await screen.findByRole('article', { name: 'Plan Pro, tu plan' })).toBeInTheDocument();
+    expect(loadDb().workspaces[0]?.pending_plan).toBeNull();
+  });
+
+  it('bajar a Gratis muestra qué se pierde, queda programado para el fin del período y se puede cancelar', async () => {
+    const user = userEvent.setup();
+    renderScreen(<PlansScreen />, {
+      scenario: 'plan-estudio',
+      // Gratis has 2 seats: a team that fits in it.
+      prepare: () => {
+        const db = loadDb();
+        const keep = new Set(db.members.filter((item) => item.workspace === db.workspaces[0]?.id).slice(0, 2).map((item) => item.id));
+        db.members = db.members.filter((item) => item.workspace !== db.workspaces[0]?.id || keep.has(item.id));
+        saveDb(db);
+      },
+    });
+    await screen.findByRole('article', { name: 'Plan Estudio, tu plan' });
+    expect(within(screen.getByRole('article', { name: /^Plan Gratis/ })).getByText(/al fin del período/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Bajar a Gratis' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '¿Bajar a Gratis?' });
+    expect(within(dialog).getByText(/^El cambio se aplica el .+, al fin del período\. Hasta entonces seguís con Estudio\.$/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Bajar a Gratis' }));
+
+    expect(await screen.findByText(/^Tu plan pasa a Gratis el /, { selector: 'p' })).toBeInTheDocument();
     expect(screen.getByRole('article', { name: 'Plan Estudio, tu plan' })).toBeInTheDocument();
-    expect(within(screen.getByRole('article', { name: /^Plan Pro/ })).getByText('Próximo plan')).toBeInTheDocument();
+    expect(within(screen.getByRole('article', { name: /^Plan Gratis/ })).getByText('Próximo plan')).toBeInTheDocument();
     expect(loadDb().workspaces[0]?.pending_plan).not.toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'Seguir con Estudio' }));
     expect(await screen.findByText('Listo: seguís con el plan Estudio.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Próximo plan')).not.toBeInTheDocument());
     expect(loadDb().workspaces[0]?.pending_plan).toBeNull();
-    expect(screen.getByRole('button', { name: 'Bajar a Pro' })).toBeInTheDocument();
   });
 
   it('no deja bajar a un plan con menos lugares que los ocupados', async () => {
@@ -331,6 +435,239 @@ describe('G3 · Planes', () => {
     expect(vi.mocked(leaveTo).mock.calls[0]?.[0]).toMatch(/\/dev\/checkout\?compra=.+&volver=.+%2Fuso%2Fplanes$/);
     expect(screen.getByRole('article', { name: 'Plan Pro, tu plan' })).toBeInTheDocument();
     expect(loadDb().purchases[0]).toMatchObject({ status: 'pending', tokens: 0 });
+  });
+
+  it('un pago de plan sin terminar se avisa y «Seguir con» lo cancela', async () => {
+    const user = userEvent.setup();
+    renderScreen(<PlansScreen />, { scenario: 'plan-con-checkout' });
+    await screen.findByRole('article', { name: 'Plan Pro, tu plan' });
+    await user.click(screen.getByRole('button', { name: 'Subir a Estudio' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Subir a Estudio' }));
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledTimes(1));
+
+    // Back on Planes without paying: the payment is still waiting and the plan has not changed.
+    expect(await screen.findByText('Estás pasando al plan Estudio: falta el pago')).toBeInTheDocument();
+    // The expiry comes from the payment (`expires_at`), not from a fixed "24 h".
+    const expiresAt = loadDb().purchases[0] ? new Date(new Date(loadDb().purchases[0]!.created_at).getTime() + 24 * 3600 * 1000) : null;
+    if (!expiresAt) throw new Error('falta el pago');
+    expect(
+      screen.getByText(`Si ya lo pagaste, esperá a que se confirme. Si no, vence el ${formatDateTime(expiresAt)}. «Seguir con Pro» lo cancela.`),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Seguir con Pro' }));
+    expect(await screen.findByText('Listo: seguís con el plan Pro.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/falta el pago/)).not.toBeInTheDocument());
+    expect(loadDb().purchases[0]).toMatchObject({ status: 'rejected' });
+  });
+
+  it('mientras se confirma el pago al volver del checkout no ofrece «Seguir con»: podría estar pagado', async () => {
+    const PAYMENT_ID = '33333333-3333-4333-8333-333333333333';
+    navigation.search = `compra=${PAYMENT_ID}`;
+    renderScreen(<PlansScreen />, { scenario: 'plan-con-checkout', prepare: seedPendingPlanPayment(PAYMENT_ID) });
+
+    expect(await screen.findByText('Estamos confirmando el pago del plan.')).toBeInTheDocument();
+    expect(await screen.findByText('Estás pasando al plan Estudio: falta el pago')).toBeInTheDocument();
+    expect(screen.getByText(/^Si ya lo pagaste, esperá a que se confirme\. Si no, vence el [^.]+\.$/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Seguir con Pro' })).not.toBeInTheDocument();
+    expect(loadDb().purchases[0]).toMatchObject({ status: 'pending' });
+  });
+
+  it('si el pago se rechaza con Planes abierto, el aviso de pago pendiente se va junto con «Seguir con»', async () => {
+    const PAYMENT_ID = '55555555-5555-4555-8555-555555555555';
+    navigation.search = `compra=${PAYMENT_ID}`;
+    renderScreen(<PlansScreen />, {
+      scenario: 'plan-con-checkout',
+      prepare: seedPendingPlanPayment(PAYMENT_ID, (db) => {
+        const payment = db.purchases.find((item) => item.id === PAYMENT_ID);
+        if (payment) payment._reject = true;
+      }),
+    });
+    expect(await screen.findByText('Estamos confirmando el pago del plan.')).toBeInTheDocument();
+    expect(await screen.findByText('Estás pasando al plan Estudio: falta el pago')).toBeInTheDocument();
+
+    // The provider answers a few seconds later: the next read of the payment finds it rejected.
+    vi.setSystemTime(new Date(MID_MONTH.getTime() + 60_000));
+    expect(await screen.findByText('El pago no se completó. No se te cobró nada.', undefined, { timeout: 9000 })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/falta el pago/)).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Seguir con Pro' })).not.toBeInTheDocument();
+  }, 20_000);
+
+  /** The provider rejected the payment while this tab was not looking (the checkout was in another one). */
+  const rejectElsewhere = (id: string) => {
+    const db = loadDb();
+    const payment = db.purchases.find((item) => item.id === id);
+    if (!payment) throw new Error('falta el pago');
+    payment.status = 'rejected';
+    saveDb(db);
+  };
+
+  it('si el pago se rechazó en otra pestaña, al volver a esta el aviso se va sin esperar a que el dato envejezca', async () => {
+    const PAYMENT_ID = '77777777-7777-4777-8777-777777777777';
+    renderScreen(<PlansScreen />, { scenario: 'plan-con-checkout', prepare: seedPendingPlanPayment(PAYMENT_ID) });
+    expect(await screen.findByText('Estás pasando al plan Estudio: falta el pago')).toBeInTheDocument();
+
+    // The clock is pinned: what was read is as fresh as it gets, and still it is read again.
+    rejectElsewhere(PAYMENT_ID);
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(screen.queryByText(/falta el pago/)).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Seguir con Pro' })).not.toBeInTheDocument();
+  });
+
+  it('al volver a la pestaña (visibilitychange) también relee la suscripción', async () => {
+    const PAYMENT_ID = '77777777-7777-4777-8777-777777777778';
+    renderScreen(<PlansScreen />, { scenario: 'plan-con-checkout', prepare: seedPendingPlanPayment(PAYMENT_ID) });
+    expect(await screen.findByText('Estás pasando al plan Estudio: falta el pago')).toBeInTheDocument();
+
+    rejectElsewhere(PAYMENT_ID);
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+    await waitFor(() => expect(screen.queryByText(/falta el pago/)).not.toBeInTheDocument());
+  });
+
+  it('«Seguir con» sobre un pago que ya se rechazó en otro lado no muestra un error: la pantalla se pone al día', async () => {
+    const PAYMENT_ID = '88888888-8888-4888-8888-888888888888';
+    const user = userEvent.setup();
+    renderScreen(<PlansScreen />, { scenario: 'plan-con-checkout', prepare: seedPendingPlanPayment(PAYMENT_ID) });
+    expect(await screen.findByText('Estás pasando al plan Estudio: falta el pago')).toBeInTheDocument();
+
+    rejectElsewhere(PAYMENT_ID);
+    // The backend answers 409 `code: "nothing_to_cancel"`: the screen matches the code, not a text or a field.
+    await user.click(screen.getByRole('button', { name: 'Seguir con Pro' }));
+    await waitFor(() => expect(screen.queryByText(/falta el pago/)).not.toBeInTheDocument());
+    expect(screen.queryByText('Ya no hay nada pendiente para cancelar.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ya es tu plan actual.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/No pudimos cancelar/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Listo: seguís con/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(loadDb().purchases.find((item) => item.id === PAYMENT_ID)).toMatchObject({ status: 'rejected' });
+  });
+
+  /** The provider approved the payment while this tab was not looking: the plan is the one paid for. */
+  const approveElsewhere = (id: string) => {
+    const db = loadDb();
+    const payment = db.purchases.find((item) => item.id === id);
+    const workspace = db.workspaces.find((item) => item.id === payment?.workspace);
+    if (!payment?.plan_id || !workspace) throw new Error('falta el pago');
+    payment.status = 'approved';
+    payment.checkout_url = null;
+    workspace.subscription_plan = payment.plan_id;
+    workspace.pending_plan = null;
+    workspace.renews_at = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+    saveDb(db);
+  };
+
+  it('«Seguir con» en una pantalla vieja, con el pago ya aprobado en otro lado, no cambia el plan: muestra el plan de ahora', async () => {
+    const PAYMENT_ID = '99999999-9999-4999-8999-999999999999';
+    const user = userEvent.setup();
+    renderScreen(<PlansScreen />, { scenario: 'plan-con-checkout', prepare: seedPendingPlanPayment(PAYMENT_ID) });
+    expect(await screen.findByText('Estás pasando al plan Estudio: falta el pago')).toBeInTheDocument();
+
+    approveElsewhere(PAYMENT_ID);
+    // The tab never lost the focus: the screen still says Pro and offers to keep it.
+    await user.click(screen.getByRole('button', { name: 'Seguir con Pro' }));
+
+    expect(await screen.findByText('Tu plan cambió mientras tanto: ahora estás en el plan Estudio. No cancelamos nada.')).toBeInTheDocument();
+    expect(await screen.findByRole('article', { name: 'Plan Estudio, tu plan' })).toBeInTheDocument();
+    expect(screen.queryByText(/falta el pago/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Seguir con Pro' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Listo: seguís con/)).not.toBeInTheDocument();
+    // Nothing changed: no checkout for Pro, no new payment, nothing scheduled.
+    expect(leaveTo).not.toHaveBeenCalled();
+    const db = loadDb();
+    expect(db.purchases.filter((item) => item.plan_id).map((item) => [item.id, item.status])).toEqual([[PAYMENT_ID, 'approved']]);
+    expect(db.plans.find((item) => item.id === db.workspaces[0]?.subscription_plan)?.name).toBe('Estudio');
+    expect(db.workspaces[0]?.pending_plan).toBeNull();
+  });
+
+  it('«Seguir con» no cancela un pago que la pantalla no mostró: avisa y muestra el de ahora', async () => {
+    const PAYMENT_ID = '99999999-9999-4999-8999-999999999998';
+    const user = userEvent.setup();
+    renderScreen(<PlansScreen />, { scenario: 'plan-con-checkout', prepare: seedPendingPlanPayment(PAYMENT_ID) });
+    expect(await screen.findByText('Estás pasando al plan Estudio: falta el pago')).toBeInTheDocument();
+
+    // In another tab the person picked Creador: the Estudio payment was replaced by a new one.
+    const db = loadDb();
+    const shown = db.purchases.find((item) => item.id === PAYMENT_ID);
+    const creator = db.plans.find((item) => item.name === 'Creador');
+    if (!shown || !creator) throw new Error('faltan datos');
+    shown.status = 'rejected';
+    db.purchases.push({ ...shown, id: '99999999-9999-4999-8999-999999999997', status: 'pending', plan_id: creator.id, amount_usd: creator.price_usd_monthly });
+    saveDb(db);
+    await user.click(screen.getByRole('button', { name: 'Seguir con Pro' }));
+
+    expect(await screen.findByText(/^Mientras tanto cambió lo que estaba pendiente\. No cancelamos nada/)).toBeInTheDocument();
+    expect(await screen.findByText('Estás pasando al plan Creador: falta el pago')).toBeInTheDocument();
+    expect(screen.queryByText(/Listo: seguís con/)).not.toBeInTheDocument();
+    expect(loadDb().purchases.find((item) => item.plan_id === creator.id)).toMatchObject({ status: 'pending' });
+  });
+
+  it('mientras «Seguir con» espera su respuesta, «Subir a» y «Bajar a» no se pueden usar', async () => {
+    const PAYMENT_ID = '99999999-9999-4999-8999-999999999996';
+    const user = userEvent.setup();
+    renderScreen(<PlansScreen />, { scenario: 'plan-con-checkout', prepare: seedPendingPlanPayment(PAYMENT_ID) });
+    await screen.findByText('Estás pasando al plan Estudio: falta el pago');
+    let release = () => {};
+    const answered = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Holds the request, then lets the mock answer it (a resolver that returns nothing passes it on).
+    server.use(
+      http.post(`${API_URL}/api/v1/subscription/cancel-pending/`, async () => {
+        await answered;
+      }),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Seguir con Pro' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Subir a Estudio' })).toBeDisabled());
+    expect(screen.getByRole('button', { name: 'Bajar a Creador' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Bajar a Gratis' })).toBeDisabled();
+
+    release();
+    expect(await screen.findByText('Listo: seguís con el plan Pro.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Subir a Estudio' })).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Bajar a Creador' })).toBeEnabled();
+  });
+
+  it('otro rechazo de «Seguir con» sí se muestra como error', async () => {
+    const PAYMENT_ID = '88888888-8888-4888-8888-888888888889';
+    const user = userEvent.setup();
+    renderScreen(<PlansScreen />, { scenario: 'plan-con-checkout', prepare: seedPendingPlanPayment(PAYMENT_ID) });
+    await screen.findByText('Estás pasando al plan Estudio: falta el pago');
+    server.use(http.post(`${API_URL}/api/v1/subscription/cancel-pending/`, () => HttpResponse.json({ detail: 'Error' }, { status: 500 })));
+    await user.click(screen.getByRole('button', { name: 'Seguir con Pro' }));
+    expect(await screen.findByText('No pudimos cancelar el cambio')).toBeInTheDocument();
+    expect(screen.queryByText(/Listo: seguís con/)).not.toBeInTheDocument();
+  });
+
+  it('sin volver del checkout de ese pago, «Seguir con» sigue a la vista', async () => {
+    navigation.search = 'compra=44444444-4444-4444-8444-444444444444';
+    renderScreen(<PlansScreen />, {
+      scenario: 'plan-con-checkout',
+      prepare: seedPendingPlanPayment('33333333-3333-4333-8333-333333333333'),
+    });
+
+    expect(await screen.findByText('Estás pasando al plan Estudio: falta el pago')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Seguir con Pro' })).toBeInTheDocument();
+  });
+
+  it('con una bajada programada y un pago de plan sin terminar, avisa que «Seguir con» cancela los dos', async () => {
+    const user = userEvent.setup();
+    renderScreen(<PlansScreen />, {
+      scenario: 'plan-con-checkout',
+      prepare: seedPendingPlanPayment('33333333-3333-4333-8333-333333333333', (db) => {
+        const workspace = db.workspaces[0];
+        const free = db.plans.find((item) => item.name === 'Gratis');
+        if (!workspace || !free) throw new Error('faltan datos');
+        workspace.pending_plan = { id: free.id, effective_at: new Date(Date.now() + 10 * 24 * 3600 * 1000).toISOString() };
+      }),
+    });
+
+    expect(await screen.findByText(/^Tu plan pasa a Gratis el /, { selector: 'p' })).toBeInTheDocument();
+    // One banner, the downgrade's: it says the payment goes too.
+    expect(screen.queryByText(/falta el pago/)).not.toBeInTheDocument();
+    expect(screen.getByText(/«Seguir con Pro» también cancela el pago pendiente del plan Estudio\.$/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Seguir con Pro' }));
+    expect(await screen.findByText('Listo: seguís con el plan Pro.')).toBeInTheDocument();
+    expect(loadDb().workspaces[0]?.pending_plan).toBeNull();
+    expect(loadDb().purchases[0]).toMatchObject({ status: 'rejected' });
   });
 
   it('al volver del checkout avisa si el plan cambió o si el pago no salió', async () => {

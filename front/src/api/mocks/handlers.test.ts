@@ -19,8 +19,9 @@ import { API_URL } from '../config';
 import { setActiveWorkspaceId, setTokens } from '../session';
 import { mockedEndpointIds } from './http';
 import { USER_IDS, WORKSPACE_IDS } from './seed';
+import { NETWORK_DISPLAY } from './publish-errors';
 import { server } from './server';
-import { SIM, tick } from './sim';
+import { reservationStateOf, serveActivity, SIM, tick } from './sim';
 import { applyScenario, loadDb, mockTokens, saveDb } from './state';
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
@@ -80,12 +81,35 @@ describe('mocks', () => {
     expect(wallet.reservations.length).toBeGreaterThan(0);
     await apiCall(billing.getUsage, { query: {} });
     expect((await apiCall(billing.listTransactions, { query: { kind: 'purchase' } })).results.every((item) => item.kind === 'purchase')).toBe(true);
-    expect(await apiCall(billing.exportTransactions, { query: {} })).toContain('fecha,concepto,tipo,monto');
+    expect(await apiCall(billing.exportTransactions, { query: {} })).toContain('fecha,concepto,proyecto,tipo,monto');
     expect((await apiCall(billing.listTokenPackages)).packages).toHaveLength(3);
 
     const list = await apiCall(projects.listProjects, { query: { status_group: 'to_review' } });
     expect(list.results).toHaveLength(1);
-    expect(list.status_counts?.all).toBe(8);
+    expect(list.status_counts).toEqual({ all: 8, in_progress: 3, to_review: 1, ready: 3, failed: 1 });
+    // As the backend: the counts follow the search, never the filter or the page; a group that does not exist is a 400.
+    const searched = await apiCall(projects.listProjects, { query: { search: '  VLOG ', status_group: 'failed', page_size: 1 } });
+    expect(searched).toMatchObject({ count: 0, results: [], status_counts: { all: 1, ready: 1, failed: 0 } });
+    // A row is the project without the transcript and the selection log (plain fetch: the client would drop
+    // what the schema does not name); the detail keeps them.
+    const rawList = (await (await fetch(`${API_URL}/api/v1/projects/`, { headers: { Authorization: `Bearer ${mockTokens(USER_IDS.lucia).access}` } })).json()) as {
+      results: Array<{ id: string; metadata: Record<string, unknown> }>;
+    };
+    expect(rawList.results).toHaveLength(8);
+    for (const row of rawList.results) {
+      expect(row).not.toHaveProperty('transcript_data');
+      expect(row).not.toHaveProperty('ai_rationale_log');
+      expect(row.metadata).not.toHaveProperty('full_text');
+    }
+    const rawDetail = (await (await fetch(`${API_URL}/api/v1/projects/${list.results[0]?.id}/`, { headers: { Authorization: `Bearer ${mockTokens(USER_IDS.lucia).access}` } })).json()) as Record<string, unknown>;
+    expect(rawDetail).toHaveProperty('transcript_data');
+    expect(rawDetail).toHaveProperty('ai_rationale_log');
+    // (Plain fetch again: the client does not let such a query out.)
+    for (const query of ['status_group=archived', 'ordering=-title']) {
+      const response = await fetch(`${API_URL}/api/v1/projects/?${query}`, { headers: { Authorization: `Bearer ${mockTokens(USER_IDS.lucia).access}` } });
+      expect([query, response.status]).toEqual([query, 400]);
+    }
+    expect((await fail(apiCall(projects.listProjects, { query: { page: 9 } }))).data).toEqual({ detail: 'Página inválida.' });
     const project = list.results[0];
     if (!project) throw new Error('falta el proyecto para revisar');
     const detail = await apiCall(projects.getProject, { params: { id: project.id } });
@@ -103,7 +127,33 @@ describe('mocks', () => {
     expect(posts.results.length).toBe(8);
     expect((await apiCall(notifications.listNotifications)).unread_count).toBe(2);
     expect((await apiCall(system.getSystemStatus)).maintenance).toBe(false);
-    expect((await apiCall(workspaces.getInvitation, { params: { token: 'vencida' } })).status).toBe('expired');
+    expect((await apiCall(workspaces.getInvitation, { body: { token: 'valida' } })).status).toBe('pending');
+    // Like the backend: an expired, a used and an unknown link are the same 404.
+    for (const token of ['vencida', 'usada', 'no-existe']) {
+      const gone = await fail(apiCall(workspaces.getInvitation, { body: { token } }));
+      expect([gone.status, gone.message]).toEqual([404, 'Esta invitación no existe o ya no sirve.']);
+    }
+  });
+
+  it('notificaciones: leer una o todas solo toca las propias del workspace activo, como el backend', async () => {
+    const before = await apiCall(notifications.listNotifications);
+    const first = before.results.find((item) => item.read_at === null);
+    if (!first) throw new Error('falta una notificación sin leer');
+
+    // From another workspace of the same person it does not exist, and "read all" there leaves it alone.
+    setActiveWorkspaceId(WORKSPACE_IDS.canal);
+    expect((await fail(apiCall(notifications.markNotificationRead, { params: { id: first.id } }))).status).toBe(404);
+    await apiCall(notifications.markAllNotificationsRead);
+    setActiveWorkspaceId(WORKSPACE_IDS.estudio);
+    expect((await apiCall(notifications.listNotifications)).unread_count).toBe(before.unread_count);
+
+    const read = await apiCall(notifications.markNotificationRead, { params: { id: first.id } });
+    expect(read.read_at).not.toBeNull();
+    // Reading it again keeps the first time.
+    expect((await apiCall(notifications.markNotificationRead, { params: { id: first.id } })).read_at).toBe(read.read_at);
+    expect((await apiCall(notifications.listNotifications)).unread_count).toBe(before.unread_count - 1);
+    await apiCall(notifications.markAllNotificationsRead);
+    expect((await apiCall(notifications.listNotifications)).unread_count).toBe(0);
   });
 
   it('crea un proyecto, lo procesa, se aprueba, se renderiza y se cobra', async () => {
@@ -114,11 +164,22 @@ describe('mocks', () => {
     expect(created.cost_details.tokens_reserved).toBe(270);
     expect(created.status).toBe('uploaded');
     expect((await apiCall(billing.getWallet)).available_balance).toBe(before.available_balance - 270);
+    /** [type, amount, reservation_state] of the token items of the activity, oldest first. */
+    const movements = async () =>
+      (await apiCall(projects.getProjectActivity, { params: { id: created.id } }))
+        .filter((item) => item.amount !== null)
+        .reverse()
+        .map((item) => [item.type, item.amount, item.reservation_state]);
+    expect(await movements()).toEqual([['tokens_reserved', -270, 'reserved']]);
 
     advance(SIM.queueMs + SIM.stageMs * 1.5);
     let project = await apiCall(projects.getProject, { params: { id: created.id } });
     expect(project.status).toBe('ingesting');
     expect(project.pipeline_stage).toBe('audio_extracted');
+    // The stage that is running has its start and no duration; the finished one, both.
+    expect(project.stage_timings?.transcribed).toMatchObject({ finished_at: null, duration_s: null });
+    expect(project.stage_timings?.transcribed?.started_at).toEqual(expect.any(String));
+    expect(project.stage_timings?.audio_extracted?.duration_s).toBe(SIM.stageMs / 1000);
 
     advance(SIM.stageMs * 4);
     project = await apiCall(projects.getProject, { params: { id: created.id } });
@@ -143,6 +204,43 @@ describe('mocks', () => {
     const after = await apiCall(billing.getWallet);
     expect(after.reserved_balance).toBe(before.reserved_balance);
     expect(after.available_balance).toBe(before.available_balance - 270 - approved.final_cost);
+    // Each reservation says how it ended, read from its transaction, and so does its charge.
+    expect(await movements()).toEqual([
+      ['tokens_reserved', -270, 'charged'],
+      ['tokens_charged', -270, 'charged'],
+      ['tokens_reserved', -approved.final_cost, 'charged'],
+      ['tokens_charged', -approved.final_cost, 'charged'],
+    ]);
+  });
+
+  it('la actividad dice cómo terminó cada reserva: cobrada en parte, devuelta o desconocida', () => {
+    expect(reservationStateOf({ status: 'RESERVED', amount: 20, reserved_amount: 20 })).toBe('reserved');
+    expect(reservationStateOf({ status: 'COMPLETED', amount: 20, reserved_amount: 20 })).toBe('charged');
+    expect(reservationStateOf({ status: 'COMPLETED', amount: 20, reserved_amount: null })).toBe('charged');
+    expect(reservationStateOf({ status: 'COMPLETED', amount: 8, reserved_amount: 12 })).toBe('partially_charged');
+    expect(reservationStateOf({ status: 'FAILED', amount: 20, reserved_amount: 20 })).toBe('refunded');
+
+    signIn('estudio-norte');
+    const db = loadDb();
+    const project = db.projects[0];
+    const transaction = db.transactions.find((item) => item.status === 'RESERVED' || item.status === 'COMPLETED');
+    if (!project || !transaction) throw new Error('faltan datos');
+    Object.assign(transaction, { status: 'COMPLETED', amount: 8, reserved_amount: 12 });
+    const base = { project: project.id, actor: null, created_at: '2026-11-27T10:00:00Z', description: 'x' };
+    db.activity = [
+      { ...base, id: 'a', type: 'tokens_reserved', amount: -12, _transaction: transaction.id },
+      { ...base, id: 'b', type: 'tokens_refunded', amount: 4, _transaction: transaction.id },
+      // Not a token item, a transaction that is gone, and an item of no known transaction: served as they are.
+      { ...base, id: 'c', type: 'render_finished', amount: null, _transaction: transaction.id },
+      { ...base, id: 'd', type: 'tokens_charged', amount: -8, _transaction: 'gone' },
+      { ...base, id: 'e', type: 'tokens_reserved', amount: -5 },
+    ];
+    const served = Object.fromEntries(serveActivity(db, project.id).map((item) => [item.id, item]));
+    expect(served.a?.reservation_state).toBe('partially_charged');
+    expect(served.b?.reservation_state).toBe('partially_charged');
+    for (const id of ['c', 'd', 'e']) expect(served[id]).not.toHaveProperty('reservation_state');
+    // What is only for the mock never leaves it.
+    expect(Object.values(served).some((item) => '_transaction' in item || 'project' in item)).toBe(false);
   });
 
   it('los errores de subida y del pipeline llegan como en el backend', async () => {
@@ -151,6 +249,10 @@ describe('mocks', () => {
     expect((await fail(upload('no-video.mp4'))).fieldErrors.source_file?.[0]).toMatch(/no es un video válido/);
     expect((await fail(upload('muy-chico.mp4'))).fieldErrors.source_file?.[0]).toMatch(/demasiado baja/);
     expect((await fail(upload('notas.txt'))).fieldErrors.source_file?.[0]).toMatch(/Solo se permiten archivos de video/);
+    // Over the cap: a 413 with its code and the cap of /pricing/, before anything is reserved.
+    const heavy = await fail(upload('muy-pesado.mp4'));
+    expect(heavy.status).toBe(413);
+    expect(heavy.data).toEqual({ error: 'El archivo pesa más de 2 GB, el máximo que podemos recibir.', code: 'file_too_large', limit_bytes: 2 * 1024 ** 3 });
     expect((await fail(upload('largo-20min.mp4', { project_type: 'single_edit' }))).fieldErrors.project_type?.[0]).toMatch(/hasta 10 min/);
     expect((await fail(apiCall(projects.createProject, { body: { video_url: 'https://youtu.be/abc', project_type: 'single_edit' } }))).fieldErrors.project_type?.[0]).toMatch(/subí el archivo/);
     expect((await fail(apiCall(projects.createProjectFromPrompt, { body: { video_url: 'https://youtu.be/abc', prompt: ' ' } }))).fieldErrors.prompt).toBeTruthy();
@@ -161,6 +263,14 @@ describe('mocks', () => {
     expect(project.status).toBe('failed');
     expect(project.pipeline_error_code).toBe('AINoSpeechDetectedError');
     expect(project.cost?.state).toBe('refunded');
+    // The reservation that came back and its refund say so: the screen shows −N and +N, never a lone +N.
+    const tokens = (await apiCall(projects.getProjectActivity, { params: { id: failing.id } })).filter((item) => item.amount !== null);
+    expect(tokens.map((item) => [item.type, item.reservation_state]).sort()).toEqual([
+      ['tokens_refunded', 'refunded'],
+      ['tokens_reserved', 'refunded'],
+    ]);
+    expect(tokens.reduce((sum, item) => sum + (item.amount ?? 0), 0)).toBe(0);
+    expect(project.stage_timings && Object.values(project.stage_timings).filter((timing) => timing.duration_s === null && timing.finished_at)).toHaveLength(1);
 
     const waiting = await upload('demanda-5min.mp4');
     advance(SIM.queueMs + SIM.stageMs * 1.2);
@@ -234,12 +344,36 @@ describe('mocks', () => {
 
   it('una invitación se acepta con la sesión iniciada (el token viaja aunque el endpoint sea público)', async () => {
     signIn('estudio-norte', 'nuevo');
-    const accepted = await apiCall(workspaces.acceptInvitation, { params: { token: 'con-cuenta' }, body: {} });
+    const accepted = await apiCall(workspaces.acceptInvitation, { body: { token: 'con-cuenta' } });
     expect(accepted.tokens).toBeNull();
     expect((await apiCall(users.getMe)).workspaces.map((workspace) => workspace.name)).toContain('Estudio Norte');
-    // Without a session the same invitation asks to sign in.
+    // Used once: the link is dead for everybody, with the backend's 410 and code.
+    const used = await fail(apiCall(workspaces.acceptInvitation, { body: { token: 'con-cuenta' } }));
+    expect([used.status, used.code]).toEqual([410, 'invitation_invalid']);
+    expect((await fail(apiCall(workspaces.getInvitation, { body: { token: 'con-cuenta' } }))).status).toBe(404);
+  });
+
+  it('una invitación es de su email: sin sesión pide entrar, y otra cuenta no la acepta', async () => {
     signIn('estudio-norte', null);
-    expect((await fail(apiCall(workspaces.acceptInvitation, { params: { token: 'con-cuenta' }, body: {} }))).status).toBe(401);
+    expect((await fail(apiCall(workspaces.acceptInvitation, { body: { token: 'con-cuenta' } }))).status).toBe(401);
+    signIn('estudio-norte', 'lucia');
+    const other = await fail(apiCall(workspaces.acceptInvitation, { body: { token: 'con-cuenta' } }));
+    expect([other.status, other.code]).toEqual([403, 'invitation_email_mismatch']);
+    expect((await apiCall(workspaces.getInvitation, { body: { token: 'con-cuenta' } })).status).toBe('pending');
+  });
+
+  it('invitar no dice de quién es la cuenta, y reenviar cambia el link', async () => {
+    signIn('estudio-norte', 'lucia');
+    // sofia@ejemplo.com has an account: the pending row still comes without `user`.
+    const { invited } = await apiCall(workspaces.inviteMembers, { params: { id: WORKSPACE_IDS.estudio }, body: { emails: ['nadie@ejemplo.com'], role: 'editor' } });
+    expect(invited[0]?.user).toBeNull();
+    const db = loadDb();
+    const before = db.invitations.find((item) => item.member === invited[0]?.id)?.token ?? '';
+    await apiCall(workspaces.resendInvitation, { params: { id: WORKSPACE_IDS.estudio, memberId: invited[0]?.id ?? '' } });
+    expect((await fail(apiCall(workspaces.getInvitation, { body: { token: before } }))).status).toBe(404);
+    const after = loadDb().invitations.find((item) => item.member === invited[0]?.id)?.token ?? '';
+    expect(after).not.toBe(before);
+    expect((await apiCall(workspaces.getInvitation, { body: { token: after } })).email).toBe('nadie@ejemplo.com');
   });
 
   it('probe-link reconoce solo los hosts exactos del backend', async () => {
@@ -306,6 +440,115 @@ describe('mocks', () => {
     expect(bulk.code).toBe('crossposting');
   });
 
+  it('workspaces: como el backend, el rol es el del workspace de la ruta y el dueño solo cambia al transferir', async () => {
+    const id = WORKSPACE_IDS.estudio;
+    // A new workspace: the user is its owner and the wallet starts empty; the name is trimmed.
+    const created = await apiCall(workspaces.createWorkspace, { body: { name: '  Canal nuevo  ' } });
+    expect(created).toMatchObject({ name: 'Canal nuevo', owner: USER_IDS.lucia, role: 'owner' });
+    expect((await apiCall(users.getMe)).workspaces.find((item) => item.id === created.id)?.available_balance).toBe(0);
+    expect((await fail(apiCall(workspaces.createWorkspace, { body: { name: '   ' } }))).fieldErrors.name?.[0]).toBe('Escribí un nombre para el espacio.');
+    expect((await apiCall(workspaces.listWorkspaces)).at(-1)?.id).toBe(created.id);
+
+    // The owner's row: never demoted or removed through members.
+    const { members } = await apiCall(workspaces.listMembers, { params: { id } });
+    const owner = members.find((member) => member.role === 'owner');
+    const other = members.find((member) => member.status === 'active' && member.role !== 'owner' && member.user);
+    if (!owner || !other?.user) throw new Error('faltan miembros');
+    expect((await fail(apiCall(workspaces.updateMember, { params: { id, memberId: owner.id }, body: { role: 'viewer' } }))).fieldErrors.role?.[0]).toBe('No se puede cambiar el rol del dueño.');
+    expect((await fail(apiCall(workspaces.removeMember, { params: { id, memberId: owner.id } }))).message).toBe('No se puede quitar al dueño del workspace.');
+    expect((await fail(apiCall(workspaces.removeMember, { params: { id, memberId: created.id } }))).status).toBe(404);
+
+    // Delete: the exact name, and an empty workspace goes.
+    expect((await fail(apiCall(workspaces.deleteWorkspace, { params: { id: created.id }, body: { confirm_name: 'canal nuevo' } }))).fieldErrors.confirm_name?.[0]).toBe('El nombre no coincide.');
+    await apiCall(workspaces.deleteWorkspace, { params: { id: created.id }, body: { confirm_name: 'Canal nuevo' } });
+    expect((await fail(apiCall(workspaces.getWorkspace, { params: { id: created.id } }))).status).toBe(404);
+
+    // Transfer: not to oneself; the previous owner stays as Admin and stops being able to transfer or delete.
+    expect((await fail(apiCall(workspaces.transferWorkspace, { params: { id }, body: { new_owner_id: USER_IDS.lucia } }))).status).toBe(400);
+    const transferred = await apiCall(workspaces.transferWorkspace, { params: { id }, body: { new_owner_id: other.user.id } });
+    expect(transferred).toMatchObject({ owner: other.user.id, role: 'admin' });
+    const denied = await fail(apiCall(workspaces.transferWorkspace, { params: { id }, body: { new_owner_id: USER_IDS.lucia } }));
+    expect(denied.status).toBe(403);
+    // The backend's sentence, with no `code`.
+    expect(denied.code).toBeUndefined();
+    expect(denied.message).toBe('Solo el dueño del espacio puede hacer esto.');
+  });
+
+  it('borrar un workspace: nunca con publicaciones saliendo, con un pago en curso, con saldo ni si es el único', async () => {
+    const id = WORKSPACE_IDS.estudio;
+    const name = (await apiCall(workspaces.getWorkspace, { params: { id } })).name;
+    const remove = () => fail(apiCall(workspaces.deleteWorkspace, { params: { id }, body: { confirm_name: name } }));
+    const edit = (change: (db: ReturnType<typeof loadDb>) => void) => {
+      const db = loadDb();
+      change(db);
+      saveDb(db);
+    };
+    // Nothing processing, one post going out.
+    edit((db) => {
+      db.projects = db.projects.filter((project) => project.workspace !== id || !['uploaded', 'ingesting', 'rendering'].includes(project.status));
+      const post = db.posts.find((item) => item.workspace === id);
+      if (!post) throw new Error('falta una publicación');
+      post.status = 'PROCESSING';
+      for (const wallet of db.wallets) if (wallet.workspace === id) Object.assign(wallet, { available_balance: 120.5, reserved_balance: 0 });
+    });
+    expect((await remove()).code).toBe('posts_in_flight');
+    // Once none is going out (the simulation would send a due SCHEDULED one, so they end as drafts), a payment
+    // waiting for its provider stops it: its row is what the confirmation settles.
+    const purchaseId = '7d1f3a52-6c1e-4b8a-9f0d-2e5c8b4a1f00';
+    edit((db) => {
+      for (const post of db.posts) if (post.workspace === id && ['SCHEDULED', 'QUEUED', 'PROCESSING'].includes(post.status)) post.status = 'DRAFT';
+      db.purchases.push({
+        id: purchaseId,
+        workspace: id,
+        status: 'pending',
+        tokens: 1000,
+        plan_id: null,
+        amount_usd: 10,
+        checkout_url: `http://localhost:3000/dev/checkout?compra=${purchaseId}`,
+        failure_reason: null,
+        created_at: new Date().toISOString(),
+        balance_after: null,
+        _settleAt: null,
+        _reject: false,
+      });
+    });
+    const paying = await remove();
+    expect([paying.status, paying.code, paying.message]).toEqual([409, 'payment_pending', 'Hay un pago en curso: terminalo, o esperá a que venza (24 h después de abrirlo).']);
+    // Once it is settled (here, rejected), the tokens stop it.
+    edit((db) => {
+      for (const purchase of db.purchases) if (purchase.id === purchaseId) Object.assign(purchase, { status: 'rejected', checkout_url: null });
+    });
+    const balance = await remove();
+    expect(balance.code).toBe('balance_left');
+    expect(balance.message).toBe('Quedan 120.5 tokens en este espacio y no se pueden recuperar después de borrarlo. Usalos o escribinos antes de borrarlo.');
+    // No other workspace to work in: that comes first, whatever else holds (the tokens are still there).
+    edit((db) => {
+      db.workspaces = db.workspaces.filter((workspace) => workspace.id === id);
+      db.members = db.members.filter((member) => member.workspace === id);
+    });
+    expect((await remove()).code).toBe('last_workspace');
+    expect(loadDb().workspaces.map((workspace) => workspace.id)).toEqual([id]);
+  });
+
+  it('crear workspaces: hasta 10 propios', async () => {
+    const owned = loadDb().workspaces.filter((workspace) => workspace.owner === USER_IDS.lucia).length;
+    for (let number = owned; number < 10; number += 1) await apiCall(workspaces.createWorkspace, { body: { name: `Espacio ${number}` } });
+    const refused = await fail(apiCall(workspaces.createWorkspace, { body: { name: 'Uno más' } }));
+    expect(refused.status).toBe(409);
+    expect(refused.code).toBe('workspace_limit');
+  });
+
+  it('borrar un workspace: nunca con proyectos en proceso', async () => {
+    signIn('todos-los-estados');
+    const me = await apiCall(users.getMe);
+    const mine = me.workspaces.find((item) => item.id === me.active_workspace_id);
+    if (!mine || mine.role !== 'owner') throw new Error('falta el workspace propio');
+    const busy = await fail(apiCall(workspaces.deleteWorkspace, { params: { id: mine.id }, body: { confirm_name: mine.name } }));
+    expect(busy.status).toBe(409);
+    expect(busy.code).toBe('project_processing');
+    await expect(apiCall(workspaces.getWorkspace, { params: { id: mine.id } })).resolves.toBeTruthy();
+  });
+
   it('los roles se aplican: el Lector no crea ni ve movimientos; el Editor no administra', async () => {
     signIn('rol-lector', 'diego');
     expect((await apiCall(users.getMe)).workspaces[0]?.role).toBe('viewer');
@@ -325,6 +568,15 @@ describe('mocks', () => {
     if (!foreign || !own) throw new Error('faltan proyectos');
     // An Editor deletes only their own projects.
     expect((await fail(apiCall(projects.deleteProject, { params: { id: foreign.id } }))).status).toBe(403);
+    // Nor with a publication of one of its clips going out right now: the same 409 as deleting that clip.
+    const uploading = loadDb().posts.find((post) => post.clip.project_id === own.id && post.status === 'PROCESSING');
+    if (!uploading) throw new Error('falta la publicación que se está subiendo');
+    const busy = await fail(apiCall(projects.deleteProject, { params: { id: own.id } }));
+    expect([busy.status, busy.code, busy.message]).toEqual([409, 'post_processing', 'Una publicación de este proyecto se está subiendo: esperá a que termine para borrarlo.']);
+    expect((await fail(apiCall(clips.deleteClip, { params: { id: uploading.video_clip } }))).code).toBe('post_processing');
+    const db = loadDb();
+    for (const post of db.posts) if (post.id === uploading.id) post.status = 'PUBLISHED';
+    saveDb(db);
     await expect(apiCall(projects.deleteProject, { params: { id: own.id } })).resolves.toBeUndefined();
   });
 
@@ -359,10 +611,14 @@ describe('mocks', () => {
     expect((await fail(apiCall(social.createPost, { body: { video_clip: clip.id, platform: 'YOUTUBE_SHORTS' } }))).code).toBe('account_not_connected');
     expect((await fail(apiCall(social.createPost, { body: { video_clip: clip.id, platform: 'TIKTOK' } }))).fieldErrors.tiktok).toBeTruthy();
 
+    // Like the backend, the AI text of a post of the same clip and network is reused instead of asked for again.
+    const hadText = loadDb().posts.some((item) => item.video_clip === clip.id && item.platform === 'INSTAGRAM_REELS' && item.generated_caption);
     const post = await apiCall(social.createPost, { body: { video_clip: clip.id, platform: 'INSTAGRAM_REELS', caption: 'Mirá esto' } });
-    expect(post.status).toBe('QUEUED');
-    expect(post.seo_status).toBe('pending');
-    expect((await fail(apiCall(social.updatePost, { params: { id: post.id }, body: { caption: 'Tarde' } }))).status).toBe(409);
+    // Like the backend: "publish now" is SCHEDULED for now, and the beat queues it (here, on the next request).
+    expect(post.status).toBe('SCHEDULED');
+    expect(post.seo_status).toBe(hadText ? 'ready' : 'pending');
+    const late = await fail(apiCall(social.updatePost, { params: { id: post.id }, body: { caption: 'Tarde' } }));
+    expect([late.status, late.code]).toEqual([409, 'post_in_flight']);
     advance(SIM.postQueuedMs + SIM.postProcessingMs + 1000);
     const published = await apiCall(social.getPost, { params: { id: post.id } });
     expect(published.status).toBe('PUBLISHED');
@@ -384,6 +640,108 @@ describe('mocks', () => {
     await apiCall(billing.getTokenPurchase, { params: { id: rejected.id } });
     advance(SIM.purchaseMs + 500);
     expect((await apiCall(billing.getTokenPurchase, { params: { id: rejected.id } })).status).toBe('rejected');
+  });
+
+  it('el checkout de prueba con billing en el backend: simulate liquida en el momento y una vez', async () => {
+    const purchase = await apiCall(billing.createTokenPurchase, { body: { custom_tokens: 2500, return_url: 'http://localhost:3000/uso/comprar/resultado' } });
+    expect(purchase.plan_id).toBeNull();
+    const approved = await apiCall(billing.simulatePurchase, { params: { id: purchase.id }, body: { approved: true } });
+    expect(approved).toMatchObject({ status: 'approved', checkout_url: null, balance_after: 4860 + 2500 });
+    // Settled already: answered as it is, nothing credited twice.
+    expect((await apiCall(billing.simulatePurchase, { params: { id: purchase.id }, body: { approved: false } })).status).toBe('approved');
+    expect((await apiCall(billing.getWallet)).available_balance).toBe(4860 + 2500);
+    expect((await fail(apiCall(billing.createTokenPurchase, { body: { custom_tokens: 1_000_001, return_url: 'http://localhost:3000/uso/comprar/resultado' } }))).fieldErrors.custom_tokens).toEqual(['El máximo es 1.000.000 tokens por compra.']);
+  });
+
+  it('planes: bajar sin período pagado se aplica al momento; la misma subida con pago reusa su checkout', async () => {
+    const plans = await apiCall(billing.listPlans);
+    const plan = (name: string) => plans.find((item) => item.name === name)?.id ?? '';
+    const db = loadDb();
+    const workspace = db.workspaces.find((item) => item.id === WORKSPACE_IDS.estudio);
+    if (!workspace) throw new Error('falta el workspace');
+    workspace.renews_at = null;
+    saveDb(db);
+    const down = await apiCall(billing.changePlan, { body: { plan_id: plan('Creador') } });
+    expect(down.applied).toBe('now');
+    expect(down.subscription.plan.name).toBe('Creador');
+
+    signIn('plan-con-checkout');
+    const first = await apiCall(billing.changePlan, { body: { plan_id: plan('Estudio'), return_url: 'http://localhost:3000/uso/planes' } });
+    const again = await apiCall(billing.changePlan, { body: { plan_id: plan('Estudio'), return_url: 'http://localhost:3000/uso/planes' } });
+    expect(again.checkout_url).toBe(first.checkout_url);
+    expect(loadDb().purchases.filter((item) => item.plan_id && item.status === 'pending')).toHaveLength(1);
+    // Keeping the current plan cancels the upgrade that waits for its payment.
+    const kept = await apiCall(billing.changePlan, { body: { plan_id: plan('Pro') } });
+    expect(kept.applied).toBe('now');
+    expect(loadDb().purchases.find((item) => item.plan_id)?.status).toBe('rejected');
+    expect((await fail(apiCall(billing.changePlan, { body: { plan_id: plan('Pro') } }))).code).toBe('nothing_to_cancel');
+  });
+
+  it('planes: «Seguir con» cancela solo lo que la pantalla mostró y nunca cambia el plan', async () => {
+    signIn('plan-con-checkout');
+    const plans = await apiCall(billing.listPlans);
+    const plan = (name: string) => plans.find((item) => item.name === name)?.id ?? '';
+    const started = await apiCall(billing.changePlan, { body: { plan_id: plan('Estudio'), return_url: 'http://localhost:3000/uso/planes' } });
+    const payment = started.subscription.pending_payment;
+    if (!payment) throw new Error('falta el pago');
+    const before = JSON.stringify(loadDb().purchases);
+    // A stale screen that still shows another plan, or a payment that is no longer the one waiting: 409, nothing changes.
+    const stale = await fail(apiCall(billing.cancelPending, { body: { current_plan_id: plan('Gratis'), payment_id: payment.id } }));
+    expect([stale.status, stale.code, stale.message]).toEqual([409, 'plan_changed', 'Tu plan cambió mientras tanto: ahora estás en el plan Pro. No cancelamos nada.']);
+    const unseen = await fail(apiCall(billing.cancelPending, { body: { current_plan_id: plan('Pro'), payment_id: '99999999-9999-4999-8999-999999999999' } }));
+    expect([unseen.status, unseen.code]).toEqual([409, 'pending_changed']);
+    expect(JSON.stringify(loadDb().purchases)).toBe(before);
+    expect((await fail(apiCall(billing.cancelPending, { body: { current_plan_id: plan('Pro') } }))).status).toBe(400);
+
+    const kept = await apiCall(billing.cancelPending, { body: { current_plan_id: plan('Pro'), payment_id: payment.id } });
+    expect([kept.subscription.plan.name, kept.subscription.pending_payment]).toEqual(['Pro', null]);
+    expect(loadDb().purchases.find((item) => item.id === payment.id)).toMatchObject({ status: 'rejected', failure_reason: 'Elegiste seguir con tu plan antes de pagar este.' });
+    const again = await fail(apiCall(billing.cancelPending, { body: { current_plan_id: plan('Pro'), payment_id: payment.id } }));
+    expect([again.status, again.code]).toEqual([409, 'nothing_to_cancel']);
+    expect(loadDb().purchases.filter((item) => item.plan_id)).toHaveLength(1);
+  });
+
+  it('planes: todo plan pago es una compra, y mientras una bajada espera nadie entra pasado sus lugares', async () => {
+    const db = loadDb();
+    const pro = db.plans.find((item) => item.name === 'Pro');
+    if (!pro) throw new Error('faltan datos');
+    // Same price, listed later: still a purchase that applies at once (no checkout scenario here).
+    db.plans.push({ ...pro, id: '44444444-4444-4444-8444-444444444444', name: 'Pro Plus', sort_order: 9, is_recommended: false });
+    // A second free plan with 5 seats: only a free plan waits for the end of the period.
+    db.plans.push({ ...pro, id: '55555555-5555-4555-8555-555555555555', name: 'Libre', price_usd_monthly: 0, sort_order: 0, is_recommended: false, max_members: 5 });
+    saveDb(db);
+    const lateral = await apiCall(billing.changePlan, { body: { plan_id: '44444444-4444-4444-8444-444444444444' } });
+    expect(lateral.applied).toBe('now');
+    expect(lateral.subscription.plan.name).toBe('Pro Plus');
+    const free = await apiCall(billing.changePlan, { body: { plan_id: '55555555-5555-4555-8555-555555555555' } });
+    expect(free.applied).toBe('period_end');
+    // Miembros shows the seats inviting checks, and why.
+    const members = await apiCall(workspaces.listMembers, { params: { id: WORKSPACE_IDS.estudio } });
+    expect([members.max_members, members.seats_used]).toEqual([5, 4]);
+    expect(members.limited_by).toEqual({ reason: 'pending_plan', plan_name: 'Libre', effective_at: free.subscription.pending_plan?.effective_at });
+    // Libre has 5 seats and 4 are taken: one more fits, the next does not.
+    await apiCall(workspaces.inviteMembers, { params: { id: WORKSPACE_IDS.estudio }, body: { emails: ['quinta@estudionorte.com'], role: 'viewer' } });
+    const refused = await fail(apiCall(workspaces.inviteMembers, { params: { id: WORKSPACE_IDS.estudio }, body: { emails: ['sexta@estudionorte.com'], role: 'viewer' } }));
+    expect(refused.code).toBe('seats_exceeded');
+    expect(refused.message).toMatch(/^Tu plan pasa a 'Libre' el .* y ese plan permite 5 miembros/);
+  });
+
+  it('planes: mientras un pago de plan espera su checkout, nadie entra pasado los lugares de ese plan', async () => {
+    signIn('plan-con-checkout');
+    const plans = await apiCall(billing.listPlans);
+    const creator = plans.find((item) => item.name === 'Creador');
+    if (!creator) throw new Error('falta Creador');
+    // Pro with 4 seats in use; Creador has 5.
+    expect((await apiCall(workspaces.listMembers, { params: { id: WORKSPACE_IDS.estudio } })).limited_by).toBeNull();
+    expect((await apiCall(billing.changePlan, { body: { plan_id: creator.id, return_url: 'http://localhost:3000/uso/planes' } })).checkout_url).toBeTruthy();
+    // Miembros shows the seats inviting checks, and why.
+    const members = await apiCall(workspaces.listMembers, { params: { id: WORKSPACE_IDS.estudio } });
+    expect([members.max_members, members.seats_used]).toEqual([5, 4]);
+    expect(members.limited_by).toEqual({ reason: 'pending_payment', plan_name: 'Creador', effective_at: null });
+    await apiCall(workspaces.inviteMembers, { params: { id: WORKSPACE_IDS.estudio }, body: { emails: ['quinta@estudionorte.com'], role: 'viewer' } });
+    const refused = await fail(apiCall(workspaces.inviteMembers, { params: { id: WORKSPACE_IDS.estudio }, body: { emails: ['sexta@estudionorte.com'], role: 'viewer' } }));
+    expect(refused.code).toBe('seats_exceeded');
+    expect(refused.message).toBe("Estás pasando al plan 'Creador', que permite 5 miembros. Hay un pago en curso: terminalo, o elegí «Seguir con Pro» en Planes para cancelarlo.");
   });
 
   it('la sesión: login, credenciales incorrectas, email sin verificar y sesión vencida', async () => {
@@ -436,6 +794,29 @@ describe('mocks', () => {
     const copy = await apiCall(brandKits.duplicateBrandKit, { params: { id: other.id } });
     expect(copy.name).toBe(`Copia de ${other.name}`);
     expect(copy.is_default).toBe(false);
+    // Later copies are numbered.
+    const second = await apiCall(brandKits.duplicateBrandKit, { params: { id: other.id } });
+    expect(second.name).toBe(`Copia 2 de ${other.name}`);
+    await apiCall(brandKits.deleteBrandKit, { params: { id: second.id } });
+    // As the backend: every file of the copy is its own (another name), and the rest is the same.
+    const withFiles = kits.find((kit) => kit.watermark_logo && kit.primary_font);
+    if (!withFiles) throw new Error('falta un kit con archivos');
+    const twin = await apiCall(brandKits.duplicateBrandKit, { params: { id: withFiles.id } });
+    for (const field of ['primary_font', 'secondary_font', 'watermark_logo', 'intro_video', 'outro_video'] as const) {
+      if (withFiles[field] === null) expect(twin[field]).toBeNull();
+      else {
+        expect(twin[field]).not.toBe(withFiles[field]);
+        // The folder of the copy, the same file name: no storage suffix.
+        expect(twin[field]?.split('/').slice(0, -1)).toEqual([...(withFiles[field]?.split('/').slice(0, -1) ?? []), twin.id]);
+        expect(twin[field]?.split('/').pop()).toBe(withFiles[field]?.split('/').pop());
+      }
+    }
+    expect({ ...twin, id: '', name: '', user: null, created_at: '', is_default: false, primary_font: null, secondary_font: null, watermark_logo: null, intro_video: null, outro_video: null }).toEqual({
+      ...withFiles, id: '', name: '', user: null, created_at: '', is_default: false, primary_font: null, secondary_font: null, watermark_logo: null, intro_video: null, outro_video: null,
+    });
+    // Unmarking the default leaves the workspace without one, and creating a kit does not make it default.
+    await apiCall(brandKits.updateBrandKit, { params: { id: other.id }, body: { is_default: false } });
+    expect((await apiCall(brandKits.listBrandKits)).filter((kit) => kit.is_default)).toEqual([]);
     await apiCall(brandKits.deleteBrandKit, { params: { id: copy.id } });
     expect((await fail(apiCall(brandKits.createBrandKit, { body: { name: 'Malo', primary_color: '#FFFFFF' } }).then(() => apiCall(brandKits.getBrandKit, { params: { id: copy.id } })))).status).toBe(404);
   });
@@ -447,6 +828,79 @@ describe('mocks', () => {
     expect((await apiCall(system.getSystemStatus)).maintenance_window).not.toBeNull();
     // Everything else answers 503, which is what puts the app on the maintenance page.
     expect((await fail(apiCall(projects.listProjects, { query: {} }))).status).toBe(503);
+  });
+});
+
+describe('mocks · «una publicación falló» en la campana (apps/notifications/services.py)', () => {
+  const failures = async () => (await apiCall(notifications.listNotifications)).results.filter((item) => item.type === 'post_failed');
+
+  it('el ejemplo sembrado y una publicación que falla dicen el clip, la red y qué pasó, y llevan a la publicación', async () => {
+    signIn('estudio-norte');
+    const seeded = loadDb().posts.find((post) => post.status === 'FAILED');
+    if (!seeded) throw new Error('falta la publicación fallida');
+    expect((await failures()).map((item) => [item.title, item.body, item.post_id, item.project_id])).toEqual([
+      [`${seeded.clip.title}: no se pudo publicar en ${NETWORK_DISPLAY[seeded.platform]}`, seeded.error_message, seeded.id, seeded.clip.project_id],
+    ]);
+
+    const db = loadDb();
+    const queued = db.posts.find((post) => post.status === 'QUEUED');
+    if (!queued) throw new Error('falta la publicación en cola');
+    queued._sim = { startedAt: Date.now(), fails: true };
+    saveDb(db);
+    advance(SIM.postQueuedMs + SIM.postProcessingMs + 1);
+
+    const [newest] = await failures();
+    expect([newest?.title, newest?.body, newest?.post_id, newest?.read_at]).toEqual([
+      `${queued.clip.title}: no se pudo publicar en ${NETWORK_DISPLAY[queued.platform]}`,
+      `${NETWORK_DISPLAY[queued.platform]} rechazó la publicación. Revisá el video y el texto, y reintentá.`,
+      queued.id,
+      null,
+    ]);
+  });
+
+  it('al desconectar una red: una publicación avisa como cualquier falla; varias, una sola vez', async () => {
+    signIn('estudio-norte');
+    const going = (platform: string) => loadDb().posts.filter((post) => post.platform === platform && (post.status === 'SCHEDULED' || post.status === 'QUEUED'));
+    const before = (await failures()).length;
+    const db = loadDb();
+    const [first, second] = db.posts.filter((post) => post.status === 'SCHEDULED' || post.status === 'QUEUED');
+    if (!first || !second) throw new Error('faltan publicaciones por salir');
+    // Two on one network, none on the others.
+    for (const post of db.posts) if (post.status === 'SCHEDULED' || post.status === 'QUEUED') post.status = 'DRAFT';
+    first.status = 'SCHEDULED';
+    first.platform = 'TIKTOK';
+    second.status = 'QUEUED';
+    second.platform = 'TIKTOK';
+    for (const account of db.socialAccounts) if (account.workspace === WORKSPACE_IDS.estudio) account.status = 'connected';
+    saveDb(db);
+    expect(going('TIKTOK')).toHaveLength(2);
+
+    await apiCall(social.disconnectSocialAccount, { params: { platform: 'TIKTOK' } });
+
+    const after = await failures();
+    expect(after).toHaveLength(before + 1);
+    expect([after[0]?.title, after[0]?.body, after[0]?.post_id, after[0]?.project_id]).toEqual([
+      'Se desconectó TikTok: 2 publicaciones no van a salir',
+      'Reconectá la cuenta de TikTok y reintentalas desde Publicaciones.',
+      null,
+      null,
+    ]);
+
+    // One post on another network: its own notification, with its link.
+    const again = loadDb();
+    const third = again.posts.find((post) => post.id === first.id);
+    if (!third) throw new Error('falta la publicación');
+    third.status = 'SCHEDULED';
+    third.platform = 'INSTAGRAM_REELS';
+    saveDb(again);
+    await apiCall(social.disconnectSocialAccount, { params: { platform: 'INSTAGRAM_REELS' } });
+
+    const [single] = await failures();
+    expect([single?.title, single?.body, single?.post_id]).toEqual([
+      `${first.clip.title}: no se pudo publicar en Instagram Reels`,
+      'La cuenta de Instagram Reels no está conectada. Conectala y reintentá.',
+      first.id,
+    ]);
   });
 });
 
@@ -543,6 +997,37 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     expect(after.clips.find((clip) => clip.id === failed.id)?.status).toBe('failed');
     expect(transaction(retried.transaction_id)).toMatchObject({ status: 'FAILED', kind: 'released' });
     expect((await apiCall(billing.getWallet)).available_balance).toBeCloseTo(before.available_balance, 2);
+    // Actividad does not say the render finished: nothing was generated, and it says what came back.
+    const feed = await apiCall(projects.getProjectActivity, { params: { id: project.id } });
+    const finished = feed.filter((item) => item.type === 'render_finished')[0];
+    expect(finished?.description).toMatch(/^No se pudo renderizar el clip: sigue con error\. Te devolvimos [\d.,]+ tokens?\.$/);
+  });
+
+  it('un render de clip que falla dice en Actividad que quedó el clip anterior, y el cobro de cada render dice de cuál es', async () => {
+    edit('Vlog Mendoza', (item, db) => {
+      db.posts = db.posts.filter((post) => post.clip.project_id !== item.id);
+    });
+    const project = projectByTitle('Vlog Mendoza');
+    const [first, second] = project.clips.filter((clip) => clip.status === 'completed' || clip.status === 'published');
+    if (!first || !second) throw new Error('faltan clips entregados');
+    const activity = async () => await apiCall(projects.getProjectActivity, { params: { id: project.id } });
+
+    // One clip rendered again and delivered: its charge is named after it.
+    await apiCall(clips.renderClip, { params: { id: second.id } });
+    advance(SIM.clipMs * 2);
+    expect((await activity()).filter((item) => item.type === 'tokens_charged')[0]?.description).toBe(`Cobro por renderizar «${second.title}»`);
+
+    // Another one whose new render fails: it keeps the file it had and everything comes back.
+    const paid = await apiCall(clips.renderClip, { params: { id: first.id } });
+    edit('Vlog Mendoza', (item) => {
+      for (const clip of item.clips) if (clip.id === first.id) clip._renderFails = true;
+    });
+    advance(SIM.clipMs * 2);
+    expect(transaction(paid.transaction_id)).toMatchObject({ status: 'FAILED' });
+    const after = await apiCall(projects.getProject, { params: { id: project.id } });
+    expect(after.clips.find((clip) => clip.id === first.id)?.status).toBe(first.status);
+    const finished = (await activity()).filter((item) => item.type === 'render_finished')[0];
+    expect(finished?.description).toMatch(/^No se pudo volver a renderizar: quedó el clip anterior\. Te devolvimos [\d.,]+ tokens?\.$/);
   });
 
   it('se cobra por lo entregado: de un render de todos los clips, lo que falló vuelve y el clip conserva lo que tenía', async () => {
@@ -572,6 +1057,113 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     const kept = after.clips.find((clip) => clip.id === loser.id);
     expect([kept?.status, kept?.s3_object_key]).toEqual([loser.status, loser.s3_object_key]);
     expect(after.editing_style).toBe('hormozi');
+    // Actividad says what the bell says: not every clip was generated again, and what came back.
+    expect(finishedText(await activityOf(project.id))).toMatch(/^No pudimos volver a generar todos los clips: los que ya tenías quedaron como estaban\. Te devolvimos [\d.,]+ tokens?\.$/);
+  });
+
+  const activityOf = async (id: string) => await apiCall(projects.getProjectActivity, { params: { id } });
+  const finishedText = (feed: Awaited<ReturnType<typeof activityOf>>) => feed.filter((item) => item.type === 'render_finished')[0]?.description;
+  const failEveryRender = (title: string) =>
+    edit(title, (item) => {
+      for (const clip of item.clips) clip._renderFails = true;
+    });
+
+  it('renderizar todo de nuevo en un proyecto parcial, si falla entero, dice que quedaron los clips que ya tenías', async () => {
+    const project = projectByTitle('Charla en la UTN');
+    const delivered = project.clips.filter((clip) => clip.status === 'completed' || clip.status === 'published');
+    expect(delivered.length).toBeGreaterThan(1);
+    expect(project.clips.some((clip) => clip.status === 'failed')).toBe(true);
+    edit('Charla en la UTN', (item, db) => {
+      db.posts = db.posts.filter((post) => post.clip.project_id !== item.id);
+    });
+    const paid = await apiCall(projects.rerenderProject, { params: { id: project.id }, body: { editing_style: 'hormozi' } });
+    failEveryRender('Charla en la UTN');
+    advance(SIM.clipMs * (project.clips.length + 2));
+    expect(transaction(paid.transaction_id)).toMatchObject({ status: 'FAILED' });
+    const after = await apiCall(projects.getProject, { params: { id: project.id } });
+    expect(after.status).toBe('partial');
+    expect(finishedText(await activityOf(project.id))).toMatch(/^No se pudo volver a renderizar: quedaron los clips que ya tenías\. Te devolvimos [\d.,]+ tokens?\.$/);
+  });
+
+  it('un video completo que vuelve a fallar dice que el render del video falló, y uno entregado conserva el anterior', async () => {
+    signIn('todos-los-estados', 'martin');
+    const broken = projectByTitle('Video completo que no se pudo generar');
+    const first = await apiCall(projects.rerenderProject, { params: { id: broken.id }, body: {} });
+    failEveryRender('Video completo que no se pudo generar');
+    advance(SIM.clipMs * 3);
+    expect(transaction(first.transaction_id)).toMatchObject({ status: 'FAILED' });
+    expect(finishedText(await activityOf(broken.id))).toMatch(/^El render del video falló\. Te devolvimos [\d.,]+ tokens?\.$/);
+
+    const done = projectByTitle('Video sin voz, editado sin subtítulos');
+    const second = await apiCall(projects.rerenderProject, { params: { id: done.id }, body: {} });
+    failEveryRender('Video sin voz, editado sin subtítulos');
+    advance(SIM.clipMs * 3);
+    expect(transaction(second.transaction_id)).toMatchObject({ status: 'FAILED' });
+    expect(finishedText(await activityOf(done.id))).toMatch(/^No se pudo volver a renderizar: quedó el video anterior\. Te devolvimos [\d.,]+ tokens?\.$/);
+  });
+
+  it('una aprobación cuyos clips fallan todos no dice que terminó el render; una que entrega dice cuántos clips', async () => {
+    const review = projectByTitle('Podcast Ep. 42');
+    expect(review.status).toBe('awaiting_approval');
+    const segments = review.clips.slice(0, 2).map((clip) => ({ start: clip.start_time, end: clip.end_time, clip_id: clip.id }));
+    const approved = await apiCall(projects.approvePaperEdit, { params: { id: review.id }, body: { approved_segments: segments } });
+    failEveryRender('Podcast Ep. 42');
+    advance(SIM.clipMs * 4);
+    const after = await apiCall(projects.getProject, { params: { id: review.id } });
+    expect(after.clips.map((clip) => clip.status)).toEqual(['failed', 'failed']);
+    expect(transaction(approved.transaction_id)).toMatchObject({ status: 'FAILED' });
+    expect(finishedText(await activityOf(review.id))).toMatch(/^No se pudo renderizar: no se generó ningún clip\. Te devolvimos [\d.,]+ tokens?\.$/);
+
+    // The retry of one of them is delivered: the project has one ready and one in error.
+    const failed = after.clips[0];
+    if (!failed) throw new Error('falta el clip');
+    await apiCall(clips.retryClip, { params: { id: failed.id } });
+    advance(SIM.clipMs * 2);
+    // The render of one clip names it; the approval's item is still there, as it was.
+    const texts = (await activityOf(review.id)).filter((item) => item.type === 'render_finished').map((item) => item.description);
+    expect(texts[0]).toBe(`Terminó el render de «${failed.title}»`);
+    expect(texts[1]).toMatch(/^No se pudo renderizar: no se generó ningún clip\./);
+    expect(texts).toHaveLength(2);
+  });
+
+  it('el render de un solo clip no avisa en la campana si sale bien; si falla, la campana dice lo mismo que Actividad', async () => {
+    edit('Vlog Mendoza', (item, db) => {
+      db.posts = db.posts.filter((post) => post.clip.project_id !== item.id);
+    });
+    const project = projectByTitle('Vlog Mendoza');
+    const [first, second] = project.clips.filter((clip) => clip.status === 'completed' || clip.status === 'published');
+    if (!first || !second) throw new Error('faltan clips entregados');
+    const bell = async () => (await apiCall(notifications.listNotifications)).results.filter((item) => item.project_id === project.id && item.type === 'render_finished');
+    const before = await bell();
+    const rendersBefore = (await activityOf(project.id)).filter((item) => item.type === 'render_finished').length;
+
+    // Delivered: Actividad has its item, the bell nothing new (never «N clips listos» again).
+    await apiCall(clips.renderClip, { params: { id: second.id } });
+    advance(SIM.clipMs * 2);
+    expect(finishedText(await activityOf(project.id))).toBe(`Terminó el render de «${second.title}»`);
+    expect(await bell()).toEqual(before);
+
+    // Failed: one notice, with the words of Actividad and without the clip's title.
+    await apiCall(clips.renderClip, { params: { id: first.id } });
+    edit('Vlog Mendoza', (item) => {
+      for (const clip of item.clips) if (clip.id === first.id) clip._renderFails = true;
+    });
+    advance(SIM.clipMs * 2);
+    const said = finishedText(await activityOf(project.id));
+    expect(said).toMatch(/^No se pudo volver a renderizar: quedó el clip anterior\. Te devolvimos [\d.,]+ tokens?\.$/);
+    const after = await bell();
+    expect(after).toHaveLength(before.length + 1);
+    expect([after[0]?.title, after[0]?.body]).toEqual([`${project.title}: no se pudo renderizar un clip`, said]);
+    // One item per render: the two of this test, and the ones the project had.
+    expect((await activityOf(project.id)).filter((item) => item.type === 'render_finished')).toHaveLength(rendersBefore + 2);
+
+    // Every clip again is the project's render: the bell tells it as always.
+    edit('Vlog Mendoza', (item) => {
+      for (const clip of item.clips) delete clip._renderFails;
+    });
+    await apiCall(projects.rerenderProject, { params: { id: project.id }, body: {} });
+    advance(SIM.clipMs * (project.clips.length + 2));
+    expect((await bell())[0]?.title).toBe(`${project.title}: terminó el render`);
   });
 
   it('sin saldo el reintento responde 402 con lo que hacía falta y no cambia nada', async () => {
@@ -619,6 +1211,11 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     expect([reopened.status, reopened.pipeline_error_code]).toEqual(['ingesting', '']);
     const late = await fail(apiCall(projects.redispatchProject, { params: { id: project.id } }));
     expect([late.status, late.code]).toEqual([409, 'not_failed']);
+    // Its clips are chosen: the processing reserved again is charged, and the charge says it is the re-dispatch's.
+    advance(SIM.stageMs * 6);
+    expect(transaction(resumed.cost_details?.transaction_id ?? '')).toMatchObject({ status: 'COMPLETED' });
+    const charges = (await apiCall(projects.getProjectActivity, { params: { id: project.id } })).filter((item) => item.type === 'tokens_charged');
+    expect(charges.map((item) => item.description)).toEqual(['Cobro por volver a procesar']);
   });
 
   it('re-despachar: sin saldo 402; moderación, ingesta sin encolar y un proyecto que no falló, 409 con su código', async () => {
@@ -698,5 +1295,83 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     await apiCall(clips.retryClip, { params: { id: failed.id } });
     const error = await fail(apiCall(clips.deleteClip, { params: { id: ready.id } }));
     expect([error.status, error.code]).toEqual([409, 'project_rendering']);
+  });
+
+  /** A kit of the project's workspace other than the one it has. */
+  const otherKit = (project: ReturnType<typeof projectByTitle>) => {
+    const kit = loadDb().brandKits.find((item) => item.workspace === project.workspace && item.id !== project.brand_kit);
+    if (!kit) throw new Error('falta otro brand kit');
+    return kit;
+  };
+  const withoutPosts = (title: string) =>
+    edit(title, (item, db) => {
+      db.posts = db.posts.filter((post) => post.clip.project_id !== item.id);
+    });
+
+  it('un rerender que solo cambia el brand kit responde 400 brand_kit_not_rendered: no reserva ni guarda nada', async () => {
+    withoutPosts('Vlog Mendoza');
+    const project = projectByTitle('Vlog Mendoza');
+    const kit = otherKit(project);
+    const movements = loadDb().transactions.length;
+    const wallet = await apiCall(billing.getWallet);
+
+    for (const body of [{ brand_kit: kit.id }, { brand_kit: null }, { brand_kit: kit.id, editing_style: project.editing_style, add_subtitles: project.add_subtitles }]) {
+      const error = await fail(apiCall(projects.rerenderProject, { params: { id: project.id }, body }));
+      expect([error.status, error.code]).toEqual([400, 'brand_kit_not_rendered']);
+      expect(error.message).toMatch(/^El brand kit todavía no se aplica a los clips/);
+    }
+
+    expect(loadDb().transactions).toHaveLength(movements);
+    expect(await apiCall(billing.getWallet)).toEqual(wallet);
+    const after = await apiCall(projects.getProject, { params: { id: project.id } });
+    expect([after.status, after.brand_kit]).toEqual([project.status, project.brand_kit]);
+  });
+
+  it('con otro cambio del estilo, el brand kit se guarda y el render cuesta lo mismo que sin él', async () => {
+    withoutPosts('Vlog Mendoza');
+    const plain = await apiCall(projects.rerenderProject, { params: { id: projectByTitle('Vlog Mendoza').id }, body: { editing_style: 'hormozi' } });
+    const reservedPlain = transaction(plain.transaction_id)?.amount;
+    expect(reservedPlain).toBeGreaterThan(0);
+
+    // The same project again, from the same start: only the kit differs.
+    signIn('estudio-norte');
+    withoutPosts('Vlog Mendoza');
+    const project = projectByTitle('Vlog Mendoza');
+    const kit = otherKit(project);
+    const withKit = await apiCall(projects.rerenderProject, { params: { id: project.id }, body: { editing_style: 'hormozi', brand_kit: kit.id } });
+
+    expect(withKit.final_cost).toBe(plain.final_cost);
+    expect(transaction(withKit.transaction_id)?.amount).toBe(reservedPlain);
+    const after = await apiCall(projects.getProject, { params: { id: project.id } });
+    expect([after.editing_style, after.brand_kit, after.brand_kit_name]).toEqual(['hormozi', kit.id, kit.name]);
+  });
+
+  it('el PATCH del proyecto cambia el brand kit gratis, también mientras renderiza, y solo con un kit de su workspace', async () => {
+    const project = projectByTitle('Charla en la UTN');
+    const failed = project.clips.find((clip) => clip.status === 'failed');
+    if (!failed) throw new Error('falta el clip fallido');
+    await apiCall(clips.retryClip, { params: { id: failed.id } });
+    const kit = otherKit(project);
+    const movements = loadDb().transactions.length;
+    const wallet = await apiCall(billing.getWallet);
+
+    const saved = await apiCall(projects.updateProject, { params: { id: project.id }, body: { brand_kit: kit.id } });
+    expect([saved.status, saved.brand_kit, saved.brand_kit_name]).toEqual(['rendering', kit.id, kit.name]);
+    const cleared = await apiCall(projects.updateProject, { params: { id: project.id }, body: { brand_kit: null } });
+    expect([cleared.brand_kit, cleared.brand_kit_name]).toEqual([null, undefined]);
+    expect(loadDb().transactions).toHaveLength(movements);
+    expect(await apiCall(billing.getWallet)).toEqual(wallet);
+
+    // A kit of another workspace: DRF's 400 on the field, as at creation.
+    const foreign = { ...kit, id: '00000009-0000-4000-8000-0000000000ff', workspace: WORKSPACE_IDS.canal };
+    edit('Charla en la UTN', (_item, db) => {
+      db.brandKits.push(foreign);
+    });
+    const error = await fail(apiCall(projects.updateProject, { params: { id: project.id }, body: { brand_kit: foreign.id } }));
+    expect(error.status).toBe(400);
+    expect(error.fieldErrors.brand_kit).toBeDefined();
+    expect((await apiCall(projects.getProject, { params: { id: project.id } })).brand_kit).toBeNull();
+    const rerender = await fail(apiCall(projects.rerenderProject, { params: { id: project.id }, body: { editing_style: 'vlog', brand_kit: foreign.id } }));
+    expect(rerender.fieldErrors.brand_kit).toBeDefined();
   });
 });

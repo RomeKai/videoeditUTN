@@ -383,6 +383,8 @@ class SeoCapacityTests(TestCase):
         from django.contrib.auth import get_user_model
 
         from apps.users.models import Workspace
+        from django.utils import timezone
+
         from apps.videos.models import ScheduledPost, VideoClip
 
         user = get_user_model().objects.create_user(username="seo-cap", email="s@t.com", password="pw")
@@ -394,7 +396,9 @@ class SeoCapacityTests(TestCase):
         clip = VideoClip.objects.create(project=project, title="c", start_time=0, end_time=5)
         self.post = ScheduledPost.objects.create(
             video_clip=clip, platform=ScheduledPost.Platform.TIKTOK,
-            publish_at="2030-01-01T00:00:00Z", status=ScheduledPost.Status.QUEUED,
+            # SCHEDULED: its text can still change (a QUEUED one's is final, _SEO_FROZEN_STATUSES).
+            publish_at="2030-01-01T00:00:00Z", status=ScheduledPost.Status.SCHEDULED,
+            seo_requested_at=timezone.now(),  # asked for, as queue_post_seo leaves every post whose message runs
         )
         self.ScheduledPost = ScheduledPost
         self.store = FakeCapacityStore()
@@ -459,7 +463,7 @@ class SeoCapacityTests(TestCase):
         self.assertGreaterEqual(call.kwargs["countdown"], 20.0)
         self.assertEqual(call.kwargs["kwargs"]["capacity_waited_s"], round(call.kwargs["countdown"], 1))
         self.post.refresh_from_db()
-        self.assertEqual(self.post.status, self.ScheduledPost.Status.QUEUED)
+        self.assertEqual(self.post.status, self.ScheduledPost.Status.SCHEDULED)
 
     def test_waiting_beyond_the_maximum_fails_the_post_with_a_static_code(self):
         self.store.denials = [120.0]

@@ -54,6 +54,14 @@ export const BrandKitInput = z.object({
 export type BrandKitInput = z.infer<typeof BrandKitInput>;
 
 const roleError = { status: 403, when: 'El rol no puede crear ni editar brand kits (Lector).' };
+/**
+ * Each file has its cap (back/apps/core/upload_limits.py · BRAND_KIT_FILE_MAX_BYTES, the same as features/brand-kits/kit.ts):
+ * over it, a 400 on its field. The whole request may weigh their sum.
+ */
+const uploadTooLargeError = {
+  status: 413,
+  when: 'El pedido pesa más que los archivos del kit juntos (112 MB) más 1 MB: `{ error, code: "file_too_large", limit_bytes }`, sin leer el cuerpo. Cada archivo tiene su tope (fuentes 5 MB, logo 2 MB, intro y outro 50 MB): pasado de ese, es un 400 en su campo con el texto de la web. La web revisa los dos antes de subir.',
+};
 
 export const listBrandKits = defineEndpoint({
   id: 'brandKits.list',
@@ -65,7 +73,7 @@ export const listBrandKits = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · BrandKitViewSet.list + BrandKitSerializer',
-    note: 'Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha.',
+    note: 'Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. Ningún render, layout ni subtítulo lee el kit de un proyecto todavía: se guarda con el proyecto, elegirlo o cambiarlo es gratis (`projects.update`) y cada pantalla que lo elige o lo muestra lo avisa (`lib/brand-kit.ts`).',
   },
   screens: ['F1', 'C1', 'B2', 'D5'],
 });
@@ -81,7 +89,7 @@ export const createBrandKit = defineEndpoint({
   bodyType: 'multipart',
   response: BrandKit,
   successStatus: 201,
-  errors: [{ status: 400, when: 'Validación por campo (nombre vacío, color que no es hex, archivo inválido).' }, roleError],
+  errors: [{ status: 400, when: 'Validación por campo (nombre vacío, color que no es hex, archivo inválido, archivo más pesado que su tope).' }, uploadTooLargeError, roleError],
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · BrandKitViewSet.create/perform_create',
@@ -111,11 +119,11 @@ export const updateBrandKit = defineEndpoint({
   request: BrandKitInput.partial(),
   bodyType: 'multipart',
   response: BrandKit,
-  errors: [{ status: 400, when: 'Validación por campo.' }, roleError],
+  errors: [{ status: 400, when: 'Validación por campo, también un archivo más pesado que su tope.' }, uploadTooLargeError, roleError, { status: 404, when: 'No existe o es de otro workspace.' }],
   backend: {
-    status: 'partial',
-    source: 'back/apps/videos/views.py · BrandKitViewSet.partial_update',
-    note: 'El backend no garantiza un solo default por workspace: al marcar uno debería desmarcar el resto (mapa F2).',
+    status: 'exists',
+    source: 'back/apps/videos/views.py · BrandKitViewSet.perform_update/_save_one_default + brand_kit_service',
+    note: 'Un solo default por workspace, garantizado en el backend. `is_default: true` desmarca el default anterior en la misma transacción, con la fila del workspace bloqueada: dos pedidos a la vez terminan con uno solo (gana el último). Crear un kit con `is_default: true` hace lo mismo. Además hay una restricción única parcial en la base (`one_default_brand_kit_per_workspace`). `is_default: false` sobre el kit default se acepta y deja al workspace sin default, igual que borrarlo: ningún otro kit se promueve solo y los proyectos nuevos salen sin kit preseleccionado.',
   },
   screens: ['F1', 'F2'],
 });
@@ -128,7 +136,11 @@ export const deleteBrandKit = defineEndpoint({
   response: NoContent,
   successStatus: 204,
   errors: [roleError],
-  backend: { status: 'exists', source: 'back/apps/videos/views.py · BrandKitViewSet.destroy' },
+  backend: {
+    status: 'exists',
+    source: 'back/apps/videos/views.py · BrandKitViewSet.destroy',
+    note: 'Borrar el kit default deja al workspace sin default: ningún otro kit se promueve solo.',
+  },
   screens: ['F1', 'F2'],
 });
 
@@ -138,11 +150,19 @@ export const duplicateBrandKit = defineEndpoint({
   path: '/api/v1/brand-kits/:id/duplicate/',
   // Fonts, logo and videos are stored (or copied) while the request waits.
   timeoutMs: SLOW_REQUEST_TIMEOUT_MS,
-  summary: 'Copia un brand kit con sus archivos ("Copia de …"). La copia nunca es default.',
+  summary: 'Copia un brand kit con sus archivos ("Copia de …", "Copia 2 de …"). La copia nunca es default.',
   response: BrandKit,
   successStatus: 201,
-  errors: [roleError],
-  backend: { status: 'proposed', note: 'Sin número de hueco: el mapa (F1) pide duplicar y los archivos no se pueden copiar desde el navegador.' },
+  errors: [
+    roleError,
+    { status: 404, when: 'No existe o es de otro workspace.' },
+    { status: 502, when: 'No se pudo copiar un archivo del kit (`code: "brand_kit_copy_failed"`). No se crea nada: ni el kit ni archivos sueltos. No es 503: el 503 queda para el mantenimiento (K5).' },
+  ],
+  backend: {
+    status: 'exists',
+    source: 'back/apps/videos/views.py · BrandKitViewSet.duplicate + back/apps/videos/services/brand_kit_service.py · duplicate_brand_kit',
+    note: 'Sin cuerpo. La copia queda en el workspace activo, a nombre de quien la pide, como «Copia de {nombre}»; si el workspace ya tiene ese nombre, «Copia 2 de {nombre}», «Copia 3 de {nombre}»… (cortado a 100 caracteres). Copia todos los campos y cada archivo (fuentes, logo, intro, outro) a la carpeta del kit nuevo con el mismo nombre de archivo (`assets/logos/{id del kit}/logo.png`): los dos kits no comparten archivos. Nunca es default.',
+  },
   screens: ['F1'],
 });
 

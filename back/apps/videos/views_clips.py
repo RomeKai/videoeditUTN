@@ -10,7 +10,8 @@ front/src/api/contracts/clips.ts and projects.ts):
   too: its share of the render was returned when it failed (ClipRetryView).
 - ``POST /api/v1/projects/{id}/rerender/``: renders every clip again with a
   new style, the whole video of a single_edit included (D5). Paid
-  (ProjectRerenderView).
+  (ProjectRerenderView). The brand kit alone is not a style: no render reads
+  it yet, so it is a 400 and the project's PATCH saves it for free.
 - ``POST /api/v1/projects/{id}/redispatch/``: resumes a failed pipeline from
   its last finished stage (D1). Owner and admin (ProjectRedispatchView).
 
@@ -63,12 +64,25 @@ PROJECT_PROCESSING = "El proyecto se está procesando: esperá a que termine."
 CLIP_RENDERING = "El clip ya se está renderizando."
 RENDER_UNSETTLED = "El render anterior de este proyecto todavía se está liquidando. Probá de nuevo en unos minutos."
 INSUFFICIENT_FUNDS = "Saldo insuficiente para reservar los tokens."
+POST_UPLOADING = "Una publicación de un clip de este proyecto se está subiendo: esperá a que termine para borrarlo."
 
-# The fields of RerenderRequest (front/src/api/contracts/projects.ts): the
-# style. The resolution was priced at creation and never changes.
+# The fields of RerenderRequest (front/src/api/contracts/projects.ts) that the
+# render reads: the style, with the options of its layout
+# (VideoProject.layout_options). The resolution was priced at creation and
+# never changes.
 RERENDER_FIELDS = (
-    'editing_style', 'render_layout', 'aspect_ratio', 'brand_kit', 'add_subtitles', 'subtitle_color',
-    'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment', 'use_facetracking', 'remove_silences',
+    'editing_style', 'render_layout', 'pip_corner', 'trending_color', 'trending_text', 'aspect_ratio',
+    'add_subtitles', 'subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment',
+    'use_facetracking', 'remove_silences',
+)
+# Saved with the style, never a reason to render: no render, layout or
+# subtitle reads the project's brand kit yet (documents/ia/06). A rerender that
+# changes nothing the render reads but sends one is refused before anything is
+# reserved (BRAND_KIT_NOT_RENDERED); the project's PATCH changes it for free.
+RERENDER_SAVED_FIELDS = ('brand_kit',)
+BRAND_KIT_NOT_RENDERED = (
+    "El brand kit todavía no se aplica a los clips: cambiarlo no necesita un render ni cuesta tokens. "
+    "Guardalo en el proyecto."
 )
 # A project whose content moderation blocked is re-run by an override in the
 # admin (documents/ia/03), never from here: moderating it again blocks it
@@ -182,17 +196,22 @@ def _render_refusal(project, clips):
     return None
 
 
-def _posts_refusal(clips):
+def _posts_refusal(clips, before='renderizarlo de nuevo'):
     """
     The 409 of a clip with a file that a post may still publish (scheduled,
     queued or uploading): its render would replace that file and delete the
-    old one under the post. The post is cancelled or published first.
+    old one under the post. The post is cancelled or published first. The
+    trim of such a clip does not change either (ClipDetailView.patch): its
+    file would no longer be its cut (scheduled_posts.render_outdated), and the
+    post confirmed with it would fail at its time with no way out, since the
+    render that fixes it is this same 409. ``before``: what the person wants
+    to do, for the sentence.
     """
     with_file = [clip.pk for clip in clips if clip.s3_object_key or clip.status in _DELIVERED]
     if with_file and ScheduledPost.objects.filter(video_clip_id__in=with_file, status__in=_PENDING_POSTS).exists():
         return _error(409, (
             "Este clip tiene publicaciones programadas o en curso: cancelalas o esperá a que se publiquen "
-            "antes de renderizarlo de nuevo."
+            f"antes de {before}."
         ), 'posts_pending')
     return None
 
@@ -202,6 +221,11 @@ def project_delete_decision(project):
     What VideoProjectViewSet.destroy may do, read under the project's row lock,
     as ``(refusal, refund_ids)``:
 
+    - A post of one of its clips is being uploaded (PROCESSING): 409
+      ``post_processing``, as ClipDetailView.delete for that clip. Its worker
+      reads the clip and the post while it sends; a stuck one is cancelled
+      first (cancel_post). The posts are locked, as the publishing task locks
+      its post, so one that starts uploading meanwhile is seen.
     - Nothing open (no creation or render reservation RESERVED, and it neither
       renders nor processes): ``(None, [])``, deleted.
     - Ended (completed, partial or failed) with a reservation still RESERVED:
@@ -217,6 +241,12 @@ def project_delete_decision(project):
     """
     from .tasks.ingestion import PAID_CLIP_RENDERS
 
+    posts = list(
+        ScheduledPost.objects.select_for_update(of=('self',)).filter(video_clip__project=project)
+        .order_by('pk').values_list('status', flat=True)
+    )
+    if ScheduledPost.Status.PROCESSING in posts:
+        return _error(409, POST_UPLOADING, 'post_processing'), []
     metadata = project.metadata or {}
     keys = ['reservation_id', *(paid.reservation_key for paid in PAID_CLIP_RENDERS)]
     linked = {key: str(metadata[key]) for key in keys if metadata.get(key)}
@@ -241,7 +271,8 @@ def _stuck(project, reserved_at):
     """
     No worker holds the project's lock and nothing happened for
     RENDER_STUCK_AFTER_SECONDS (longer than any task can live): no creation,
-    reservation, recorded error, capacity wait, render start or re-queue.
+    reservation, recorded error, capacity wait, ingestion or render start, or
+    re-queue of recover_stuck_renders.
     """
     from datetime import timedelta
 
@@ -249,6 +280,7 @@ def _stuck(project, reserved_at):
     from django.utils import timezone
 
     from .services.ai.project_lock import project_lock_held
+    from .tasks.ingestion import INGESTION_RECOVERY_REQUEUED_AT_KEY, INGESTION_STARTED_AT_KEY
     from .tasks.render_recovery import _when
 
     try:
@@ -258,7 +290,10 @@ def _stuck(project, reserved_at):
         return False  # Redis down: it may be running
     metadata = project.metadata or {}
     moments = [project.created_at, project.pipeline_error_at, *reserved_at]
-    for key in ('render_clip_started_at', 'render_started_at', 'render_recovery_requeued_at'):
+    for key in (
+        'render_clip_started_at', 'render_started_at', 'render_recovery_requeued_at',
+        INGESTION_STARTED_AT_KEY, INGESTION_RECOVERY_REQUEUED_AT_KEY,
+    ):
         moments.append(_when(metadata.get(key)))
     moments.append(_when((metadata.get('capacity_wait') or {}).get('since')))
     last = max(moment for moment in moments if moment)
@@ -343,12 +378,16 @@ def _price(project, seconds):
         ), 'duration', limit=limit)
 
 
-def _reserve(project, amount, user, description):
-    """The reservation, or ``_Refused`` with the 402 (the caller's transaction rolls back)."""
+def _reserve(project, amount, user, description, category=Transaction.Category.RENDER):
+    """
+    The reservation, linked to the project with its ``category``, or
+    ``_Refused`` with the 402 (the caller's transaction rolls back).
+    """
     wallet, _ = Wallet.objects.get_or_create(workspace=project.workspace)
     try:
         return wallet_service.reserve_funds(
             wallet_id=wallet.id, amount=amount, user=user, description=description[:255],
+            project=project, category=category,
         )
     except wallet_service.InsufficientFundsError:
         raise _Refused(_error(402, INSUFFICIENT_FUNDS, required=amount))
@@ -362,7 +401,7 @@ def _replaced(metadata, key):
     return replaced
 
 
-def _start_paid_render(request, project_id, pick, description, style=None):
+def _start_paid_render(request, project_id, pick, description, style=None, whole_project=False):
     """
     A render the user pays for, of the clips ``pick(project)`` returns (or a
     Response that refuses it), in one transaction under the project row lock:
@@ -378,18 +417,27 @@ def _start_paid_render(request, project_id, pick, description, style=None):
        a clip that cannot be queued is queued by a resume of the pipeline, or by
        recover_stuck_renders).
 
+    ``whole_project``: it renders every clip of the project («renderizar todo
+    de nuevo»), not one. With the render of a whole video, it is the render
+    the «Renderizar» step describes and the bell tells (CLIP_RENDER_SCOPE_KEY).
+
     Returns ``(project, clips, reservation)`` or the Response that refused it.
     """
     from .services.ai.pipeline_state import PipelineStage, advance
     from .tasks import finalize_project_render
-    from .tasks.ingestion import CLIP_RENDER, CLIP_RENDER_PREVIOUS_KEY, _dispatch_approved_clips
+    from .tasks.ingestion import (
+        CLIP_RENDER, CLIP_RENDER_PREVIOUS_KEY, CLIP_RENDER_SCOPE_KEY, RENDER_SCOPE_CLIP, RENDER_SCOPE_PROJECT,
+        _dispatch_approved_clips, _is_whole_video, _metadata_for_render_dispatch,
+    )
 
     # A fan-out that closed and whose settle did not run (a worker that died
     # in between) is settled first: idempotent, the pipeline's own rule.
     finalize_project_render(project_id)
     try:
         with transaction.atomic():
-            project = VideoProject.objects.select_for_update().select_related('workspace').get(pk=project_id)
+            # Only the project's row (`of`): over the join, FOR UPDATE also locked the workspace's, after the
+            # project's. A workspace delete deadlocked with it, and a token purchase made it wait.
+            project = VideoProject.objects.select_for_update(of=('self',)).select_related('workspace').get(pk=project_id)
             picked = pick(project)
             if isinstance(picked, Response):
                 raise _Refused(picked)
@@ -418,11 +466,17 @@ def _start_paid_render(request, project_id, pick, description, style=None):
                 raise _Refused(_error(409, CLIP_RENDERING, 'clip_rendering'))
             advance(project_id, project.pipeline_stage, PipelineStage.RENDER_DISPATCHED)
             metadata = {key: value for key, value in (project.metadata or {}).items() if key not in _RECOVERY_KEYS}
+            # The «Renderizar» step is the render of the project: every clip
+            # again, or the one clip of a whole video, starts it again; the
+            # render of one clip leaves its times as they are.
+            scope = RENDER_SCOPE_PROJECT if whole_project or _is_whole_video(project) else RENDER_SCOPE_CLIP
+            metadata = _metadata_for_render_dispatch(metadata, scope == RENDER_SCOPE_PROJECT)
             metadata[REPLACED_RESERVATIONS_KEY] = _replaced(metadata, CLIP_RENDER.reservation_key)
             metadata.update({
                 CLIP_RENDER.reservation_key: str(reservation.id),
                 CLIP_RENDER.clip_ids_key: [str(pk) for pk in ids],
                 CLIP_RENDER.seconds_key: seconds,
+                CLIP_RENDER_SCOPE_KEY: scope,
                 # What the user had: given back if the new render fails, and
                 # never counted as delivered by this render.
                 CLIP_RENDER_PREVIOUS_KEY: {
@@ -515,6 +569,11 @@ class ClipDetailView(_WorkspaceScoped):
     VideoProjectSerializer.update. 400 for an end at or before the start, past
     the end of the video or longer than a render allows. A new trim deletes
     the clip's previews (rows now, files after the commit): they show the old one.
+    Its file stays the old cut (``rendered_start_time``/``rendered_end_time``), so
+    the clip is not published until it is rendered again (scheduled_posts.render_outdated).
+    So the trim does not change either while a post of the clip is scheduled,
+    queued or uploading (409 ``posts_pending``, as its render): that post goes
+    out with the file it was confirmed with.
 
     ``DELETE``: the clip with its scheduled posts, layers and previews, and its
     files after the commit. 409 while the project renders or processes (a
@@ -528,14 +587,15 @@ class ClipDetailView(_WorkspaceScoped):
         200: VideoClipSerializer, 404: OpenApiResponse(description='No existe o es de otro workspace.'),
     })
     def get(self, request, clip_id):
-        return Response(VideoClipSerializer(self.get_clip(request, clip_id)).data)
+        return Response(VideoClipSerializer(self.get_clip(request, clip_id), context={'request': request}).data)
 
     @extend_schema(request=ClipUpdateSerializer, responses={
         200: VideoClipSerializer,
         400: OpenApiResponse(description='Por campo: recorte inválido, fuera del video o más largo que un render.'),
         409: OpenApiResponse(description=(
             'El recorte no cambia mientras el proyecto renderiza (`project_rendering`) o se procesa '
-            '(`project_processing`).'
+            '(`project_processing`), ni mientras el clip tiene publicaciones programadas, en cola o '
+            'subiéndose (`posts_pending`).'
         )),
     })
     def patch(self, request, clip_id):
@@ -559,6 +619,11 @@ class ClipDetailView(_WorkspaceScoped):
                     clip.title = data['title'].strip() or clip.title
                     fields.append('title')
                 if moved:
+                    if clip.s3_object_key and clip.rendered_start_time is None:
+                        # A file rendered before VideoClip.rendered_* was recorded: it is the cut of the
+                        # trim it had until now. Kept, or this trim would pass for the render's.
+                        clip.rendered_start_time, clip.rendered_end_time = clip.start_time, clip.end_time
+                        fields += ['rendered_start_time', 'rendered_end_time']
                     clip.start_time, clip.end_time = start, end
                     fields += ['start_time', 'end_time']
                     previews = ClipPreview.objects.select_for_update().filter(clip_id=clip.pk)
@@ -574,7 +639,7 @@ class ClipDetailView(_WorkspaceScoped):
         except _Refused as refused:
             return refused.response
         clip.refresh_from_db()
-        return Response(VideoClipSerializer(clip).data)
+        return Response(VideoClipSerializer(clip, context={'request': request}).data)
 
     @staticmethod
     def _check_trim(project, clip, start, end):
@@ -588,6 +653,10 @@ class ClipDetailView(_WorkspaceScoped):
         if project.status in _PROCESSING:
             # An auto-render may have priced these bounds already.
             raise _Refused(_error(409, PROJECT_PROCESSING, 'project_processing'))
+        # A post confirmed with this file goes out with it: its trim stays the file's (_posts_refusal).
+        refusal = _posts_refusal([clip], before='cambiar su recorte')
+        if refusal is not None:
+            raise _Refused(refusal)
         if end <= start:
             raise _Refused(Response({"end_time": ["El fin tiene que ser mayor que el inicio."]}, status=400))
         duration = _source_duration(project)
@@ -606,6 +675,7 @@ class ClipDetailView(_WorkspaceScoped):
         )),
     })
     def delete(self, request, clip_id):
+        from .services.clip_media import delete_thumbnail
         from .services.clip_preview import delete_preview_files
         from .services.storage_service import CloudflareR2Manager
 
@@ -626,7 +696,7 @@ class ClipDetailView(_WorkspaceScoped):
                               'post_processing')
             previews = ClipPreview.objects.select_for_update().filter(clip_id=clip.pk)
             preview_files = [(pk, key) for pk, key in previews.values_list('pk', 'storage_key') if key]
-            render_key = clip.s3_object_key
+            render_key, thumbnail_key = clip.s3_object_key, clip.thumbnail_object_key
             clip.delete()  # its posts, layers and previews go with it
 
             def delete_files():
@@ -636,6 +706,7 @@ class ClipDetailView(_WorkspaceScoped):
                         CloudflareR2Manager.delete_object(render_key)
                     except Exception as exc:
                         logger.warning("clip.file_not_deleted clip_id=%s error=%s", found.pk, type(exc).__name__)
+                delete_thumbnail(found.pk, thumbnail_key)
 
             transaction.on_commit(delete_files)
         logger.info("clip.deleted clip_id=%s project_id=%s", found.pk, found.project_id)
@@ -713,7 +784,7 @@ class ClipRetryView(_WorkspaceScoped):
             return started
         _project, _clips, reservation = started
         fresh = VideoClip.objects.get(pk=clip.pk)
-        return _paid_response(reservation, VideoClipSerializer(fresh).data)
+        return _paid_response(reservation, VideoClipSerializer(fresh, context={'request': request}).data)
 
 
 # --- Project ------------------------------------------------------------------
@@ -727,6 +798,13 @@ class ProjectRerenderView(_WorkspaceScoped):
     style is validated like the project's PATCH and saved in the same
     transaction as the reservation. 202 ``{message, final_cost,
     transaction_id}``; 402, 403 and 409 as ``clips/{id}/render/``.
+
+    The brand kit (RERENDER_SAVED_FIELDS) is saved with the style and never
+    changes the price: ``render_cost`` reads the seconds and the resolution.
+    Sent with nothing the render reads changing, it is a 400 ``{error, code:
+    brand_kit_not_rendered}`` before anything is reserved: that render would
+    give the same video. An empty body is still a render of the same style (a
+    whole video that failed, for one).
     """
 
     workspace_actions = {'POST': 'project.review'}
@@ -736,12 +814,16 @@ class ProjectRerenderView(_WorkspaceScoped):
 
         project = self.get_project(request, pk)
         raw = request.data if isinstance(request.data, dict) else {}
-        style_data = {key: raw[key] for key in RERENDER_FIELDS if key in raw}
+        accepted = (*RERENDER_FIELDS, *RERENDER_SAVED_FIELDS)
+        style_data = {key: raw[key] for key in accepted if key in raw}
         validator = VideoProjectSerializer(
             project, data=style_data, partial=True, context={'workspace': project.workspace, 'request': request},
         )
         validator.is_valid(raise_exception=True)
-        style = {key: value for key, value in validator.validated_data.items() if key in RERENDER_FIELDS}
+        style = {key: value for key, value in validator.validated_data.items() if key in accepted}
+        rendered_changes = [key for key in RERENDER_FIELDS if key in style and getattr(project, key) != style[key]]
+        if any(key in style for key in RERENDER_SAVED_FIELDS) and not rendered_changes:
+            return _error(400, BRAND_KIT_NOT_RENDERED, 'brand_kit_not_rendered')
 
         def pick(locked):
             from .tasks.ingestion import _paid_clip_renders, _pays_for
@@ -763,6 +845,7 @@ class ProjectRerenderView(_WorkspaceScoped):
 
         started = _start_paid_render(
             request, project.pk, pick, lambda locked, clips: f"Render con otro estilo: {locked.title}", style=style,
+            whole_project=True,
         )
         if isinstance(started, Response):
             return started
@@ -790,42 +873,60 @@ class ProjectRedispatchView(_WorkspaceScoped):
     or its whole video was rendered already (``rerender/``). If the broker
     refuses the message, what was reserved goes back with REDISPATCH_NOT_QUEUED
     (503), which the pipeline never resumes until another re-dispatch pays.
+    Each request stores a new chain (tasks/ingestion.py, INGESTION_CHAIN_KEY)
+    and sends it with its message: only that message reopens the project, so
+    the first of a double click, or an older copy that was only delayed, runs
+    nothing.
     """
 
     workspace_actions = {'POST': 'members.manage'}
 
     def post(self, request, pk):
         from .tasks import process_initial_ingestion
-        from .tasks.ingestion import REDISPATCH_NOT_QUEUED
+        from .tasks.ingestion import INGESTION_CHAIN_KEY, REDISPATCH_NOT_QUEUED, new_ingestion_chain
 
         project = self.get_project(request, pk)
         reservation = None
+        # Only this request's message reopens the project: a copy of an older
+        # one that was only delayed runs nothing (tasks/ingestion.py,
+        # INGESTION_CHAIN_KEY), and neither does the first of a double click.
+        chain = new_ingestion_chain()
         try:
             with transaction.atomic():
-                project = VideoProject.objects.select_for_update().select_related('workspace').get(pk=project.pk)
+                # Only the project's row, as in _start_paid_render: never the workspace's after it.
+                project = VideoProject.objects.select_for_update(of=('self',)).select_related('workspace').get(pk=project.pk)
                 if project.status != Status.FAILED or project.pipeline_stage != VideoProject.PipelineStage.FAILED:
                     raise _Refused(_error(409, "El proyecto ya está en curso o terminó.", 'not_failed'))
                 amount = self._amount_to_reserve(project)
                 metadata = dict(project.metadata or {})
+                previous_chain = metadata.get(INGESTION_CHAIN_KEY)
                 updates = {}
                 if project.pipeline_error_code == REDISPATCH_NOT_QUEUED:
                     # A re-dispatch refunded before: this one queues it, so
                     # the pipeline must not skip it any more.
                     updates['pipeline_error_code'] = metadata.pop(REDISPATCH_PREVIOUS_CODE_KEY, '') or ''
                 if amount is not None:
-                    reservation = _reserve(project, amount, request.user, f"Procesamiento: {project.title}")
+                    reservation = _reserve(
+                        project, amount, request.user, f"Procesamiento: {project.title}", Transaction.Category.PROJECT,
+                    )
                     metadata[REPLACED_RESERVATIONS_KEY] = _replaced(metadata, 'reservation_id')
                     metadata['reservation_id'] = str(reservation.id)
-                if updates or amount is not None:
-                    VideoProject.objects.filter(pk=project.pk).update(metadata=metadata, **updates)
+                metadata[INGESTION_CHAIN_KEY] = chain
+                VideoProject.objects.filter(pk=project.pk).update(metadata=metadata, **updates)
         except _Refused as refused:
             return refused.response
 
         try:
-            process_initial_ingestion.delay(str(project.pk))
+            process_initial_ingestion.delay(str(project.pk), chain=chain)
         except Exception as exc:
             logger.error("pipeline.redispatch_not_queued project_id=%s error=%s", project.pk, type(exc).__name__)
-            if reservation is None or self._give_back(project.pk, reservation):
+            if reservation is None:
+                # Nothing was reserved: an earlier re-dispatch (a double
+                # click) reserved it and its message may be queued. Its chain
+                # goes back, or that message would run nothing either.
+                self._restore_chain(project.pk, chain, previous_chain)
+                return _error(503, "No pudimos volver a procesar el proyecto. Probá de nuevo en unos minutos.")
+            if self._give_back(project.pk, reservation):
                 return _error(503, "No pudimos volver a procesar el proyecto. Probá de nuevo en unos minutos.")
             # The message got through after all: the pipeline already took
             # the project, and the reservation pays for that run.
@@ -890,6 +991,37 @@ class ProjectRedispatchView(_WorkspaceScoped):
         if creation.status != Transaction.Status.FAILED:
             return None  # still reserved (it pays the resume) or already charged
         return creation.amount
+
+    @staticmethod
+    def _restore_chain(project_id, chain, previous):
+        """
+        Puts back the chain this request replaced, only while the project is
+        still failed and its own chain is still the stored one (compare-and-set
+        under the row lock, the rule of ``_give_back``): if its message got
+        through after all and a worker reopened the project, that run keeps
+        its chain. Never raises: at worst nothing runs until the next
+        re-dispatch.
+        """
+        from .tasks.ingestion import INGESTION_CHAIN_KEY
+
+        try:
+            with transaction.atomic():
+                project = VideoProject.objects.select_for_update().get(pk=project_id)
+                if project.pipeline_stage != VideoProject.PipelineStage.FAILED:
+                    logger.warning("pipeline.redispatch_chain_kept project_id=%s reason=resumed", project_id)
+                    return
+                metadata = dict(project.metadata or {})
+                if metadata.get(INGESTION_CHAIN_KEY) != chain:
+                    return
+                if previous:
+                    metadata[INGESTION_CHAIN_KEY] = previous
+                else:
+                    metadata.pop(INGESTION_CHAIN_KEY, None)
+                VideoProject.objects.filter(pk=project_id).update(metadata=metadata)
+        except Exception as exc:
+            logger.error(
+                "pipeline.redispatch_chain_not_restored project_id=%s error=%s", project_id, type(exc).__name__,
+            )
 
     @staticmethod
     def _give_back(project_id, reservation):

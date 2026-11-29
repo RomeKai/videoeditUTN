@@ -84,6 +84,7 @@ SMOKE_HOST=api-staging.ejemplo.com        # un host de ALLOWED_HOSTS
 | `ALLOWED_HOSTS` | el dominio de la API, p. ej. `api.ejemplo.com` |
 | `CORS_ALLOWED_ORIGINS` | el origen de la web, p. ej. `https://app.ejemplo.com` |
 | `NUM_PROXIES` | `1` (solo el reverse proxy del host) |
+| `TRUST_X_FORWARDED_PROTO` | `True`: Django confía en el `X-Forwarded-Proto` del reverse proxy. Sin ella, con `SECURE_SSL_REDIRECT` prendido, todo pedido se redirige a HTTPS sin fin |
 | `FRONTEND_URL`, `DEFAULT_FROM_EMAIL`, `EMAIL_HOST`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` | datos del SMTP |
 | `USE_R2=True` y `CLOUDFLARE_R2_*` | bucket propio por environment |
 | Keys de IA (`GROQ_API_KEY`, etc.) | las del environment |
@@ -118,7 +119,7 @@ api-staging.ejemplo.com {
 systemctl reload caddy
 ```
 
-Caddy reemplaza `X-Forwarded-Proto` y `X-Forwarded-For` con los valores reales del cliente. Django confía en ellos (`SECURE_PROXY_SSL_HEADER` y `NUM_PROXIES=1`), así que **ningún otro camino** tiene que llegar al puerto de gunicorn: no publicar `WEB_PORT` en `0.0.0.0` ni abrirlo en el firewall.
+Caddy reemplaza `X-Forwarded-Proto` y `X-Forwarded-For` con los valores reales del cliente. Django confía en ellos (`TRUST_X_FORWARDED_PROTO=True` y `NUM_PROXIES=1`), así que **ningún otro camino** tiene que llegar al puerto de gunicorn: no publicar `WEB_PORT` en `0.0.0.0` ni abrirlo en el firewall.
 
 `prod.py` redirige HTTP a HTTPS y marca las cookies como seguras. Para un staging sin dominio ni certificado, poner `SECURE_SSL_REDIRECT=False`, `SESSION_COOKIE_SECURE=False` y `CSRF_COOKIE_SECURE=False` en su `back/.env.prod`. HSTS queda en 0 hasta que el dominio esté firme; después, `SECURE_HSTS_SECONDS=31536000`.
 

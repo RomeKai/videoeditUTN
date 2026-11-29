@@ -1,6 +1,7 @@
 import math
 
 from django.db import models, transaction
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.fields import empty
 from rest_framework.exceptions import APIException
@@ -9,6 +10,15 @@ from .services.ai.selection_criteria import (
     MAX_SELECTION_CRITERIA_CHARS,
     normalize_selection_criteria,
 )
+
+# What an upload may be (validate_source_file), with its size cap
+# (MAX_UPLOAD_BYTES, apps.core.upload_limits). GET /api/v1/pricing/ gives both
+# to the browser, which checks a file before sending it.
+UPLOAD_EXTENSIONS = ('.mp4', '.mov', '.avi')
+
+# The video of a project: set at creation only (VideoProjectSerializer.to_internal_value).
+SOURCE_FIELDS = ('source_file', 'video_url')
+SOURCE_LOCKED = "El video de un proyecto no se puede cambiar. Creá un proyecto nuevo."
 
 # What a raw boolean of the creation request may be to mean true (the same
 # strings DRF's BooleanField takes, 'on' included).
@@ -70,6 +80,24 @@ _NOT_SENT_BOOLEANS = {
 }
 
 
+LOGO_NOT_AN_IMAGE = "El logo no es una imagen válida. Subí una imagen PNG."
+
+
+def _brand_kit_file_cap(field, what):
+    """The validator of a file of the kit: a 400 on the field over its cap (apps.core.upload_limits)."""
+
+    def validate(self, value):
+        from apps.core.upload_limits import BRAND_KIT_FILE_MAX_BYTES, FILE_TOO_LARGE, format_bytes
+
+        limit = BRAND_KIT_FILE_MAX_BYTES[field]
+        if value and getattr(value, 'size', 0) > limit:
+            # The text of the web app (features/brand-kits/kit.ts · FILE_RULES).
+            raise serializers.ValidationError(f"{what} pesa más de {format_bytes(limit)}.", code=FILE_TOO_LARGE)
+        return value
+
+    return validate
+
+
 class BrandKitSerializer(serializers.ModelSerializer):
     serializer_field_mapping = _NOT_SENT_BOOLEANS
 
@@ -77,6 +105,17 @@ class BrandKitSerializer(serializers.ModelSerializer):
         model = BrandKit
         fields = '__all__'
         read_only_fields = ('id', 'user', 'workspace')
+        extra_kwargs = {
+            # A file that is not an image (or a broken one): DRF's text is in English. In the
+            # words of the other file errors of the kit («El logo pesa más de 2 MB.»).
+            'watermark_logo': {'error_messages': {'invalid_image': LOGO_NOT_AN_IMAGE}},
+        }
+
+    validate_primary_font = _brand_kit_file_cap('primary_font', 'La fuente')
+    validate_secondary_font = _brand_kit_file_cap('secondary_font', 'La fuente')
+    validate_watermark_logo = _brand_kit_file_cap('watermark_logo', 'El logo')
+    validate_intro_video = _brand_kit_file_cap('intro_video', 'El video')
+    validate_outro_video = _brand_kit_file_cap('outro_video', 'El video')
 
 class ClipLayerSerializer(serializers.ModelSerializer):
     class Meta:
@@ -84,8 +123,73 @@ class ClipLayerSerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ('id', 'clip')
 
+
+class ClipPostSerializer(serializers.Serializer):
+    """A publication of a clip, as its card reads it (contract ClipPostRef): where and when, and how it is."""
+
+    id = serializers.UUIDField()
+    platform = serializers.CharField()
+    status = serializers.CharField()
+    publish_at = serializers.DateTimeField()
+
+
+def _read_once_per_response(field, clip, name, read):
+    """
+    What ``read(projects, clips)`` finds for ``clip``, read once for every clip
+    the response sends: the rows of the projects (or of the clips) at the root
+    of the response together, in one query however many clips there are. The
+    rows of a page of the list, a project with its clips, a clip alone and a
+    list of clips are the roots there are (``render_queued`` reads its
+    reservations the same way). ``read`` yields (clip id, row id, row).
+    """
+    state = field.context.setdefault(name, {'projects': set(), 'clips': set(), 'rows': {}})
+    if clip.project_id not in state['projects'] and clip.pk not in state['clips']:
+        root = field.root.instance
+        items = list(root) if isinstance(root, (list, tuple, models.QuerySet)) else [root]
+        projects = {item.pk for item in items if isinstance(item, VideoProject)} - state['projects']
+        clips = {item.pk for item in items if isinstance(item, VideoClip)} - state['clips']
+        if clip.project_id not in projects:
+            clips.add(clip.pk)
+        for clip_id, row_id, row in read(projects, clips):
+            state['rows'].setdefault(clip_id, {})[row_id] = row
+        state['projects'] |= projects
+        state['clips'] |= clips
+    return list(state['rows'].get(clip.pk, {}).values())
+
+
+def _response_posts(field, clip):
+    """The publications of ``clip`` by publish_at, read once for the whole response."""
+    from .models import ScheduledPost
+
+    def read(projects, clips):
+        rows = (
+            ScheduledPost.objects.filter(models.Q(video_clip__project_id__in=projects) | models.Q(video_clip_id__in=clips))
+            .order_by('publish_at', 'id').values('id', 'video_clip_id', 'platform', 'status', 'publish_at')
+        )
+        return ((row['video_clip_id'], row['id'], row) for row in rows)
+
+    return _read_once_per_response(field, clip, '_clip_posts', read)
+
+
+def _response_layers(field, clip):
+    """The layers of ``clip``, read once for the whole response (as a prefetch would: in no given order)."""
+    def read(projects, clips):
+        layers = ClipLayer.objects.filter(models.Q(clip__project_id__in=projects) | models.Q(clip_id__in=clips))
+        return ((layer.clip_id, layer.pk, layer) for layer in layers)
+
+    return _read_once_per_response(field, clip, '_clip_layers', read)
+
+
+class ResponseLayersSerializer(serializers.ListSerializer):
+    """VideoClipSerializer.layers: ClipLayerSerializer's list, with the layers of the whole response read at once."""
+
+    def get_attribute(self, clip):
+        return _response_layers(self, clip)
+
+
 class VideoClipSerializer(serializers.ModelSerializer):
-    layers = ClipLayerSerializer(many=True, read_only=True)
+    # Read once for the whole response, never one query per clip (_response_layers).
+    layers = ResponseLayersSerializer(child=ClipLayerSerializer(read_only=True), read_only=True)
     # A paid render (a retry, a render from the editor, a rerender, an approval,
     # an auto-render) puts its clips in DRAFT until a worker takes them: this
     # tells such a draft from a suggestion.
@@ -94,31 +198,103 @@ class VideoClipSerializer(serializers.ModelSerializer):
         "reservation still RESERVED pays for the clip. False for a suggestion and for any other status."
     ))
 
+    preview_url = serializers.SerializerMethodField(help_text=(
+        "Temporary URL that plays the rendered file of a completed or published clip (a presigned GET "
+        "that lasts CLIP_DOWNLOAD_URL_TTL_SECONDS; with local files, the absolute /media/ URL). Null for "
+        "any other clip."
+    ))
+    thumbnail_url = serializers.SerializerMethodField(help_text=(
+        "Temporary URL of the clip's thumbnail (a JPEG frame of its render), as preview_url. Null when "
+        "the clip has none: never rendered, or the thumbnail could not be made."
+    ))
+    # What the clip card counts (Publicados, Programados): every publication of the clip.
+    posts = serializers.SerializerMethodField(help_text=(
+        "Every publication of the clip, whatever its status (drafts and failures too), as {id, platform, "
+        "status, publish_at}, by publish_at. Read once for the whole response, never one query per clip."
+    ))
+
     class Meta:
         model = VideoClip
-        # The render claim is internal bookkeeping of render_clip_task.
-        exclude = ('render_claim_token', 'render_unfinished_starts')
+        # The render claim is internal bookkeeping of render_clip_task; the
+        # thumbnail's storage key is sent as thumbnail_url. The rendered trim is
+        # publishing's (scheduled_posts.render_outdated), not in the contract yet.
+        exclude = (
+            'render_claim_token', 'render_unfinished_starts', 'thumbnail_object_key',
+            'rendered_start_time', 'rendered_end_time',
+        )
         read_only_fields = ('id', 'project', 'status', 's3_object_key', 'virality_score', 'ai_reasoning')
+
+    # Both URLs are signed locally from the row: no query and no network call per clip.
+    def get_preview_url(self, clip) -> str | None:
+        from .services.clip_media import preview_url
+
+        return preview_url(clip, self.context)
+
+    def get_thumbnail_url(self, clip) -> str | None:
+        from .services.clip_media import thumbnail_url
+
+        return thumbnail_url(clip, self.context)
+
+    @extend_schema_field(ClipPostSerializer(many=True))
+    def get_posts(self, clip):
+        return ClipPostSerializer(_response_posts(self, clip), many=True).data
 
     def get_render_queued(self, clip) -> bool:
         if clip.status != VideoClip.Status.DRAFT:
             return False
-        from .tasks.ingestion import render_queued_rule
+        from .tasks.ingestion import render_queued_rules
 
-        # Read once per project for every clip this serializer sends (the
-        # project's clips, a page of projects): one query at most for each
-        # project that renders, none for the others. ``clip.project`` is the
-        # project already loaded when the clips come from ``project.clips``.
+        # Read once for every clip this serializer sends: the projects of the
+        # response (a page of the list) together, in one query at most however
+        # many of them render; a clip of any other response, its own project.
+        # ``clip.project`` is the project already loaded when the clips come
+        # from ``project.clips``.
         rules = self.context.setdefault('_render_queued_rules', {})
         if clip.project_id not in rules:
-            rules[clip.project_id] = render_queued_rule(clip.project)
+            listed = self.root.instance
+            listed = [
+                project for project in listed
+                if isinstance(project, VideoProject) and project.pk not in rules
+            ] if isinstance(listed, (list, tuple, models.QuerySet)) else []
+            if not any(project.pk == clip.project_id for project in listed):
+                listed = [clip.project]
+            rules.update(render_queued_rules(listed))
         return rules[clip.project_id](clip.pk)
+
+
+# What a row of the projects list leaves out: only the project's own screens
+# read them, and with a long video they are most of the weight of a project.
+# Of the metadata, also what only the backend reads and grows with the renders
+# (how each one closed, ``render_outcomes``, and what the last one renders):
+# the list is polled every few seconds.
+PROJECT_LIST_OMITTED_FIELDS = ('transcript_data', 'ai_rationale_log')
+PROJECT_LIST_OMITTED_METADATA = ('full_text', 'render_outcomes', 'clip_render_scope')
+
+
+class ProjectsQuerySerializer(serializers.Serializer):
+    """Query of GET /projects/ (ProjectsQuery in the contract); the page is the paginator's."""
+
+    status_group = serializers.ChoiceField(
+        choices=('all', 'in_progress', 'to_review', 'ready', 'failed'), required=False,
+        help_text="Filter of the screen: en proceso, para revisar, listos (completed and partial) or con error.",
+    )
+    search = serializers.CharField(
+        required=False, allow_blank=True,
+        help_text="Part of the title, whatever the case. Plain text: % and _ match themselves.",
+    )
+    ordering = serializers.ChoiceField(choices=('-created_at', 'created_at', 'title'), required=False)
 
 
 class ProjectRenderingError(APIException):
     status_code = 409
     default_detail = "El proyecto se está renderizando: esperá a que termine para cambiarlo."
     default_code = 'project_rendering'
+
+
+# What a PATCH may change while the project renders: what no render reads. The
+# title, and the brand kit: no render, layout or subtitle reads it yet
+# (documents/ia/06). The day a render reads the kit, it leaves this set.
+CHANGES_WHILE_RENDERING = frozenset({'title', 'brand_kit'})
 
 
 class VideoProjectSerializer(serializers.ModelSerializer):
@@ -130,7 +306,28 @@ class VideoProjectSerializer(serializers.ModelSerializer):
     clips = VideoClipSerializer(many=True, read_only=True)
     brand_kit_name = serializers.CharField(source='brand_kit.name', read_only=True)
     proxy_url = serializers.SerializerMethodField()
-    
+    thumbnail_url = serializers.SerializerMethodField(help_text=(
+        "The thumbnail of the project's first clip that has one (the same temporary URL), or null."
+    ))
+    uploaded_by_detail = serializers.SerializerMethodField(help_text=(
+        "Who created the project: {id, name}, never the email. Null when that user is gone."
+    ))
+    cost = serializers.SerializerMethodField(help_text=(
+        "The creation reservation (metadata.reservation_id): {amount, state: reserved|charged|refunded, "
+        "transaction_id}. A partial charge shows what was charged. Null without a creation reservation."
+    ))
+    eta_seconds = serializers.SerializerMethodField(help_text=(
+        "While the project is processing: seconds until it is ready for the review (the estimate for its "
+        "duration minus what its finished stages took). Null otherwise, for a whole-video edit and without "
+        "history to estimate from."
+    ))
+    stage_timings = serializers.SerializerMethodField(help_text=(
+        "{stage: {started_at, finished_at, duration_s}} of the stages that finished (their last successful "
+        "run). started_at and finished_at are null for stages that finished before they were recorded. A stage "
+        "that started and did not finish (running, or where the project failed) has started_at, a null "
+        "duration_s, and finished_at only for a failed project (pipeline_error_at)."
+    ))
+
     source_file = serializers.FileField(required=False)
     video_url = serializers.CharField(required=False, allow_blank=True)
     # PTE-02: optional preference for the clip selector ("momentos de humor").
@@ -180,32 +377,61 @@ class VideoProjectSerializer(serializers.ModelSerializer):
     def get_proxy_url(self, obj):
         if obj.proxy_r2_key:
             from apps.videos.services.storage_service import CloudflareR2Manager
-            return CloudflareR2Manager.generate_presigned_url(obj.proxy_r2_key, expiration_seconds=3600)
+            return CloudflareR2Manager.generate_presigned_url(
+                obj.proxy_r2_key, expiration_seconds=3600, request=self.context.get('request'),
+            )
         return None
 
+    def get_thumbnail_url(self, obj) -> str | None:
+        return None  # filled by to_representation, from the clips it already serialized
+
+    def get_uploaded_by_detail(self, obj) -> dict | None:
+        from .services.project_summary import uploaded_by_detail
+        return uploaded_by_detail(obj)
+
+    def get_cost(self, obj) -> dict | None:
+        from .services.project_summary import response_cost
+        # The reservations of every project of the response (a page of the
+        # list) are read once, in one query; each project then looks up its own.
+        return response_cost(obj, self.root.instance, self.context)
+
+    def get_eta_seconds(self, obj) -> int | None:
+        from .services.project_summary import eta_seconds
+        return eta_seconds(obj, self.context)
+
+    def get_stage_timings(self, obj) -> dict:
+        from .services.project_summary import stage_timings
+        return stage_timings(obj)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if 'thumbnail_url' in data:
+            # Read from the serialized clips, not from the rows: no query of its own.
+            data['thumbnail_url'] = next(
+                (clip['thumbnail_url'] for clip in data.get('clips') or () if clip.get('thumbnail_url')), None,
+            )
+        return data
+
+    def to_internal_value(self, data):
+        # Not a mapping: DRF's own 400 below.
+        sent = [name for name in SOURCE_FIELDS if name in data] if hasattr(data, 'keys') else []
+        if self.instance is not None and sent:
+            # The video was priced at creation (the view's reservation, within
+            # the plan's duration limit) and the pipeline processes the one
+            # saved. Refused before the fields are read: a new file is never
+            # measured nor stored.
+            raise serializers.ValidationError({name: [SOURCE_LOCKED] for name in sent})
+        return super().to_internal_value(data)
+
     def validate(self, data):
-        # En caso de creación (POST) o si se están enviando estos campos específicamente en un PATCH
-        if not self.instance or 'source_file' in data or 'video_url' in data:
+        if not self.instance:
+            # An update never gets here with either (to_internal_value).
             file = data.get('source_file')
             url = data.get('video_url')
-            
-            # Si es creación, exigimos uno de los dos
-            if not self.instance:
-                if not file and not url:
-                    raise serializers.ValidationError("Debes proporcionar un 'source_file' o una 'video_url'.")
-            
-            # En cualquier caso, no permitimos ambos
+            if not file and not url:
+                raise serializers.ValidationError("Debes proporcionar un 'source_file' o una 'video_url'.")
             if file and url:
                 raise serializers.ValidationError("No puedes enviar archivo y URL al mismo tiempo.")
-        if (
-            self.instance is not None
-            and self.instance.project_type == VideoProject.Type.SINGLE_EDIT
-            and ('source_file' in data or 'video_url' in data)
-        ):
-            # The whole video was priced at creation and is rendered as is.
-            raise serializers.ValidationError({
-                'source_file': "El video de un proyecto de video completo no se puede cambiar. Creá un proyecto nuevo.",
-            })
         if (
             not self.instance
             and data.get('project_type') == VideoProject.Type.SINGLE_EDIT
@@ -271,10 +497,15 @@ class VideoProjectSerializer(serializers.ModelSerializer):
 
     def validate_source_file(self, value):
         if value:
-            if not value.name.lower().endswith(('.mp4', '.mov', '.avi')):
+            if not value.name.lower().endswith(UPLOAD_EXTENSIONS):
                 raise serializers.ValidationError("Solo se permiten archivos de video (.mp4, .mov, .avi)")
-            if value.size > 500 * 1024 * 1024:
-                raise serializers.ValidationError("El archivo es demasiado grande (Máx 500MB)")
+            from apps.core.upload_limits import UploadTooLarge, max_upload_bytes
+
+            # A 413 with its code, before ffprobe, the storage and the reservation. A
+            # body that big is refused before it is read (UploadSizeLimitMiddleware):
+            # this is a file just over the cap, within the room left for the form.
+            if value.size > max_upload_bytes():
+                raise UploadTooLarge()
             # CORE-05: the bytes must be a video the pipeline can process.
             from .services.media_validation import InvalidUploadError, validate_upload
 
@@ -298,17 +529,12 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             # whole put the project back to awaiting_approval and dropped the
             # link to the render reservation the approval had just made.
             locked = VideoProject.objects.select_for_update().get(pk=instance.pk)
-            if locked.status == VideoProject.Status.RENDERING and set(validated_data) - {'title'}:
+            if locked.status == VideoProject.Status.RENDERING and set(validated_data) - CHANGES_WHILE_RENDERING:
                 # What the render reads must not change under it.
                 raise ProjectRenderingError()
             for attr, value in validated_data.items():
                 setattr(locked, attr, value)
             fields = list(validated_data)
-            source_media = getattr(self, '_source_media', None)
-            if source_media is not None and 'source_file' in validated_data:
-                # A replaced file: never keep what was measured for the previous one.
-                locked.metadata = {**(locked.metadata or {}), 'source_media': source_media.as_metadata()}
-                fields.append('metadata')
             if fields:
                 locked.save(update_fields=fields)
         return locked
@@ -415,3 +641,24 @@ class VideoProjectSerializer(serializers.ModelSerializer):
 
         project.save()
         return project
+
+
+class VideoProjectListSerializer(VideoProjectSerializer):
+    """
+    A row of GET /projects/: the project without the transcript
+    (``transcript_data`` and ``metadata['full_text']``) and without
+    ``ai_rationale_log``. The list is asked for again every 5 s while a
+    project is processing, and no list reads them; GET /projects/{id}/ sends
+    them. The view does not load those two columns either.
+    """
+
+    class Meta(VideoProjectSerializer.Meta):
+        fields = None
+        exclude = PROJECT_LIST_OMITTED_FIELDS
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        metadata = data.get('metadata')
+        if isinstance(metadata, dict) and any(key in metadata for key in PROJECT_LIST_OMITTED_METADATA):
+            data['metadata'] = {key: value for key, value in metadata.items() if key not in PROJECT_LIST_OMITTED_METADATA}
+        return data

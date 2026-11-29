@@ -1,5 +1,6 @@
 ﻿import uuid
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.functions import Upper
 from django.contrib.auth.models import AbstractUser, UserManager as DjangoUserManager
@@ -52,6 +53,14 @@ class User(AbstractUser):
     is_email_verified = models.BooleanField(default=False)
     tour_completed = models.BooleanField(default=False)
     terms_accepted_at = models.DateTimeField(null=True, blank=True)
+    # «Cerrar sesión en todos los dispositivos» (POST /auth/logout/ con all_devices):
+    # un token emitido antes de este momento ya no sirve, ni el de acceso
+    # (apps.users.tokens.SessionJWTAuthentication) ni el de refresh.
+    sessions_revoked_at = models.DateTimeField(null=True, blank=True)
+    # Hash del `signup_nonce` que el registro le dio al navegador que creó la cuenta
+    # (nunca el nonce). El link de verificación inicia la sesión solo con ese nonce;
+    # sin él, solo verifica (apps.users.views.VerifyEmailView). Se borra al verificar.
+    signup_nonce_hash = models.CharField(max_length=64, null=True, blank=True)
 
     # --- PERFIL (I1, B1, J3) ---
     # Email nuevo que espera verificación (PATCH /me): reemplaza a `email` al abrir el link
@@ -148,8 +157,33 @@ class Workspace(models.Model):
         null=True,
         blank=True
     )
+    # Fin del período pagado del plan: lo fija la confirmación del pago de una
+    # subida (apps.payments.services.payments). Null si no hay período pagado
+    # (plan gratis, o asignado en el admin). Todavía nada cobra la renovación
+    # (PAY-02): cuando pasa, la tarea apply_due_plan_changes aplica la bajada
+    # programada o pasa el workspace al plan por defecto.
+    plan_renews_at = models.DateTimeField(null=True, blank=True)
+    # Día del mes (en WORKSPACE_TIME_ZONE) en que empezó el período pagado: los
+    # períodos encadenados vuelven a ese día (31 ene → 28 feb → 31 mar).
+    plan_anchor_day = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(31)],
+    )
+    # Bajada de plan programada para el fin del período pagado. La aplica la
+    # tarea apply_due_plan_changes (apps.payments.tasks) cuando llega la fecha.
+    pending_plan = models.ForeignKey(
+        'payments.SubscriptionPlan',
+        on_delete=models.PROTECT,
+        related_name='+',
+        null=True,
+        blank=True,
+    )
+    pending_plan_effective_at = models.DateTimeField(null=True, blank=True)
 
-    # Distribución Social (Ayrshare)
+    # Deprecated: the profile at the publishing provider lives in
+    # apps.integrations.SocialProfile (its migration 0002 copied these keys) and
+    # nothing in this release reads or writes this column. It stays while a worker
+    # of the previous release may still read it during a deploy; a later release
+    # drops it. Hidden in the admin (WorkspaceAdmin).
     ayrshare_profile_key = models.CharField(
         max_length=255, 
         blank=True, 
@@ -160,7 +194,21 @@ class Workspace(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     
     # Relación a través de la tabla intermedia
-    members = models.ManyToManyField(User, through='WorkspaceMember', related_name='workspaces')
+    members = models.ManyToManyField(
+        User, through='WorkspaceMember', through_fields=('workspace', 'user'), related_name='workspaces',
+    )
+
+    class Meta:
+        constraints = [
+            # Un cambio programado siempre dice cuándo se aplica.
+            models.CheckConstraint(
+                condition=(
+                    models.Q(pending_plan__isnull=True, pending_plan_effective_at__isnull=True)
+                    | models.Q(pending_plan__isnull=False, pending_plan_effective_at__isnull=False)
+                ),
+                name='users_workspace_pending_plan_has_date',
+            ),
+        ]
 
     def __str__(self):
         return self.name
@@ -181,16 +229,47 @@ class WorkspaceMember(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
-    user = models.ForeignKey(User, on_delete=models.CASCADE)
-    
+    # Null only in a PENDING row: an invitation to an email without an account
+    # (apps.users.invitations). Accepting it sets the account.
+    user = models.ForeignKey(User, on_delete=models.CASCADE, null=True, blank=True)
+
     role = models.CharField(max_length=20, choices=Role.choices, default=Role.EDITOR)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
-    
+
     joined_at = models.DateTimeField(auto_now_add=True)
+
+    # --- Invitation (apps.users.invitations) ---
+    # The address the invitation was sent to, normalized (apps.users.emails).
+    # The invitation belongs to this email: only its account accepts it.
+    invited_email = models.EmailField(max_length=254, blank=True, default='')
+    invited_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    # SHA-256 of the token of the link; the token itself is only in the email.
+    # Null: no link works (not sent yet, used, or replaced by a resend).
+    invitation_token_hash = models.CharField(max_length=64, null=True, blank=True, unique=True, editable=False)
+    # When that token was issued: it expires INVITATION_MAX_AGE_SECONDS later.
+    invitation_sent_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     class Meta:
         # Evita que un usuario esté duplicado en el mismo equipo
         unique_together = ('workspace', 'user')
+        constraints = [
+            # One pending invitation per email in a workspace, in any case.
+            models.UniqueConstraint(
+                'workspace', Upper('invited_email'),
+                condition=models.Q(status='pending') & ~models.Q(invited_email=''),
+                name='users_member_pending_email_unique',
+            ),
+            # An active member is always an account.
+            models.CheckConstraint(
+                condition=models.Q(status='pending') | models.Q(user__isnull=False),
+                name='users_member_active_has_user',
+            ),
+            # A row without an account says which email it waits for.
+            models.CheckConstraint(
+                condition=models.Q(user__isnull=False) | ~models.Q(invited_email=''),
+                name='users_member_has_user_or_email',
+            ),
+        ]
 
 
 class NotificationPreference(models.Model):

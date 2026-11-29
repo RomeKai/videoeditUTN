@@ -107,6 +107,11 @@ export interface PaidRender {
   /** Its reservation: settled by the seconds delivered when the last clip ends. */
   reservation: string;
   clipIds: string[];
+  /**
+   * What it renders (`clip_render_scope` in the backend): one clip (its editor, a retry) or the project
+   * («renderizar todo de nuevo», and any render of a whole video). Only the project's is told by the bell when it ends.
+   */
+  scope: 'clip' | 'project';
   /** What the user had of each clip: it comes back if the new render of that clip fails. */
   previous: Record<string, { status: 'completed' | 'published'; key: string | null }>;
 }
@@ -123,13 +128,24 @@ export type MockProject = Omit<Project, 'clips' | 'transcript_data'> & {
 };
 
 /** `regen`: how many times the AI text was regenerated (E1 · Regenerar); the new text replaces the current one. */
-export type MockPost = ScheduledPost & { workspace: string; _sim?: { startedAt: number; fails?: boolean; regen?: number } };
+/** `keepText`: the user saved the text after "Regenerar" (`text_edited_at`): the new AI text does not replace it. */
+/**
+ * `_cleared`: the user emptied that part while the post had the AI's (`caption_cleared`, `hashtags_cleared` in the
+ * backend): it stays empty, and only a "Regenerar" that replaces the text fills it again.
+ */
+export type MockPost = ScheduledPost & {
+  workspace: string;
+  _sim?: { startedAt: number; fails?: boolean; regen?: number; keepText?: boolean };
+  _cleared?: { caption?: boolean; hashtags?: boolean };
+};
 
 export type MockNotification = Notification & { workspace: string; user: string };
 
-export type MockActivity = ActivityItem & { project: string };
+/** `_transaction`: the reservation a `tokens_reserved` item is about; its `reservation_state` is read from it when the activity is served. */
+export type MockActivity = ActivityItem & { project: string; _transaction?: string };
 
-export type MockPurchase = TokenPurchase & { workspace: string; _settleAt: number | null; _reject: boolean };
+/** `_by`: who started it (the backend's `created_by`, which the response does not carry): gets its notification. */
+export type MockPurchase = TokenPurchase & { workspace: string; _settleAt: number | null; _reject: boolean; _by?: string };
 
 /** Time zone of the workspaces in the mocks: months and days of Uso are counted in it (fixed UTC−3). */
 export const WORKSPACE_UTC_OFFSET_MS = -3 * 3600 * 1000;
@@ -137,6 +153,11 @@ export const WORKSPACE_UTC_OFFSET_MS = -3 * 3600 * 1000;
 /** `YYYY-MM-DD` of a moment in the workspace's time zone. */
 export function workspaceDay(value: string | number): string {
   return new Date(new Date(value).getTime() + WORKSPACE_UTC_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** ISO date and time of a moment in the workspace's time zone, with its offset: `2026-11-04T12:00:00-03:00`. */
+export function workspaceDateTime(value: string | number): string {
+  return `${new Date(new Date(value).getTime() + WORKSPACE_UTC_OFFSET_MS).toISOString().slice(0, 19)}-03:00`;
 }
 
 export type MockPreview = ClipPreview & { _startedAt: number };
@@ -172,6 +193,8 @@ export interface MockFlags {
 export interface MockDb {
   /** Answers of the writes that came with an `Idempotency-Key`, by workspace, endpoint and key. */
   idempotency?: Record<string, { status: number; data: unknown }>;
+  /** The AI text of cancelled posts, by clip, network and trim, for 24 h (the backend's cache, `remember_ai_text`). */
+  discardedAiText?: Record<string, { caption: string; hashtags: string[]; at: number }>;
   version: number;
   scenario: string;
   /** Epoch ms of the seed: seeded dates are relative to it. */
@@ -194,10 +217,15 @@ export interface MockDb {
   previews: MockPreview[];
   invitations: MockInvitation[];
   flags: MockFlags;
-  /** email → epoch ms of the last verification email (60 s cooldown of A3). */
+  /**
+   * Lower-case email → epoch ms of the last verification email (60 s cooldown of A3; signing up counts).
+   * `reset:<email>`: the same for the password reset link (A4). Like the backend, with or without an account.
+   */
   resendAt: Record<string, number>;
+  /** User id → the `signup_nonce` its sign-up answered (the backend keeps its hash). Only the link with it signs in. */
+  signupNonces?: Record<string, string>;
 }
 
-export const DB_VERSION = 12;
+export const DB_VERSION = 16;
 
 export const PLATFORMS: Platform[] = ['TIKTOK', 'INSTAGRAM_REELS', 'YOUTUBE_SHORTS'];

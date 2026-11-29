@@ -2,40 +2,69 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { ApiError } from '@/api/errors';
 import { useLogin } from '@/api/hooks';
+import { getEndedSession, subscribeSession } from '@/api/session';
 import { AuthCard } from '@/shell/PublicShell';
+import { splitWorkspaceLink } from '@/shell/RequireSession';
 import { needsWelcome, useSession } from '@/shell/session';
 import { Banner, Button, Field, Input, PasswordInput, cx } from '@/ui';
 import styles from './acceso.module.css';
 import { emailError, HOME, requestErrorMessage, safeNext } from './lib';
 
 export const WRONG_CREDENTIALS = 'El email o la contraseña no coinciden.';
+/** Above the form when the session stored in this browser had expired (it was dropped on arrival). */
+export const SESSION_ENDED = {
+  expired: 'Tu sesión venció. Iniciá sesión de nuevo.',
+  revoked: 'Cerraste la sesión en todos tus dispositivos. Iniciá sesión de nuevo.',
+} as const;
 
 export interface LoginScreenProps {
   /** `?siguiente=`: where the user was going when the app asked to sign in. */
   next?: string | null;
   /** `?email=`: prefilled when coming from an invitation or from a new password. */
   email?: string | null;
+  /** `?motivo=verificar`: A3 opened the link of a new account outside the browser that signed up; `?siguiente=` goes back to A3, which kept the link. */
+  verifyPending?: boolean;
 }
 
 /** A1 · Iniciar sesión (artboards A1-Login and M12-Movil-login). */
-export function LoginScreen({ next, email: initialEmail }: LoginScreenProps) {
+export function LoginScreen({ next, email: initialEmail, verifyPending = false }: LoginScreenProps) {
   const router = useRouter();
-  const { status, me, error: sessionError, refetch } = useSession();
+  const { status, me, error: sessionError, refetch, switchWorkspace } = useSession();
   const login = useLogin();
   const [email, setEmail] = useState(initialEmail ?? '');
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
   const target = safeNext(next, { verifyLink: true });
 
+  // The session this browser had stored was dead (`dropExpiredSession`): say so, with the email of that
+  // account already written. Never on a visit without a stored session: there is nothing to say then.
+  const ended = useSyncExternalStore(subscribeSession, getEndedSession, () => null);
+  const endedEmail = ended?.email ?? null;
+  useEffect(() => {
+    if (endedEmail) setEmail((typed) => typed || endedEmail);
+  }, [endedEmail]);
+
   // With a session there is nothing to do here: after signing in (or when arriving already signed in)
   // go to the page that was asked for, or to the welcome when the account is brand new.
+  // A link with its workspace (`?espacio=`, the emails of the notifications): the workspace changes
+  // here, before the page of the link is asked for, so that page never loads in the previous one.
+  // A workspace that is not the person's stays in the link: the app says so on arrival.
+  const leaving = useRef(false);
   useEffect(() => {
-    if (status !== 'authenticated' || !me) return;
+    if (status !== 'authenticated' || !me || leaving.current) return;
+    const link = target ? splitWorkspaceLink(target) : null;
+    if (link?.workspaceId && me.workspaces.some((item) => item.id === link.workspaceId)) {
+      leaving.current = true;
+      void switchWorkspace(link.workspaceId, { to: null })
+        .catch(() => undefined)
+        .then(() => router.replace(link.rest));
+      return;
+    }
     router.replace(target ?? (needsWelcome(me) ? '/bienvenida' : HOME));
-  }, [me, router, status, target]);
+  }, [me, router, status, switchWorkspace, target]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -96,6 +125,10 @@ export function LoginScreen({ next, email: initialEmail }: LoginScreenProps) {
           >
             {requestErrorMessage(sessionError)}
           </Banner>
+        ) : verifyPending ? (
+          <Banner tone="info">Iniciá sesión para terminar de verificar tu email.</Banner>
+        ) : ended && !entering ? (
+          <Banner tone="info">{SESSION_ENDED[ended.reason]}</Banner>
         ) : null}
         <Field label="Email" error={errors.email}>
           <Input

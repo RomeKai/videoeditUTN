@@ -3,9 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { http, HttpResponse, delay } from 'msw';
 import { API_URL } from '@/api/config';
+import real from '@/api/contracts/drf/responses.json';
 import { getTokens } from '@/api/session';
 import { server } from '@/api/mocks/server';
-import { loadDb } from '@/api/mocks/state';
+import { loadDb, saveDb } from '@/api/mocks/state';
 import { failRead, renderScreen, startMockApi } from '../uso/test-utils';
 import { GeneralSettings } from './GeneralSettings';
 import { parseEmails } from './InviteMemberDialog';
@@ -14,7 +15,7 @@ import { NetworksScreen } from './NetworksScreen';
 import { NotificationsScreen } from './NotificationsScreen';
 import { ProfileScreen } from './ProfileScreen';
 import { SettingsShell } from './SectionShell';
-import { membersSummary, networksSummary } from './summaries';
+import { membersSummary, networksSummary, seatLimitReason } from './summaries';
 
 const navigation = vi.hoisted(() => ({ pathname: '/ajustes', replace: vi.fn() }));
 vi.mock('next/navigation', () => ({
@@ -25,6 +26,8 @@ vi.mock('next/navigation', () => ({
 }));
 
 startMockApi();
+
+const newMemberId = '7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f';
 
 beforeEach(() => {
   navigation.pathname = '/ajustes';
@@ -39,10 +42,19 @@ describe('utilidades de Ajustes', () => {
 
   it('resume miembros y redes para la lista del teléfono', () => {
     const member = (status: 'active' | 'pending') => ({ id: 'a', user: null, email: 'a@b.co', role: 'editor' as const, status, joined_at: '2026-11-01T00:00:00Z' });
-    expect(membersSummary({ members: [member('active'), member('active'), member('pending')], max_members: 5, seats_used: 3 })).toBe('2 de 5 miembros · 1 invitación pendiente');
-    expect(membersSummary({ members: [member('active')], max_members: 1, seats_used: 1 })).toBe('1 de 1 miembro');
+    expect(membersSummary({ members: [member('active'), member('active'), member('pending')], max_members: 5, seats_used: 3, limited_by: null })).toBe('2 de 5 miembros · 1 invitación pendiente');
+    expect(membersSummary({ members: [member('active')], max_members: 1, seats_used: 1, limited_by: null })).toBe('1 de 1 miembro');
     expect(networksSummary([{ status: 'connected' }, { status: 'connected' }, { status: 'expired' }])).toBe('2 conectadas · 1 vencida');
     expect(networksSummary([{ status: 'disconnected' }])).toBe('Ninguna conectada');
+  });
+
+  it('dice de qué plan son los lugares cuando un cambio de plan los achica', () => {
+    expect(seatLimitReason({ reason: 'pending_payment', plan_name: 'Creador', effective_at: null })).toBe(
+      'Cuentan los lugares del plan Creador: estás pasando a ese plan y el pago está en curso.',
+    );
+    expect(seatLimitReason({ reason: 'pending_plan', plan_name: 'Gratis', effective_at: '2026-12-12T15:00:00Z' })).toBe(
+      'Cuentan los lugares del plan Gratis: tu plan pasa a ese el 12 dic 2026.',
+    );
   });
 });
 
@@ -65,13 +77,72 @@ describe('H1 · General', () => {
     expect(await screen.findByText(/El workspace ahora se llama Estudio Sur/)).toBeInTheDocument();
     await waitFor(() => expect(loadDb().workspaces[0]?.name).toBe('Estudio Sur'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Guardar' })).toBeDisabled());
-  });
+    // Several round trips to the mocked API and typing: on a loaded machine it does not fit in the default 5 s.
+  }, 15_000);
 
-  it('borrar pide escribir el nombre del workspace', async () => {
+  it('borrar con proyectos en proceso: el servidor lo rechaza y el diálogo dice por qué', async () => {
     const user = userEvent.setup();
     renderScreen(<GeneralSettings />);
     await user.click(await screen.findByRole('button', { name: 'Borrar el workspace…' }));
     const dialog = await screen.findByRole('alertdialog', { name: '¿Borrar Estudio Norte?' });
+    await user.type(within(dialog).getByRole('textbox'), 'Estudio Norte');
+    await user.click(within(dialog).getByRole('button', { name: 'Borrar el workspace' }));
+    expect(await within(dialog).findByText(/Hay proyectos procesándose o renderizándose/)).toBeInTheDocument();
+    expect(loadDb().workspaces.some((workspace) => workspace.name === 'Estudio Norte')).toBe(true);
+    expect(navigation.replace).not.toHaveBeenCalled();
+  });
+
+  it('borrar con un pago en curso: el servidor lo rechaza y el diálogo dice qué hacer', async () => {
+    const user = userEvent.setup();
+    const prepare = () => {
+      const db = loadDb();
+      const estudio = db.workspaces.find((workspace) => workspace.name === 'Estudio Norte')?.id ?? '';
+      db.projects = db.projects.filter((project) => project.workspace !== estudio || !['uploaded', 'ingesting', 'rendering'].includes(project.status));
+      for (const post of db.posts) if (post.workspace === estudio && ['SCHEDULED', 'QUEUED', 'PROCESSING'].includes(post.status)) post.status = 'DRAFT';
+      for (const wallet of db.wallets) if (wallet.workspace === estudio) Object.assign(wallet, { available_balance: 0, reserved_balance: 0 });
+      const id = '5b2e8c1d-3f4a-4e6b-8c9d-0a1b2c3d4e5f';
+      db.purchases.push({
+        id,
+        workspace: estudio,
+        status: 'pending',
+        tokens: 0,
+        plan_id: db.plans.find((plan) => plan.price_usd_monthly > 0)?.id ?? null,
+        amount_usd: 49,
+        checkout_url: `http://localhost:3000/dev/checkout?compra=${id}`,
+        failure_reason: null,
+        created_at: new Date().toISOString(),
+        balance_after: null,
+        _settleAt: null,
+        _reject: false,
+      });
+      saveDb(db);
+    };
+    renderScreen(<GeneralSettings />, { prepare });
+    await user.click(await screen.findByRole('button', { name: 'Borrar el workspace…' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '¿Borrar Estudio Norte?' });
+    await user.type(within(dialog).getByRole('textbox'), 'Estudio Norte');
+    await user.click(within(dialog).getByRole('button', { name: 'Borrar el workspace' }));
+    expect(await within(dialog).findByText('Hay un pago en curso: terminalo, o esperá a que venza (24 h después de abrirlo).')).toBeInTheDocument();
+    expect(loadDb().workspaces.some((workspace) => workspace.name === 'Estudio Norte')).toBe(true);
+    expect(navigation.replace).not.toHaveBeenCalled();
+  });
+
+  it('borrar pide escribir el nombre del workspace', async () => {
+    const user = userEvent.setup();
+    // Nothing in progress: a workspace with projects processing or rendering is not deleted (409).
+    const prepare = () => {
+      const db = loadDb();
+      const estudio = db.workspaces.find((workspace) => workspace.name === 'Estudio Norte')?.id;
+      db.projects = db.projects.filter((project) => project.workspace !== estudio || !['uploaded', 'ingesting', 'rendering'].includes(project.status));
+      // Drafts: the simulation would send a SCHEDULED post that is due, and one going out stops the delete.
+      for (const post of db.posts) if (post.workspace === estudio && ['SCHEDULED', 'QUEUED', 'PROCESSING'].includes(post.status)) post.status = 'DRAFT';
+      for (const wallet of db.wallets) if (wallet.workspace === estudio) Object.assign(wallet, { available_balance: 0, reserved_balance: 0 });
+      saveDb(db);
+    };
+    renderScreen(<GeneralSettings />, { prepare });
+    await user.click(await screen.findByRole('button', { name: 'Borrar el workspace…' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '¿Borrar Estudio Norte?' });
+    expect(within(dialog).getByText(/Las publicaciones programadas que todavía no salieron se borran y no se van a publicar\./)).toBeInTheDocument();
     const confirm = within(dialog).getByRole('button', { name: 'Borrar el workspace' });
     expect(confirm).toBeDisabled();
     await user.type(within(dialog).getByRole('textbox'), 'Estudio Norte');
@@ -102,6 +173,7 @@ describe('H1 · General', () => {
     await user.click(await screen.findByRole('button', { name: 'Borrar el workspace…' }));
     const dialog = await screen.findByRole('alertdialog', { name: '¿Borrar Mi Espacio?' });
     expect(within(dialog).getByText('Es tu único workspace')).toBeInTheDocument();
+    expect(within(dialog).getByText(/No se puede borrar el único workspace que tenés/)).toBeInTheDocument();
   });
 
   it('transferir ofrece a los demás miembros activos', async () => {
@@ -181,6 +253,49 @@ describe('H2 · Miembros', () => {
     // A long flow (dialog, four validations, the invitation): on a busy machine it needs more than the default 5 s.
   }, 30_000);
 
+  it('con las respuestas reales del backend: la fila pendiente sin cuenta, los errores de invitar y reenviar', async () => {
+    const user = userEvent.setup();
+    const pending = real.invitation_invited.invited[0];
+    if (!pending) throw new Error('falta la fila invitada');
+    const members = { members: [...real.members.members.slice(0, 2), pending], max_members: 10, seats_used: 3, limited_by: null };
+    let answer: { status: number; body: unknown } = real.errors.invite_403_seats;
+    const sent: unknown[] = [];
+    server.use(
+      http.get(`${API_URL}/api/v1/workspaces/:id/members/`, () => HttpResponse.json(members)),
+      http.post(`${API_URL}/api/v1/workspaces/:id/invitations/`, async ({ request }) => {
+        sent.push(await request.json());
+        return HttpResponse.json(answer.body as Record<string, unknown>, { status: answer.status });
+      }),
+      http.post(`${API_URL}/api/v1/workspaces/:id/invitations/:memberId/resend/`, ({ params }) =>
+        params.memberId === pending.id ? new HttpResponse(null, { status: 204 }) : HttpResponse.json(real.errors.invitation_resend_404.body, { status: 404 }),
+      ),
+    );
+    renderScreen(<MembersScreen />, { scenario: 'estudio-norte' });
+    // A pending row of the backend: no `user`, the invited email, and who invited without their email.
+    const row = (await screen.findByText('juana@example.com')).closest('tr') as HTMLElement;
+    expect(within(row).getByText('Invitación pendiente')).toBeInTheDocument();
+    expect(within(row).getByText(/Invitado por Dana/)).toBeInTheDocument();
+    await user.click(within(row).getByRole('button', { name: 'Reenviar la invitación a juana@example.com' }));
+    expect(await screen.findByText('Reenviamos la invitación a juana@example.com')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Invitar' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Invitar a Estudio Norte' });
+    await user.type(within(dialog).getByLabelText('Emails'), 'nueva@example.com');
+    await user.click(within(dialog).getByRole('button', { name: 'Enviar invitación' }));
+    expect(await within(dialog).findByText(real.errors.invite_403_seats.body.error)).toBeInTheDocument();
+    expect(sent[0]).toEqual({ emails: ['nueva@example.com'], role: 'editor' });
+
+    answer = real.errors.invite_400_already_member;
+    await user.type(within(dialog).getByLabelText('Emails'), ' ');
+    await user.click(within(dialog).getByRole('button', { name: 'Enviar invitación' }));
+    expect(await within(dialog).findByText(real.errors.invite_400_already_member.body.emails[0] as string)).toBeInTheDocument();
+
+    answer = { status: 201, body: real.invitation_invited };
+    await user.type(within(dialog).getByLabelText('Emails'), ' ');
+    await user.click(within(dialog).getByRole('button', { name: 'Enviar invitación' }));
+    expect(await screen.findByText('Invitación enviada a juana@example.com')).toBeInTheDocument();
+  }, 30_000);
+
   it('con el plan lleno «Invitar» queda deshabilitado y explica por qué', async () => {
     const user = userEvent.setup();
     renderScreen(<MembersScreen />, { scenario: 'miembros-al-limite' });
@@ -201,6 +316,69 @@ describe('H2 · Miembros', () => {
     await user.click(within(confirm).getByRole('button', { name: 'Quitar la invitación' }));
     expect(await screen.findByText('9 de 10 miembros')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Invitar' })).not.toHaveAttribute('aria-disabled'));
+  });
+
+  it('con un pago de plan en curso cuentan los lugares de ese plan, los mismos que controla invitar', async () => {
+    const user = userEvent.setup();
+    // The rehearsal: Pro (10 seats) with 4 taken while a payment to Creador (5 seats) waits for its checkout.
+    const prepare = () => {
+      const db = loadDb();
+      const estudio = db.workspaces.find((workspace) => workspace.name === 'Estudio Norte')?.id ?? '';
+      const id = '5b2e8c1d-3f4a-4e6b-8c9d-0a1b2c3d4e5f';
+      db.purchases.push({
+        id,
+        workspace: estudio,
+        status: 'pending',
+        tokens: 0,
+        plan_id: db.plans.find((plan) => plan.name === 'Creador')?.id ?? null,
+        amount_usd: 19,
+        checkout_url: `http://localhost:3000/dev/checkout?compra=${id}`,
+        failure_reason: null,
+        created_at: new Date().toISOString(),
+        balance_after: null,
+        _settleAt: null,
+        _reject: false,
+      });
+      saveDb(db);
+    };
+    renderScreen(<MembersScreen />, { prepare });
+    expect(await screen.findByText('4 de 5 miembros')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Invitar' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Invitar a Estudio Norte' });
+    expect(within(dialog).getByText(/en el plan Creador$/)).toHaveTextContent('Queda 1 lugar en el plan Creador');
+    expect(within(dialog).getByText(/Cuentan los lugares del plan Creador: estás pasando a ese plan/)).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText('Emails'), 'juan@ejemplo.com, ana@ejemplo.com');
+    await user.click(within(dialog).getByRole('button', { name: 'Enviar invitaciones' }));
+    expect(await within(dialog).findByText('Escribiste 2 emails y queda 1 lugar en el plan Creador.')).toBeInTheDocument();
+    await user.clear(within(dialog).getByLabelText('Emails'));
+    await user.type(within(dialog).getByLabelText('Emails'), 'juan@ejemplo.com');
+    await user.click(within(dialog).getByRole('button', { name: 'Enviar invitación' }));
+    expect(await screen.findByText('Invitación enviada a juan@ejemplo.com')).toBeInTheDocument();
+
+    // Full: «Invitar» is off and the note says why, with what to do in Planes.
+    expect(await screen.findByText('4 de 5 miembros · 1 invitación pendiente')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Invitar' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByText(/^Hay un pago en curso para pasar al plan Creador, que tiene 5 lugares, y ya están ocupados\. Para invitar a alguien más,/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'elegí «Seguir con Pro» en Planes' })).toHaveAttribute('href', '/uso/planes');
+  }, 30_000);
+
+  it('con una bajada programada el plan lleno dice cuándo cambia y cómo cancelarlo', async () => {
+    const prepare = () => {
+      const db = loadDb();
+      const workspace = db.workspaces.find((item) => item.name === 'Estudio Norte');
+      const creator = db.plans.find((plan) => plan.name === 'Creador');
+      if (!workspace || !creator) throw new Error('faltan datos');
+      // Creador has 5 seats; Estudio Norte has 4 members and one invitation.
+      workspace.pending_plan = { id: creator.id, effective_at: '2026-12-12T15:00:00Z' };
+      db.members.push({ id: newMemberId, workspace: workspace.id, user: null, email: 'juan@ejemplo.com', role: 'editor', status: 'pending', joined_at: new Date().toISOString(), invited_by: null, token: null });
+      saveDb(db);
+    };
+    renderScreen(<MembersScreen />, { prepare });
+    expect(await screen.findByText('4 de 5 miembros · 1 invitación pendiente')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Invitar' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByText(/^Tu plan pasa a Creador el 12 dic 2026 y ese plan tiene 5 lugares, y ya están ocupados\./)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'cancelá el cambio de plan' })).toHaveAttribute('href', '/uso/planes');
   });
 
   it('cambia el rol de un miembro y no deja tocar el del dueño ni el propio', async () => {
@@ -260,6 +438,27 @@ describe('H3 · Redes sociales', () => {
     expect(screen.getAllByText('Sin conectar')).toHaveLength(2);
     await user.click(screen.getByRole('button', { name: 'Reconectar TikTok' }));
     expect(await screen.findByRole('dialog', { name: 'Conectar TikTok' })).toBeInTheDocument();
+  });
+
+  it('en el plan Gratis no conecta: candado con el plan que lo incluye, y lo conectado se puede desconectar', async () => {
+    renderScreen(<NetworksScreen />, { scenario: 'plan-gratis' });
+    expect(await screen.findByRole('button', { name: 'Desconectar TikTok' })).toBeInTheDocument();
+    expect(await screen.findAllByText(/Disponible en el plan Creador/)).not.toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Conectar YouTube' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Reconectar/ })).not.toBeInTheDocument();
+  });
+
+  it('un backend que todavía no manda `allow_social_accounts` no muestra el candado: decide el backend', async () => {
+    renderScreen(<NetworksScreen />, {
+      scenario: 'plan-gratis',
+      prepare: () => {
+        const db = loadDb();
+        for (const plan of db.plans) delete plan.allow_social_accounts;
+        saveDb(db);
+      },
+    });
+    expect(await screen.findByRole('button', { name: 'Conectar YouTube' })).toBeInTheDocument();
+    expect(screen.queryByText(/Disponible en el plan/)).not.toBeInTheDocument();
   });
 
   it('no se muestra a un Lector', async () => {
@@ -352,6 +551,45 @@ describe('I2 · Notificaciones', () => {
     await user.click(render);
     expect(await screen.findByText('Guardado. Te avisamos por email cuando termina un render.')).toBeInTheDocument();
     expect(render).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('«Una publicación falló» se prende y se apaga como los demás, y la campana no depende del email', async () => {
+    const user = userEvent.setup();
+    renderScreen(<NotificationsScreen />);
+    const post = await screen.findByRole('switch', { name: 'Email: Una publicación falló' });
+    expect(post).toBeEnabled();
+    expect(post).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText('Un clip no salió en una de tus redes, o no pudimos confirmar si salió. Te contamos qué pasó y qué hacer antes de reintentarla.')).toBeInTheDocument();
+    expect(screen.queryByText('Todavía no avisamos de las publicaciones fallidas.')).not.toBeInTheDocument();
+
+    await user.click(post);
+    expect(await screen.findByText('Guardado. Ya no te avisamos por email cuando una publicación falla.')).toBeInTheDocument();
+    expect(post).toHaveAttribute('aria-checked', 'false');
+    await waitFor(() => expect(loadDb().users.find((item) => item.name === 'Lucía Fernández')?.notification_preferences.post_failed).toBe(false));
+    await user.click(post);
+    expect(await screen.findByText('Guardado. Te avisamos por email cuando una publicación falla.')).toBeInTheDocument();
+    await waitFor(() => expect(loadDb().users.find((item) => item.name === 'Lucía Fernández')?.notification_preferences.post_failed).toBe(true));
+
+    // Every switch works, and the note about the bell speaks of all of them.
+    expect(screen.getAllByRole('switch').filter((item) => !(item as HTMLButtonElement).disabled)).toHaveLength(5);
+    expect(screen.getByText('En la app, estos avisos aparecen siempre en la campana, aunque apagues el email.')).toBeInTheDocument();
+  });
+
+  it('dice a qué email llegan, o que no llegan hasta verificarlo', async () => {
+    const first = renderScreen(<NotificationsScreen />);
+    expect(await screen.findByText(/^Llegan a lucia@/)).toBeInTheDocument();
+    expect(screen.queryByText(/Todavía no verificaste/)).not.toBeInTheDocument();
+    first.unmount();
+
+    const unverified = () => {
+      const data = loadDb();
+      const lucia = data.users.find((item) => item.name === 'Lucía Fernández');
+      if (lucia) lucia.is_email_verified = false;
+      saveDb(data);
+    };
+    renderScreen(<NotificationsScreen />, { prepare: unverified });
+    expect(await screen.findByText(/^Todavía no verificaste lucia@.*: hasta que lo hagas no te mandamos estos emails\./)).toBeInTheDocument();
+    expect(screen.queryByText(/^Llegan a/)).not.toBeInTheDocument();
   });
 });
 

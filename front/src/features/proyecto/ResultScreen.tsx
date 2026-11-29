@@ -3,11 +3,13 @@
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { useBrandKit } from '@/api/hooks';
+import { BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
 import { LABELS } from '@/lib/project-status';
 import { usePermissions } from '@/shell/session';
 import { Badge, Banner, Button, Card, CardHead, Duration, EmptyState, Icon, Spinner, StatusDot, Tokens, Tooltip, VideoPlayer, VideoThumb, type IconName } from '@/ui';
 import { RESOLUTION_PIXELS, clipDuration, describeClip, ratioLabel, subtitlesSummary } from './model';
 import { useCurrentProject } from './project-context';
+import { ProjectBrandKitDialog } from './ProjectBrandKitDialog';
 import shell from './ProjectShell.module.css';
 import { RerenderDialog, useRerenderEstimate } from './RerenderDialog';
 import styles from './ResultScreen.module.css';
@@ -65,6 +67,7 @@ export function ResultScreen({ projectId }: { projectId: string }) {
   const publish = usePublish();
   const kit = useBrandKit(project?.brand_kit);
   const [rerendering, setRerendering] = useState(false);
+  const [changingKit, setChangingKit] = useState(false);
   const clip = project?.clips[0];
   const duration = clip ? clipDuration(clip) : 0;
   const { estimate } = useRerenderEstimate(project ?? { metadata: {} }, duration);
@@ -228,6 +231,11 @@ export function ResultScreen({ projectId }: { projectId: string }) {
                   ) : (
                     'Sin brand kit'
                   )}
+                  {/* Free, whatever the video is doing: no render reads the kit yet (PATCH of the project). */}
+                  <Button size="sm" variant="ghost" aria-label="Cambiar el brand kit" onClick={() => setChangingKit(true)} {...gate('project.rename')}>
+                    Cambiar
+                  </Button>
+                  <small>{BRAND_KIT_NOT_APPLIED}</small>
                 </dd>
               </div>
               <div>
@@ -275,6 +283,7 @@ export function ResultScreen({ projectId }: { projectId: string }) {
         </div>
       </div>
       <RerenderDialog open={rerendering} onClose={() => setRerendering(false)} project={project} durationSeconds={duration} />
+      {changingKit ? <ProjectBrandKitDialog project={project} onClose={() => setChangingKit(false)} /> : null}
     </>
   );
 }

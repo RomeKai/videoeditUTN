@@ -5,11 +5,11 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { RenderResolution } from '@/api/contracts/common';
-import { ApiError, NetworkError } from '@/api/errors';
+import { ApiError, NetworkError, isOutcomeUnknown } from '@/api/errors';
 import { useBrandKits, useCreateProject, useEstimate, usePlans, usePricing, useProbeLink, useProjectSnapshot, useWallet } from '@/api/hooks';
 import { keys } from '@/api/query';
 import { ConfirmDialog, useBillingDialogs } from '@/dialogs';
-import { errorMessage, planLimitKind, uploadErrorCode, uploadErrorMessage } from '@/lib/error-messages';
+import { errorMessage, planLimitKind, uploadErrorCode, uploadErrorMessage, uploadTooLarge } from '@/lib/error-messages';
 import { formatDuration, formatMinutes, formatNumber, formatPercent, formatTokens } from '@/lib/format';
 import { useBeforeUnload, useDebounced, useIsMobile } from '@/lib/hooks';
 import { estimateCost, firstPlanWith, planAllowsResolution, type CostEstimate } from '@/lib/pricing';
@@ -476,12 +476,21 @@ export function NewProjectScreen() {
             return;
           }
           if (billing.handleError(error, { concept: 'Costo del proyecto', onChangeOptions: () => openPlanField(planLimitKind(error)) })) return;
-          if (error instanceof NetworkError) {
+          // No answer, or a gateway's 502/503/504 instead of the API's: the project may exist (and the tokens be reserved).
+          const gateway = error instanceof ApiError && error.outcomeUnknown;
+          if (error instanceof NetworkError || gateway) {
             refresh();
-            // The video got there whole and the answer did not come in time: the project may exist (and the tokens be reserved).
-            const arrived = delivered || error.outcomeUnknown;
+            // The video got there whole and the answer did not come in time, or only a gateway answered.
+            const arrived = delivered || isOutcomeUnknown(error);
             if (uploading) setCut({ loaded: sent, percent: arrived ? 100 : size > 0 ? Math.min(100, Math.floor((sent / size) * 100)) : 0, delivered: arrived });
-            else setSubmitError('No pudimos conectar. Puede que el proyecto se haya creado: revisá tus proyectos antes de probar de nuevo.');
+            else setSubmitError(`${gateway ? 'No recibimos la respuesta' : 'No pudimos conectar'}. Puede que el proyecto se haya creado: revisá tus proyectos antes de probar de nuevo.`);
+            return;
+          }
+          // Over the size cap (413): nothing was created. Said next to the file, as when the browser catches it.
+          const heavy = uploading ? uploadTooLarge(error) : null;
+          if (heavy) {
+            const limitBytes = heavy.limitBytes ?? pricing?.upload_max_size_bytes;
+            setFileState((current) => (current ? { ...current, problem: { code: 'too_heavy', limitBytes } } : current));
             return;
           }
           if (error instanceof ApiError && error.status === 400) {

@@ -45,7 +45,7 @@ export const getClip = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views_clips.py · ClipDetailView.get + VideoClipSerializer',
-    note: 'Los mismos campos que el clip dentro del proyecto. Los extras propuestos (`preview_url`, `thumbnail_url`, `error_code`, `posts`) todavía no llegan.',
+    note: 'Los mismos campos que el clip dentro del proyecto, con `preview_url` (reproduce el render; `null` si el clip no está `completed` o `published`) y `thumbnail_url` (`null` si no hay miniatura): URLs temporales de 1 h. `posts` trae cada publicación del clip, en cualquier estado (también borradores y fallidas), con `id`, `platform`, `status` y `publish_at`, ordenadas por `publish_at`: el clip dentro del proyecto, en la lista de proyectos y en `paper-edit-data` trae lo mismo, leído en una sola consulta para toda la respuesta. En el modo híbrido de la demo (clips reales, publicaciones en mocks) solo trae las publicaciones del backend: lo que se publica en la demo no las cambia. El extra propuesto `error_code` todavía no llega.',
   },
   screens: ['D4', 'E1'],
 });
@@ -65,7 +65,7 @@ export const updateClip = defineEndpoint({
     { status: 403, when: 'El rol no puede editar (Lector).' },
     {
       status: 409,
-      when: 'El pedido cambia el recorte y el proyecto se está renderizando (o tiene un render del clip sin liquidar): `{ error, code: "project_rendering" }`; o el pipeline todavía procesa el proyecto: `code: "project_processing"`. Solo `title` se puede cambiar mientras tanto. La UI avisa y deja el borrador como está.',
+      when: 'El pedido cambia el recorte y el proyecto se está renderizando (o tiene un render del clip sin liquidar): `{ error, code: "project_rendering" }`; o el pipeline todavía procesa el proyecto: `code: "project_processing"`; o el clip tiene publicaciones programadas, en cola o subiéndose: `code: "posts_pending"` (salen con el archivo con que se confirmaron, y un recorte nuevo no se podría renderizar hasta que salgan). Solo `title` se puede cambiar mientras tanto. La UI avisa y deja el borrador como está.',
     },
   ],
   backend: {

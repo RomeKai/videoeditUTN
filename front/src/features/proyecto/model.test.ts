@@ -6,6 +6,7 @@ import { serializeProject } from '@/api/mocks/serialize';
 import { describeProjectStatus } from '@/lib/project-status';
 import {
   activityLink,
+  allReservationsEnded,
   autoRenderNotice,
   buildConfigGroups,
   buildProcessSteps,
@@ -15,6 +16,7 @@ import {
   currentTab,
   describeClip,
   explainCost,
+  explainMovements,
   failedStepNumber,
   findMatches,
   foldText,
@@ -23,10 +25,13 @@ import {
   headerStatusText,
   isWholeVideo,
   previewBlockedReason,
+  refundAfterFailure,
   pteAppliedLines,
   pteIgnoredLines,
   rulerTicks,
   sourceInfo,
+  foldedMovement,
+  movementKind,
   tokenMovements,
 } from './model';
 
@@ -38,6 +43,50 @@ const byTitle = (title: string): Project => {
   return serializeProject(db, found, { full: true });
 };
 const states = (project: Project) => buildProcessSteps(project, NOW).map((step) => `${step.key}:${step.state}`);
+
+describe('«Renderizar» mientras se renderiza un solo clip', () => {
+  const render = (project: Project) => buildProcessSteps(project, NOW).at(-1);
+  const closed = { started_at: '2026-11-24T17:00:00Z', finished_at: '2026-11-24T17:00:40Z', duration_s: 40 };
+  const done = byTitle('Vlog Mendoza');
+  const oneAgain = done.clips.map((clip, index) => (index === 0 ? { ...clip, status: 'rendering' as const } : clip));
+
+  it('el paso sigue hecho, con los tiempos del render del proyecto, y no «En curso» desde entonces', () => {
+    const project: Project = { ...done, status: 'rendering', pipeline_stage: 'render_dispatched', clips: oneAgain, stage_timings: { ...done.stage_timings, render_dispatched: closed } };
+    expect(render(project)).toMatchObject({ key: 'render', state: 'done', startedAt: closed.started_at, durationSeconds: 40 });
+    expect(render(project)?.description).toBe(`${done.clips.length - 1} de ${done.clips.length} clips listos.`);
+  });
+
+  it('un render del proyecto (el paso sin fin) sí está en curso y cuenta desde su inicio', () => {
+    const started = new Date(NOW - 25_000).toISOString();
+    const project: Project = { ...done, status: 'rendering', pipeline_stage: 'render_dispatched', clips: oneAgain, stage_timings: { ...done.stage_timings, render_dispatched: { started_at: started, finished_at: null, duration_s: null } } };
+    expect(render(project)).toMatchObject({ state: 'run', startedAt: started, durationSeconds: 25 });
+    // Without times at all (an older project), rendering is running too.
+    expect(render({ ...project, stage_timings: {} })).toMatchObject({ state: 'run' });
+  });
+});
+
+describe('«Elegir clips» después de aprobar', () => {
+  const select = (project: Project) => buildProcessSteps(project, NOW).find((step) => step.key === 'select')?.description;
+
+  it('dice cuántos clips se sugirieron, como Actividad, y no cuántos quedaron después de aprobar', () => {
+    const review = byTitle('Podcast Ep. 42');
+    const suggested = review.clips.length;
+    expect(suggested).toBeGreaterThan(2);
+    expect(select(review)).toBe(`Encontramos ${suggested} clips.`);
+    // Approved two of them: the review deletes the ones left out, and the project keeps how many were suggested.
+    const approved: Project = { ...review, status: 'completed', pipeline_stage: 'completed', clips: review.clips.slice(0, 2).map((clip) => ({ ...clip, status: 'completed' as const })), ai_rationale_log: { suggestions_count: suggested } };
+    expect(select(approved)).toBe(`Encontramos ${suggested} clips.`);
+  });
+
+  it('sin ese número (un proyecto anterior, o un valor que no es una cantidad) cuenta los clips que hay', () => {
+    const review = byTitle('Podcast Ep. 42');
+    const two = review.clips.slice(0, 2);
+    for (const log of [{}, { suggestions_count: '3' }, { suggestions_count: -1 }, { suggestions_count: 2.5 }]) {
+      expect(select({ ...review, clips: two, ai_rationale_log: log })).toBe('Encontramos 2 clips.');
+    }
+    expect(select({ ...review, clips: two, ai_rationale_log: { suggestions_count: 1 } })).toBe('Encontramos 1 clip.');
+  });
+});
 
 describe('línea de tiempo del proceso', () => {
   it('en cola: todo pendiente y el primer paso dice «En cola»', () => {
@@ -104,6 +153,57 @@ describe('línea de tiempo del proceso', () => {
     expect(failed?.state).toBe('fail');
   });
 
+  it('la etapa en curso muestra cuándo arrancó y cuenta lo que lleva', () => {
+    const started = new Date(NOW - 75_000).toISOString();
+    const running = {
+      ...byTitle('Clase 3'),
+      stage_timings: {
+        audio_extracted: { started_at: new Date(NOW - 120_000).toISOString(), finished_at: new Date(NOW - 78_000).toISOString(), duration_s: 42 },
+        transcribed: { started_at: started, finished_at: null, duration_s: null },
+      },
+    };
+    const step = buildProcessSteps(running, NOW).find((item) => item.key === 'transcribe');
+    expect(step).toMatchObject({ state: 'run', startedAt: started, durationSeconds: 75 });
+    expect(buildProcessSteps(running, NOW + 5_000).find((item) => item.key === 'transcribe')?.durationSeconds).toBe(80);
+    // The steps that did not start show no time, even with one left by an earlier attempt.
+    const stale = { ...running, stage_timings: { ...running.stage_timings, moderated: { started_at: started, finished_at: null, duration_s: null } } };
+    expect(buildProcessSteps(stale, NOW).find((item) => item.key === 'moderate')).toMatchObject({ state: 'pending', startedAt: null, durationSeconds: null });
+  });
+
+  it('la etapa que falló muestra cuándo arrancó y cuánto duró hasta que el proyecto se detuvo', () => {
+    const started = new Date(NOW - 600_000).toISOString();
+    const failed = {
+      ...byTitle('Webinar de lanzamiento'),
+      stage_timings: {
+        audio_extracted: { started_at: new Date(NOW - 660_000).toISOString(), finished_at: new Date(NOW - 618_000).toISOString(), duration_s: 42 },
+        transcribed: { started_at: started, finished_at: new Date(NOW - 510_000).toISOString(), duration_s: null },
+      },
+    };
+    const step = buildProcessSteps(failed, NOW).find((item) => item.state === 'fail');
+    // It does not keep counting: it stopped when the project failed.
+    expect(step).toMatchObject({ key: 'transcribe', startedAt: started, durationSeconds: 90 });
+    expect(buildProcessSteps(failed, NOW + 60_000).find((item) => item.state === 'fail')?.durationSeconds).toBe(90);
+    // Without the moment it stopped (a backend that does not know it): the start alone.
+    const open = { ...failed, stage_timings: { ...failed.stage_timings, transcribed: { started_at: started, finished_at: null, duration_s: null } } };
+    expect(buildProcessSteps(open, NOW).find((item) => item.state === 'fail')).toMatchObject({ startedAt: started, durationSeconds: null });
+  });
+
+  it('una ingesta trabada que el barrido dio por fallida muestra los tiempos de la etapa donde quedó', () => {
+    const started = new Date(NOW - 600_000).toISOString();
+    // The sweep fails the project and leaves the stage as `running` in the map.
+    const swept = {
+      ...byTitle('Webinar de lanzamiento'),
+      pipeline_error_code: 'IngestionStuck',
+      pipeline_stage_status: { audio_extracted: 'completed' as const, transcribed: 'running' as const },
+      stage_timings: {
+        audio_extracted: { started_at: new Date(NOW - 660_000).toISOString(), finished_at: new Date(NOW - 618_000).toISOString(), duration_s: 42 },
+        transcribed: { started_at: started, finished_at: new Date(NOW - 300_000).toISOString(), duration_s: null },
+      },
+    };
+    const step = buildProcessSteps(swept, NOW).find((item) => item.state === 'fail');
+    expect(step).toMatchObject({ key: 'transcribe', startedAt: started, durationSeconds: 300 });
+  });
+
   it('AutoRenderNotPaid: el render es lo que se detuvo, con su texto', () => {
     const steps = buildProcessSteps(byTitle('Falló: AutoRenderNotPaid'), NOW);
     expect(steps.at(-1)).toMatchObject({ key: 'render', state: 'fail', description: 'No alcanzó el saldo para renderizar los clips que faltaban.' });
@@ -129,8 +229,18 @@ describe('cabecera y pestañas', () => {
   it('arma el texto de estado con el estimado, la espera o cuándo falló', () => {
     const processing = byTitle('Clase 3');
     expect(headerStatusText(processing, describeProjectStatus(processing), NOW)).toMatch(/^Paso 2 de 4 · faltan ≈ \d+ min para revisar$/);
+    // In the queue the estimate is already there: the header says it too.
+    const queued = byTitle('En cola: recién subido');
+    expect(describeProjectStatus(queued).key).toBe('queued');
+    expect(headerStatusText({ ...queued, eta_seconds: 540 }, describeProjectStatus(queued), NOW)).toBe('Tu video está en la fila para procesarse · faltan ≈ 9 min para revisar');
+    expect(headerStatusText({ ...queued, eta_seconds: 20 }, describeProjectStatus(queued), NOW)).toBe('Tu video está en la fila para procesarse · faltan ≈ 20 s para revisar');
+    for (const eta of [null, undefined, 0]) {
+      expect(headerStatusText({ ...queued, eta_seconds: eta }, describeProjectStatus(queued), NOW)).toBe('Tu video está en la fila para procesarse.');
+    }
     const waiting = byTitle('En espera en la transcripción');
     expect(headerStatusText(waiting, describeProjectStatus(waiting), NOW)).toMatch(/^En espera hace \d+ min\.$/);
+    // Waiting for capacity: nobody knows how long, whatever the estimate says.
+    expect(headerStatusText({ ...waiting, eta_seconds: 540 }, describeProjectStatus(waiting), NOW)).toMatch(/^En espera hace \d+ min\.$/);
     const failed = byTitle('Webinar de lanzamiento');
     expect(headerStatusText(failed, describeProjectStatus(failed), NOW)).toBe('Falló hace 2 días.');
     const ready = byTitle('Vlog Mendoza');
@@ -203,6 +313,25 @@ describe('configuración aplicada', () => {
     expect(flat['Subtítulos']).toBe('Medianos · abajo · amarillo · 3 palabras por línea');
     expect(flat['Renderizar sin revisar']).toBe('No: se detuvo en la revisión');
     expect(Object.keys(Object.fromEntries(buildConfigGroups(byTitle('Tutorial de Notion')).flatMap((group) => group.items.map((item) => [item.label, 1]))))).not.toContain('Clips');
+  });
+
+  it('«se detuvo en la revisión» solo si el proyecto llegó a la revisión', () => {
+    const bypass = (project: Project) => buildConfigGroups(project).flatMap((group) => group.items).find((item) => item.key === 'bypass')?.value;
+    const STOPPED = 'No: se detuvo en la revisión';
+    const STOPS = 'No: se detiene en la revisión';
+    // Failed while preparing the video: it never got to the review.
+    const early = byTitle('Falló: CapacityTimeoutError');
+    expect([early.status, early.auto_render_bypass, early.pipeline_stage_status?.clips_selected]).toEqual(['failed', false, 'pending']);
+    expect(bypass(early)).toBe(STOPS);
+    // Failed with the selection running (never finished): neither.
+    expect(bypass({ ...early, pipeline_stage_status: { audio_extracted: 'completed', transcribed: 'completed', moderated: 'completed', clips_selected: 'failed' } })).toBe(STOPS);
+    // Failed after its clips were chosen (in the render): it had stopped there.
+    expect(bypass({ ...early, pipeline_stage_status: { audio_extracted: 'completed', transcribed: 'completed', moderated: 'completed', clips_selected: 'completed', render_dispatched: 'completed' } })).toBe(STOPPED);
+    // Still processing: it will. Waiting for the review or past it: it did.
+    expect(bypass({ ...early, status: 'ingesting' })).toBe(STOPS);
+    expect(bypass({ ...early, status: 'uploaded' })).toBe(STOPS);
+    for (const status of ['awaiting_approval', 'rendering', 'completed', 'partial'] as const) expect(bypass({ ...early, status })).toBe(STOPPED);
+    expect(bypass({ ...early, auto_render_bypass: true })).toBe('Sí: renderiza apenas elige los clips');
   });
 
   it('traduce lo que el prompt aplicó y por qué ignoró el resto', () => {
@@ -317,9 +446,95 @@ describe('actividad', () => {
     expect(days[1]?.items.map((entry) => entry.id)).toEqual(['c', 'd']);
   });
 
+  it('la devolución de un proyecto que falló se lee de la actividad: lo devuelto después de la última reserva o cobro', () => {
+    // What the backend sends for a project that failed in the ingest: the newest first.
+    expect(refundAfterFailure([item('d', 'tokens_refunded', at(24, 12), 6.3), item('c', 'project_failed', at(24, 12)), item('b', 'tokens_reserved', at(24, 11), -6.3), item('a', 'project_created', at(24, 11))])).toBe(6.3);
+    // Whatever the order of the list, and only what came back after the last charge.
+    expect(
+      refundAfterFailure([item('a', 'tokens_refunded', at(20, 9), 40), item('b', 'tokens_reserved', at(21, 9), -18), item('c', 'tokens_charged', at(21, 10), -18), item('d', 'tokens_reserved', at(22, 9), -9), item('e', 'tokens_refunded', at(22, 10), 9)]),
+    ).toBe(9);
+    // Charged and nothing came back; no movements at all.
+    expect(refundAfterFailure([item('b', 'tokens_charged', at(24, 12), -18), item('a', 'tokens_reserved', at(24, 11), -18)])).toBe(0);
+    expect(refundAfterFailure([item('a', 'project_created', at(24, 11))])).toBe(0);
+    // Still reserved: the refund is not written yet.
+    expect(refundAfterFailure([item('b', 'project_failed', at(24, 12)), item('a', 'tokens_reserved', at(24, 11), -18)])).toBeNull();
+  });
+
   it('los movimientos son los eventos con monto', () => {
     const items = [item('a', 'project_created', at(20, 9)), item('b', 'tokens_reserved', at(20, 9), -763.2), item('c', 'tokens_refunded', at(21, 9), 763.2)];
     expect(tokenMovements(items).map((entry) => entry.id)).toEqual(['b', 'c']);
+  });
+
+  it('los ítems de una reserva suman lo que se movió el saldo: solo lo que no es contexto lleva signo', () => {
+    const of = (type: ActivityItem['type'], amount: number, state: ActivityItem['reservation_state']) => ({ ...item(type, type, at(24, 11), amount), reservation_state: state });
+    /** What the screen shows signed: the amount of every item that is not folded. */
+    const signed = (group: ActivityItem[]) => group.filter((entry) => !foldedMovement(entry)).reduce((sum, entry) => sum + (entry.amount ?? 0), 0);
+    const labels = (group: ActivityItem[]) => group.map((entry) => movementKind(entry)?.label);
+
+    // Charged in full (18): the reservation is context of the charge. The balance went down 18.
+    const charged = [of('tokens_reserved', -18, 'charged'), of('tokens_charged', -18, 'charged')];
+    expect(signed(charged)).toBe(-18);
+    expect(labels(charged)).toEqual(['Reserva cobrada', 'Cobrado']);
+    expect(charged.map((entry) => foldedMovement(entry)?.note)).toEqual(['Ya cobrada: es el mismo monto del cobro, no otro.', undefined]);
+
+    // Charged in part (12 reserved, 8 charged): the balance went down 8, not 4.
+    const partial = [of('tokens_reserved', -12, 'partially_charged'), of('tokens_charged', -8, 'partially_charged'), of('tokens_refunded', 4, 'partially_charged')];
+    expect(signed(partial)).toBe(-8);
+    expect(labels(partial)).toEqual(['Reserva cobrada en parte', 'Cobrado', 'No cobrado']);
+    expect(partial.map((entry) => Boolean(foldedMovement(entry)))).toEqual([true, false, true]);
+
+    // Returned (20): nothing is folded, the reservation and its refund cancel out. Never a lone +20.
+    const refunded = [of('tokens_reserved', -20, 'refunded'), of('tokens_refunded', 20, 'refunded')];
+    expect(signed(refunded)).toBe(0);
+    expect(refunded.map((entry) => foldedMovement(entry))).toEqual([null, null]);
+    expect(labels(refunded)).toEqual(['Reserva devuelta', 'Devuelto']);
+
+    // Still reserved, or a backend that does not say: as before, signed.
+    const open = [of('tokens_reserved', -18, 'reserved'), of('tokens_reserved', -18, null), item('x', 'tokens_reserved', at(24, 11), -18), item('y', 'tokens_refunded', at(24, 12), 18)];
+    expect(open.map((entry) => foldedMovement(entry))).toEqual([null, null, null, null]);
+    expect(labels(open)).toEqual(['Reservado', 'Reservado', 'Reservado', 'Devuelto']);
+    expect(movementKind(item('c', 'project_created', at(24, 12)))).toBeNull();
+  });
+
+  it('sin costo de creación, «Cómo se calculó» suma los cobros y las reservas abiertas de sus movimientos', () => {
+    const reservation = (id: string, hour: number, amount: number, state: ActivityItem['reservation_state']) => ({ ...item(id, 'tokens_reserved', at(24, hour), -amount), description: 'Reserva por el render', reservation_state: state });
+    const charge = (id: string, hour: number, amount: number) => ({ ...item(id, 'tokens_charged', at(24, hour), -amount), description: 'Cobro del render' });
+    // The render of the rehearsal: reserved 18 and charged 18 is ONE charge of 18, not 36.
+    expect(explainMovements([charge('b', 12, 18), reservation('a', 11, 18, 'charged')])).toMatchObject({
+      lines: [{ label: 'Cobro del render', value: '18' }],
+      totalLabel: 'Total cobrado',
+      total: '18 tokens',
+    });
+    // A retry still rendering adds its reservation.
+    const withRetry = explainMovements([reservation('c', 13, 9, 'reserved'), charge('b', 12, 18), reservation('a', 11, 18, 'charged')]);
+    expect(withRetry).toMatchObject({ totalLabel: 'Total cobrado y reservado', total: '27 tokens' });
+    expect(withRetry?.lines.map((line) => [line.label, line.note, line.value])).toEqual([
+      ['Cobro del render', undefined, '18'],
+      ['Reserva por el render', 'Reservado, todavía sin cobrar', '9'],
+    ]);
+    expect(explainMovements([reservation('a', 11, 18, 'reserved')])).toMatchObject({ totalLabel: 'Total reservado', total: '18 tokens' });
+    // The render of the approval, a retry and a clip render, 9 each: each line says which one it is.
+    const named = (id: string, hour: number, description: string) => ({ ...item(id, 'tokens_charged', at(24, hour), -9), description });
+    expect(
+      explainMovements([named('c', 13, 'Cobro por renderizar «Clip 1»'), named('b', 12, 'Cobro por reintentar «Clip 2»'), named('a', 11, 'Cobro del render')])?.lines.map((line) => [line.label, line.value]),
+    ).toEqual([
+      ['Cobro del render', '9'],
+      ['Cobro por reintentar «Clip 2»', '9'],
+      ['Cobro por renderizar «Clip 1»', '9'],
+    ]);
+    // A partial charge: what was charged, not what had been set aside.
+    expect(explainMovements([item('c', 'tokens_refunded', at(24, 12), 4), charge('b', 12, 8), reservation('a', 11, 12, 'partially_charged')])).toMatchObject({ total: '8 tokens' });
+    // Two reservations, one charged in part (20 → 5) and one still open (20): 25. No guessing which charge closes which.
+    expect(explainMovements([reservation('d', 13, 20, 'reserved'), item('c', 'tokens_refunded', at(24, 12), 15), charge('b', 12, 5), reservation('a', 11, 20, 'partially_charged')])).toMatchObject({ total: '25 tokens' });
+    // A reservation whose end is not known is not counted as open.
+    expect(explainMovements([charge('b', 12, 18), reservation('a', 11, 18, undefined)])).toMatchObject({ totalLabel: 'Total cobrado', total: '18 tokens' });
+    expect(explainMovements([reservation('a', 11, 18, undefined)])).toBeNull();
+    expect(allReservationsEnded([reservation('a', 11, 18, undefined)])).toBe(false);
+    // Everything came back, or nothing moved: nothing to explain.
+    const returned = [item('b', 'tokens_refunded', at(24, 12), 18), reservation('a', 11, 18, 'refunded')];
+    expect(explainMovements(returned)).toBeNull();
+    expect(allReservationsEnded(returned)).toBe(true);
+    expect(explainMovements([item('a', 'project_created', at(24, 11))])).toBeNull();
   });
 
   it('cada evento lleva a donde se puede seguir', () => {

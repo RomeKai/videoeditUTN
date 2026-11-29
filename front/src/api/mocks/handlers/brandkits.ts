@@ -2,6 +2,7 @@ import type { BrandKit } from '../../contracts/brandkits';
 import * as contract from '../../contracts/brandkits';
 import { newId, type MockDb } from '../db';
 import { badRequest, notFound, route } from '../http';
+import { FILE_RULES } from '@/features/brand-kits/kit';
 
 const FILE_FIELDS = ['primary_font', 'secondary_font', 'watermark_logo', 'intro_video', 'outro_video'] as const;
 const FILE_DIR: Record<(typeof FILE_FIELDS)[number], string> = {
@@ -46,6 +47,8 @@ function apply(kit: BrandKit, form: FormData, { partial }: { partial: boolean })
       continue;
     }
     const file = value as File;
+    // Each file's cap, as the backend checks it (back/apps/core/upload_limits.py · BRAND_KIT_FILE_MAX_BYTES).
+    if (file.size > FILE_RULES[field].maxBytes) throw badRequest({ [field]: [FILE_RULES[field].tooBig] });
     if ((field === 'primary_font' || field === 'secondary_font') && !/\.(ttf|otf)$/i.test(file.name)) {
       throw badRequest({ [field]: ['Subí una fuente .ttf u .otf.'] });
     }
@@ -62,7 +65,7 @@ function apply(kit: BrandKit, form: FormData, { partial }: { partial: boolean })
   if (typeof isDefault === 'string') kit.is_default = ['true', '1', 'on'].includes(isDefault.toLowerCase());
 }
 
-/** The mock keeps a single default per workspace, as the map asks (the backend does not guarantee it yet). */
+/** A single default per workspace, as the backend keeps it (BrandKitViewSet._save_one_default). */
 function enforceSingleDefault(db: MockDb, kit: BrandKit): void {
   if (!kit.is_default) return;
   for (const other of db.brandKits) if (other.workspace === kit.workspace && other.id !== kit.id) other.is_default = false;
@@ -93,8 +96,6 @@ export const brandKitsHandlers = [
       created_at: new Date(now).toISOString(),
     };
     apply(kit, form ?? new FormData(), { partial: false });
-    // The first kit of a workspace becomes its default.
-    if (!db.brandKits.some((item) => item.workspace === workspace.id)) kit.is_default = true;
     db.brandKits.push(kit);
     enforceSingleDefault(db, kit);
     return { data: kit };
@@ -127,7 +128,17 @@ export const brandKitsHandlers = [
   route(contract.duplicateBrandKit, ({ db, workspace, params, user, now, require }) => {
     require('brandkit.manage');
     const kit = own(db, params.id, workspace.id);
-    const copy: BrandKit = { ...kit, id: newId(), user: user.id, name: `Copia de ${kit.name}`.slice(0, 100), is_default: false, created_at: new Date(now).toISOString() };
+    // «Copia de X», then «Copia 2 de X»…: the first name the workspace does not have (brand_kit_service.copy_name).
+    const taken = new Set(db.brandKits.filter((item) => item.workspace === workspace.id).map((item) => item.name));
+    let number = 1;
+    const copyName = () => `${number === 1 ? 'Copia de ' : `Copia ${number} de `}${kit.name}`.slice(0, 100);
+    while (taken.has(copyName())) number += 1;
+    const copy: BrandKit = { ...kit, id: newId(), user: user.id, name: copyName(), is_default: false, created_at: new Date(now).toISOString() };
+    // Each file is copied to the folder of the new kit with its name, as the backend does: the two kits never share one.
+    for (const field of FILE_FIELDS) {
+      const url = kit[field];
+      if (url) copy[field] = url.replace(/(\/[0-9a-f-]{36})?\/([^/]+)$/, `/${copy.id}/$2`);
+    }
     db.brandKits.push(copy);
     return { data: copy };
   }),

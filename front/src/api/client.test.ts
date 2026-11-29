@@ -3,16 +3,17 @@ import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { apiCall, REFRESH_LOCK_NAME, REFRESH_LOCK_WAIT_MS, toFormData } from './client';
+import { apiCall, REFRESH_HANDOVER_WAIT_MS, REFRESH_LOCK_NAME, REFRESH_LOCK_WAIT_MS, toFormData } from './client';
 import { errorMessage } from '@/lib/error-messages';
 import { API_URL, REQUEST_TIMEOUT_MS, SLOW_REQUEST_TIMEOUT_MS, UPLOAD_STALL_TIMEOUT_MS, WORKSPACE_HEADER } from './config';
 import { exportTransactions } from './contracts/billing';
 import { createBrandKit, duplicateBrandKit, updateBrandKit } from './contracts/brandkits';
+import real from './contracts/drf/responses.json';
 import { createProject, createProjectFromPrompt, downloadAllClips } from './contracts/projects';
 import { defineEndpoint } from './endpoint';
 import { ApiError, ContractError, NetworkError, RequestTimeoutError, SessionExpiredError, UploadStalledError, isOutcomeUnknown } from './errors';
 import { createQueryClient, shouldRetry } from './query';
-import { AUTH_STORAGE_KEY, clearSession, getActiveWorkspaceId, getTokens, isSessionExpired, onMaintenance, onSessionExpired, setActiveWorkspaceId, setTokens, subscribeSession } from './session';
+import { AUTH_STORAGE_KEY, clearSession, getActiveWorkspaceId, getTokens, isSessionExpired, notifySessionExpired, onMaintenance, onSessionExpired, setActiveWorkspaceId, setTokens, subscribeSession } from './session';
 
 const Thing = z.object({ id: z.number(), name: z.string() });
 
@@ -204,6 +205,92 @@ describe('apiCall', () => {
     );
     await expect(apiCall(getThing, { params: { id: '1' } })).rejects.toBeInstanceOf(SessionExpiredError);
     expect(expired).toHaveBeenCalledTimes(1);
+    off();
+  });
+
+  it('si no se puede renovar porque la sesión venció, lo avisa como vencida', async () => {
+    setTokens({ access: 'vencido', refresh: 'refresh-vencido' });
+    const expired = vi.fn();
+    const off = onSessionExpired(expired);
+    server.use(
+      http.get(`${API_URL}/api/v1/things/:id/`, () => HttpResponse.json({ detail: 'Token is invalid or expired', code: 'token_not_valid' }, { status: 401 })),
+      http.post(`${API_URL}/api/token/refresh/`, () => HttpResponse.json({ detail: 'Token is invalid or expired', code: 'token_not_valid' }, { status: 401 })),
+    );
+    const error = await apiCall(getThing, { params: { id: '1' } }).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(SessionExpiredError);
+    expect((error as SessionExpiredError).reason).toBe('expired');
+    expect(expired).toHaveBeenCalledWith('expired');
+    off();
+  });
+
+  it('un 401 `session_revoked` avisa que la sesión se cerró en todos los dispositivos, no que venció', async () => {
+    // What another device gets after «cerrar sesión en todos los dispositivos»: the access token names
+    // the reason. Even if the refresh then only says it is not valid, the reason already given stays.
+    setTokens({ access: 'revocado', refresh: 'refresh-revocado' });
+    const expired = vi.fn();
+    const off = onSessionExpired(expired);
+    server.use(
+      http.get(`${API_URL}/api/v1/things/:id/`, () =>
+        HttpResponse.json({ detail: 'La sesión se cerró en todos los dispositivos. Iniciá sesión de nuevo.', code: 'session_revoked' }, { status: 401 }),
+      ),
+      http.post(`${API_URL}/api/token/refresh/`, () => HttpResponse.json({ detail: 'Token is blacklisted', code: 'token_not_valid' }, { status: 401 })),
+    );
+    const error = await apiCall(getThing, { params: { id: '1' } }).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(SessionExpiredError);
+    expect((error as SessionExpiredError).reason).toBe('revoked');
+    expect(expired).toHaveBeenCalledTimes(1);
+    expect(expired).toHaveBeenCalledWith('revoked');
+    // Another request of the same dead session that did not learn why does not change what was said.
+    notifySessionExpired();
+    expect(expired).toHaveBeenLastCalledWith('revoked');
+    // A new session starts clean.
+    setTokens({ access: 'nuevo', refresh: 'refresh-nuevo' });
+    notifySessionExpired();
+    expect(expired).toHaveBeenLastCalledWith('expired');
+    off();
+  });
+
+  it('también cuando el que dice `session_revoked` es el refresh (el token de acceso ya había vencido)', async () => {
+    setTokens({ access: 'vencido', refresh: 'refresh-revocado' });
+    const expired = vi.fn();
+    const off = onSessionExpired(expired);
+    server.use(
+      http.get(`${API_URL}/api/v1/things/:id/`, () => HttpResponse.json({ detail: 'Token is invalid or expired', code: 'token_not_valid' }, { status: 401 })),
+      http.post(`${API_URL}/api/token/refresh/`, () => HttpResponse.json({ detail: 'La sesión se cerró en todos los dispositivos.', code: 'session_revoked' }, { status: 401 })),
+    );
+    await expect(apiCall(getThing, { params: { id: '1' } })).rejects.toBeInstanceOf(SessionExpiredError);
+    expect(expired).toHaveBeenCalledWith('revoked');
+    off();
+  });
+
+  it('con la respuesta real del refresh de una sesión cerrada en todos los dispositivos dice eso, también al subir un archivo', async () => {
+    // back/apps/users/tests/test_auth_contract_fixture.py builds this body: the refresh that revoke_sessions blacklisted.
+    const revoked = real.errors.refresh_401_session_revoked;
+    expect(revoked.body.code).toBe('session_revoked');
+    const expired = vi.fn();
+    const off = onSessionExpired(expired);
+    let uploads = 0;
+    server.use(
+      http.get(`${API_URL}/api/v1/things/:id/`, () => HttpResponse.json({ detail: 'Token is invalid or expired', code: 'token_not_valid' }, { status: 401 })),
+      http.post(`${API_URL}/api/token/refresh/`, () => HttpResponse.json(revoked.body, { status: revoked.status })),
+      http.post(`${API_URL}/api/v1/uploads/`, () => {
+        uploads += 1;
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+
+    setTokens({ access: 'vencido', refresh: 'refresh-revocado' });
+    const error = await apiCall(getThing, { params: { id: '1' } }).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(SessionExpiredError);
+    expect((error as SessionExpiredError).reason).toBe('revoked');
+    expect(expired).toHaveBeenLastCalledWith('revoked');
+
+    // An upload renews the token before it starts: that refresh is the one that answers, and nothing is sent.
+    setTokens({ access: 'vencido', refresh: 'refresh-revocado' });
+    const upload = await apiCall(uploadThing, { body: { title: 'x' } }).catch((reason: unknown) => reason);
+    expect((upload as SessionExpiredError).reason).toBe('revoked');
+    expect(expired).toHaveBeenLastCalledWith('revoked');
+    expect(uploads).toBe(0);
     off();
   });
 
@@ -689,6 +776,127 @@ describe('sesión', () => {
   });
 });
 
+describe('503 y 502 que no son mantenimiento', () => {
+  /** What the maintenance listener heard while the endpoint answered `status` with `body`. */
+  async function heard(status: number, body: unknown): Promise<{ seen: boolean[]; error: unknown }> {
+    setTokens({ access: 'acceso-1', refresh: 'refresh-1' });
+    const seen: boolean[] = [];
+    const off = onMaintenance((active) => seen.push(active));
+    server.use(
+      http.get(`${API_URL}/api/v1/things/:id/`, () =>
+        typeof body === 'string' ? new HttpResponse(body, { status, headers: { 'Content-Type': 'text/html' } }) : HttpResponse.json(body as Record<string, unknown>, { status }),
+      ),
+    );
+    const error = await apiCall(getThing, { params: { id: '1' } }).catch((caught: unknown) => caught);
+    off();
+    return { seen, error };
+  }
+
+  it('el 503 del middleware de mantenimiento (`{detail}`) pasa a mantenimiento', async () => {
+    // back/apps/core/maintenance.py · MAINTENANCE_DETAIL
+    const { seen } = await heard(503, { detail: 'Estamos haciendo mantenimiento. Volvé en un rato.' });
+    expect(seen).toEqual([true]);
+  });
+
+  it('un 503 que no es JSON (un proxy con el backend caído) pasa a mantenimiento', async () => {
+    const { seen } = await heard(503, '<html><body>503 Service Unavailable</body></html>');
+    expect(seen).toEqual([true]);
+  });
+
+  it('un 503 con `code` es un error de ese pedido: no pasa a mantenimiento y llega como ApiError', async () => {
+    const { seen, error } = await heard(503, { error: 'No pudimos leer las redes conectadas. Probá de nuevo en unos minutos.', code: 'provider_not_configured' });
+    expect(seen).toEqual([false]);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(503);
+    expect((error as ApiError).code).toBe('provider_not_configured');
+    expect((error as ApiError).message).toBe('No pudimos leer las redes conectadas. Probá de nuevo en unos minutos.');
+  });
+
+  it('un 503 con `error` y sin `code` tampoco es mantenimiento', async () => {
+    const { seen } = await heard(503, { error: 'No pudimos volver a procesar el proyecto. Probá de nuevo en unos minutos.' });
+    expect(seen).toEqual([false]);
+  });
+
+  it('un 502 con `code` (el proveedor de redes no respondió) es un error normal', async () => {
+    const { seen, error } = await heard(502, { error: 'No pudimos leer las redes conectadas. Probá de nuevo en unos minutos.', code: 'provider_unavailable' });
+    expect(seen).toEqual([false]);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(502);
+    expect((error as ApiError).code).toBe('provider_unavailable');
+  });
+});
+
+describe('un 502, 503 o 504 de un proxy en una escritura', () => {
+  /** What a POST (or a GET) answered `status` with `body` gives: the error, and what the maintenance listener heard. */
+  async function answered(method: 'POST' | 'GET', status: number, body: unknown): Promise<{ seen: boolean[]; error: ApiError }> {
+    setTokens({ access: 'acceso-1', refresh: 'refresh-1' });
+    const seen: boolean[] = [];
+    const off = onMaintenance((active) => seen.push(active));
+    const answer = () => (typeof body === 'string' ? new HttpResponse(body, { status, headers: { 'Content-Type': 'text/html' } }) : HttpResponse.json(body as Record<string, unknown>, { status }));
+    server.use(http.post(`${API_URL}/api/v1/things/`, answer), http.get(`${API_URL}/api/v1/things/:id/`, answer));
+    const error = (await (method === 'POST' ? apiCall(createThing, { body: { name: 'x' } }) : apiCall(getThing, { params: { id: '1' } })).catch((caught: unknown) => caught)) as ApiError;
+    off();
+    return { seen, error };
+  }
+  const GATEWAY_HTML = '<html><body><h1>504 Gateway Time-out</h1></body></html>';
+  const UNKNOWN = 'No recibimos la respuesta. Puede que se haya hecho igual: revisá antes de probar de nuevo.';
+
+  it.each([502, 503, 504])('un POST con %i que no es el JSON de la API puede haberse hecho: no dice «probá de nuevo»', async (status) => {
+    const { error } = await answered('POST', status, GATEWAY_HTML);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.outcomeUnknown).toBe(true);
+    expect(isOutcomeUnknown(error)).toBe(true);
+    expect(errorMessage(error, 'No pudimos crear el proyecto. Probá de nuevo.')).toBe(UNKNOWN);
+  });
+
+  it('también con un cuerpo JSON que no es de la API (sin `error`, `detail` ni `code`) o vacío', async () => {
+    expect((await answered('POST', 502, { message: 'Bad Gateway' })).error.outcomeUnknown).toBe(true);
+    expect((await answered('POST', 504, '')).error.outcomeUnknown).toBe(true);
+  });
+
+  it('un GET con 504 no cambió nada: es el error de siempre', async () => {
+    const { error } = await answered('GET', 504, GATEWAY_HTML);
+    expect(error.outcomeUnknown).toBe(false);
+    expect(errorMessage(error, 'No pudimos cargar esto.')).toBe('No pudimos cargar esto.');
+  });
+
+  it('un 502 o un 503 que dice la API (`error` y `code`) es una negativa: no se hizo', async () => {
+    for (const status of [502, 503]) {
+      const { error } = await answered('POST', status, { error: 'No pudimos abrir la conexión. Probá de nuevo en unos minutos.', code: 'provider_unavailable' });
+      expect(error.outcomeUnknown).toBe(false);
+      expect(errorMessage(error, 'No pudimos abrir la conexión.')).toBe('No pudimos abrir la conexión.');
+    }
+  });
+
+  it('un 500 tampoco: lo contestó Django', async () => {
+    expect((await answered('POST', 500, '<h1>Server Error (500)</h1>')).error.outcomeUnknown).toBe(false);
+  });
+
+  it('en un POST, el 503 de mantenimiento (`{detail}`) gana: pasa a mantenimiento y no dice que puede haberse hecho', async () => {
+    // The middleware answers before any view runs (back/apps/core/maintenance.py): nothing was done.
+    const { seen, error } = await answered('POST', 503, { detail: 'Estamos haciendo mantenimiento. Volvé en un rato.' });
+    expect(seen).toEqual([true]);
+    expect(error.outcomeUnknown).toBe(false);
+  });
+
+  it('en un POST, un 503 que no es JSON es las dos cosas: mantenimiento y resultado incierto', async () => {
+    const { seen, error } = await answered('POST', 503, '<html><body>503 Service Unavailable</body></html>');
+    expect(seen).toEqual([true]);
+    expect(error.outcomeUnknown).toBe(true);
+  });
+
+  it('lee todo de nuevo, como con una escritura que venció', async () => {
+    const client = createQueryClient();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const run = (error: unknown) => new MutationObserver(client, { mutationFn: () => Promise.reject(error) }).mutate().catch(() => undefined);
+    await run(new ApiError(502, 'projects.create', { error: 'No pudimos crear el proyecto.', code: 'storage_unavailable' }, 'POST'));
+    await run(new ApiError(504, 'projects.list', undefined, 'GET'));
+    expect(invalidate).not.toHaveBeenCalled();
+    await run(new ApiError(504, 'projects.create', undefined, 'POST'));
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('toFormData', () => {
   it('arma el formulario como lo espera DRF', () => {
     const file = new File(['x'], 'clase.mp4', { type: 'video/mp4' });
@@ -714,9 +922,16 @@ function fakeLocks() {
   const queues = new Map<string, Promise<unknown>>();
   const names: string[] = [];
   const signals: Array<AbortSignal | undefined> = [];
-  const request = <T,>(name: string, options: { signal?: AbortSignal }, run: () => Promise<T>): Promise<T> => {
+  /** Holders and waiters per name: with any, the lock is not available. */
+  const busy = new Map<string, number>();
+  const request = <T,>(name: string, options: { signal?: AbortSignal; ifAvailable?: boolean }, callback: (lock: object | null) => Promise<T>): Promise<T> => {
+    // As the browser: `ifAvailable` never waits; with the lock taken the callback runs at once, without it.
+    if (options.ifAvailable && (busy.get(name) ?? 0) > 0) return Promise.resolve().then(() => callback(null));
+    // The renewal asks twice when it has to wait (first with `ifAvailable`): the name is noted once it queues.
     names.push(name);
     signals.push(options.signal);
+    busy.set(name, (busy.get(name) ?? 0) + 1);
+    const run = () => callback({ name }).finally(() => busy.set(name, (busy.get(name) ?? 1) - 1));
     if (options.signal) {
       // As the browser: a request still waiting when its signal aborts is rejected.
       let granted = false;
@@ -726,7 +941,10 @@ function fakeLocks() {
           if (!granted) reject(new DOMException('Aborted', 'AbortError'));
         });
         const mine = previous.then(() => {
-          if (options.signal?.aborted) return undefined;
+          if (options.signal?.aborted) {
+            busy.set(name, (busy.get(name) ?? 1) - 1);
+            return undefined;
+          }
           granted = true;
           return run().then(resolve, reject);
         });
@@ -801,6 +1019,74 @@ describe('renovar el token con varias pestañas', () => {
     expect(isSessionExpired()).toBe(false);
     expect(getTokens()).toEqual({ access: 'de-otra-pestaña', refresh: 'refresh-2' });
     off();
+  });
+
+  it('si el par de la otra pestaña llega al storage después que el lock, lo espera y no manda el refresh ya rotado', async () => {
+    const { locks } = fakeLocks();
+    vi.stubGlobal('navigator', { ...navigator, locks });
+    setTokens({ access: 'viejo', refresh: 'refresh-1' });
+    const expired = vi.fn();
+    const off = onSessionExpired(expired);
+    const used: unknown[] = [];
+    server.use(
+      thingNeedsToken('de-otra-pestaña'),
+      http.post(`${API_URL}/api/token/refresh/`, async ({ request }) => {
+        used.push(((await request.json()) as { refresh: string }).refresh);
+        return HttpResponse.json({ detail: 'Token is blacklisted', code: 'token_not_valid' }, { status: 401 });
+      }),
+    );
+    const otherTab = deferred();
+    const held = locks.request(REFRESH_LOCK_NAME, {}, () => otherTab.promise);
+    const call = apiCall(getThing, { params: { id: '1' } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    // The other tab stored its pair and let the lock go, but each tab reads its own copy of localStorage:
+    // here the lock arrives first and the pair a moment later.
+    otherTab.resolve();
+    await held;
+    setTimeout(() => otherTabStores({ access: 'de-otra-pestaña', refresh: 'refresh-2' }), 40);
+    await expect(call).resolves.toEqual({ id: 1, name: 'Ok' });
+    expect(used).toEqual([]);
+    expect(expired).not.toHaveBeenCalled();
+    expect(getTokens()).toEqual({ access: 'de-otra-pestaña', refresh: 'refresh-2' });
+    off();
+  });
+
+  it('si la otra pestaña soltó el lock sin renovar, pasada la espera renueva esta', async () => {
+    const { locks } = fakeLocks();
+    vi.stubGlobal('navigator', { ...navigator, locks });
+    setTokens({ access: 'viejo', refresh: 'refresh-1' });
+    const used: unknown[] = [];
+    server.use(
+      thingNeedsToken('nuevo'),
+      http.post(`${API_URL}/api/token/refresh/`, async ({ request }) => {
+        used.push(((await request.json()) as { refresh: string }).refresh);
+        return HttpResponse.json({ access: 'nuevo', refresh: 'refresh-2' });
+      }),
+    );
+    // The other tab's renewal failed (its network, a 503): it lets the lock go and stores nothing.
+    const otherTab = deferred();
+    const held = locks.request(REFRESH_LOCK_NAME, {}, () => otherTab.promise);
+    const call = apiCall(getThing, { params: { id: '1' } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    otherTab.resolve();
+    await held;
+    const released = Date.now();
+    await expect(call).resolves.toEqual({ id: 1, name: 'Ok' });
+    expect(Date.now() - released).toBeGreaterThanOrEqual(REFRESH_HANDOVER_WAIT_MS - 20);
+    expect(used).toEqual(['refresh-1']);
+    expect(getTokens()).toEqual({ access: 'nuevo', refresh: 'refresh-2' });
+  });
+
+  // A regression guard, not a test of the fix: it passes without the handover wait too. It keeps that
+  // wait from ever being paid by a tab that had nobody to wait for.
+  it('guarda de regresión: con el lock libre no espera a nadie, renueva en el momento', async () => {
+    const { locks } = fakeLocks();
+    vi.stubGlobal('navigator', { ...navigator, locks });
+    setTokens({ access: 'viejo', refresh: 'refresh-1' });
+    server.use(thingNeedsToken('nuevo'), http.post(`${API_URL}/api/token/refresh/`, () => HttpResponse.json({ access: 'nuevo', refresh: 'refresh-2' })));
+    const started = Date.now();
+    await expect(apiCall(getThing, { params: { id: '1' } })).resolves.toEqual({ id: 1, name: 'Ok' });
+    expect(Date.now() - started).toBeLessThan(REFRESH_HANDOVER_WAIT_MS);
   });
 
   it('dos pestañas que renuevan a la vez mandan un solo refresh', async () => {

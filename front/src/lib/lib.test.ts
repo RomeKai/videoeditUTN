@@ -3,7 +3,7 @@ import type { Pricing } from '@/api/contracts/billing';
 import type { Project } from '@/api/contracts/projects';
 import { ApiError, NetworkError } from '@/api/errors';
 import { transcriptToSrt, transcriptToTxt } from './download';
-import { approveErrorKind, errorMessage, isModerationError, pipelineErrorMessage, pipelineErrorTitle, planLimitKind, uploadErrorCode, uploadErrorMessage } from './error-messages';
+import { approveErrorKind, errorMessage, isModerationError, pipelineErrorMessage, pipelineErrorTitle, planLimitKind, uploadErrorCode, uploadErrorMessage, uploadTooLarge } from './error-messages';
 import { formatBytes, formatDateTime, formatDuration, formatMinutes, formatNumber, formatPercent, formatRelative, formatTimecode, formatTokens, formatUsd, initials, plural } from './format';
 import { can } from './permissions';
 import { estimateCost, firstPlanWith, planAllowsResolution, secondsForTokens } from './pricing';
@@ -169,6 +169,20 @@ describe('estado del proyecto (sección 3 del mapa)', () => {
     expect(view.text).toBe('No encontramos voz en el video. OneCreator elige clips a partir de lo que se dice. Te devolvimos 1.755 tokens.');
   });
 
+  it('el mensaje genérico no repite la devolución cuando el monto va al lado', () => {
+    const failed = { status: 'failed', pipeline_error_code: 'ModerationBlockedError' } as const;
+    const refunded = describeProjectStatus(project({ ...failed, cost: { amount: 6.3, state: 'refunded', transaction_id: null } }));
+    expect(refunded.text).toBe('Algo falló de nuestro lado. Podés intentarlo de nuevo. Te devolvimos 6,30 tokens.');
+    expect(describeProjectStatus(project({ ...failed, pipeline_error_code: 'IngestionStuck', cost: { amount: 6.3, state: 'refunded', transaction_id: null } })).text).toBe(
+      'El proceso se trabó. Podés intentarlo de nuevo. Te devolvimos 6,30 tokens.',
+    );
+    // Without a refund to show, the message keeps saying it.
+    expect(describeProjectStatus(project({ ...failed, cost: { amount: 6.3, state: 'charged', transaction_id: null } })).text).toBe(
+      'Algo falló de nuestro lado. Ya te devolvimos los tokens; podés intentarlo de nuevo.',
+    );
+    expect(describeProjectStatus(project(failed)).text).toBe('Algo falló de nuestro lado. Ya te devolvimos los tokens; podés intentarlo de nuevo.');
+  });
+
   it('grupos del filtro y tipo de movimiento', () => {
     expect(projectStatusGroup(project({ status: 'ingesting' }))).toBe('in_progress');
     expect(projectStatusGroup(project({ status: 'partial' }))).toBe('ready');
@@ -184,13 +198,23 @@ describe('estado del proyecto (sección 3 del mapa)', () => {
 
 describe('mensajes de error (sección 4 del mapa)', () => {
   it('traduce pipeline_error_code y cae al genérico', () => {
-    expect(pipelineErrorMessage('ModerationBlockedError')).toMatch(/no cumple nuestras políticas/);
-    expect(pipelineErrorMessage('UnsafeContentError')).toBe(pipelineErrorMessage('ModerationBlockedError'));
+    expect(pipelineErrorMessage('UnsafeContentError')).toMatch(/no cumple nuestras políticas/);
+    // The moderation service failed (invalid key, quota): it is ours, and the video is not blamed for it.
+    expect(pipelineErrorMessage('ModerationBlockedError')).toBe('Algo falló de nuestro lado. Ya te devolvimos los tokens; podés intentarlo de nuevo.');
+    expect(pipelineErrorTitle('ModerationBlockedError')).toBe('Algo falló de nuestro lado');
+    expect(isModerationError('ModerationBlockedError')).toBe(false);
     expect(pipelineErrorMessage('CapacityTimeoutError')).toMatch(/mucha demanda/);
     expect(pipelineErrorMessage('AIEmptySelectionError')).toMatch(/No encontramos momentos/);
     expect(pipelineErrorMessage('SoftTimeLimitExceeded')).toMatch(/tardó demasiado/);
     expect(pipelineErrorMessage('IngestionNotQueued')).toBe('No pudimos empezar a procesar tu video y no se cobró nada. Creá el proyecto de nuevo en unos minutos.');
     expect(pipelineErrorTitle('IngestionNotQueued')).toBe('No pudimos empezar a procesar el video');
+    // recover_stuck_renders failed it and returned the reservation: it can be tried again.
+    expect(pipelineErrorMessage('IngestionStuck')).toBe('El proceso se trabó y te devolvimos los tokens. Podés intentarlo de nuevo.');
+    expect(pipelineErrorTitle('IngestionStuck')).toBe('El proceso se trabó');
+    // Next to "Te devolvimos X tokens", the message does not say it again.
+    expect(pipelineErrorMessage('ModerationBlockedError', { refundShown: true })).toBe('Algo falló de nuestro lado. Podés intentarlo de nuevo.');
+    expect(pipelineErrorMessage('IngestionStuck', { refundShown: true })).toBe('El proceso se trabó. Podés intentarlo de nuevo.');
+    expect(pipelineErrorMessage('AINoSpeechDetectedError', { refundShown: true })).toBe(pipelineErrorMessage('AINoSpeechDetectedError'));
     // Link projects: what the download refused, in the user's words (only the four providers the backend allows).
     expect(pipelineErrorMessage('UnsupportedLinkError')).toMatch(/un solo video público de YouTube, Vimeo, Twitch o Google Drive/);
     expect(pipelineErrorTitle('UnsupportedLinkError')).toBe('No pudimos usar este link');
@@ -220,6 +244,15 @@ describe('mensajes de error (sección 4 del mapa)', () => {
     expect(uploadErrorMessage('no_duration')).toBe(uploadErrorMessage('unreadable'));
   });
 
+  it('reconoce el 413 de un archivo que pasa el tope, con el cuerpo del backend o sin él (el del proxy)', () => {
+    const backend = new ApiError(413, 'projects.create', { error: 'El archivo pesa más de 2 GB, el máximo que podemos recibir.', code: 'file_too_large', limit_bytes: 2147483648 });
+    expect(uploadTooLarge(backend)).toEqual({ limitBytes: 2147483648 });
+    expect(uploadTooLarge(new ApiError(413, 'projects.create', '<html><body>413 Request Entity Too Large</body></html>'))).toEqual({});
+    expect(uploadTooLarge(new ApiError(413, 'projects.create', undefined))).toEqual({});
+    expect(uploadTooLarge(new ApiError(400, 'projects.create', { source_file: ['x'] }))).toBeNull();
+    expect(uploadTooLarge(new NetworkError('projects.create'))).toBeNull();
+  });
+
   it('distingue el límite del plan por `code` o por el mensaje de PricingEngine', () => {
     expect(planLimitKind(new ApiError(403, 'x', { error: 'Video duration (4000s) exceeds your plan limit (600s).' }))).toBe('duration');
     expect(planLimitKind(new ApiError(403, 'x', { error: "Your plan 'Gratis' does not support 4K rendering." }))).toBe('resolution');
@@ -231,6 +264,9 @@ describe('mensajes de error (sección 4 del mapa)', () => {
   it('da una frase para cualquier error sin filtrar textos internos', () => {
     expect(errorMessage(new NetworkError('x'))).toBe('No pudimos conectar');
     expect(errorMessage(new ApiError(500, 'x', { detail: 'Traceback (most recent call last)…' }))).toBe('Algo falló de nuestro lado. Probá de nuevo.');
+    // Payments without a provider (billing.createPurchase): the backend's sentence, not "algo falló".
+    expect(errorMessage(new ApiError(501, 'x', { error: 'Los pagos todavía no están habilitados.', code: 'payments_unavailable' }))).toBe('Los pagos todavía no están habilitados.');
+    expect(errorMessage(new ApiError(501, 'x', { detail: 'Not implemented' }))).toBe('Algo falló de nuestro lado. Probá de nuevo.');
     expect(errorMessage(new ApiError(403, 'x', { detail: 'No', code: 'permission_denied' }))).toBe('No tenés acceso a esto. Pedile a un admin del workspace.');
     expect(errorMessage(new ApiError(400, 'x', { error: 'El proyecto ya se está renderizando.' }))).toBe('El proyecto ya se está renderizando.');
     // A role 403 of the backend carries its own sentence, and it is never a plan limit (dialog D3).

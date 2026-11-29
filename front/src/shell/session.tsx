@@ -8,7 +8,7 @@ import type { Role } from '@/api/contracts/common';
 import type { Me, WorkspaceSummary } from '@/api/contracts/users';
 import { isScopedTo, isUnscoped, useActiveWorkspaceId, useMe, useSessionPresence, useSubscription, useUpdateMe } from '@/api/hooks';
 import { SessionExpiredError } from '@/api/errors';
-import { getActiveWorkspaceId, setActiveWorkspaceId } from '@/api/session';
+import { getActiveWorkspaceId, rememberSessionEmail, setActiveWorkspaceId } from '@/api/session';
 import { useGuardedNavigation } from './leaveGuard';
 import { can as canDo, NO_ACCESS_REASON, type Action, type PermissionContext } from '@/lib/permissions';
 
@@ -68,9 +68,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [me, stored]);
 
   // Keep the header the client sends in line with the workspace the UI shows.
+  // A stored id that `/me` does not have (the workspace was deleted, or the person was removed from it)
+  // is replaced by the one shown; with no workspace at all it is cleared, so no request names a
+  // workspace that answers 404.
   useEffect(() => {
     if (workspace && getActiveWorkspaceId() !== workspace.id) setActiveWorkspaceId(workspace.id);
-  }, [workspace]);
+    else if (me && me.workspaces.length === 0 && getActiveWorkspaceId() !== null) setActiveWorkspaceId(null);
+  }, [me, workspace]);
+
+  // Whose session this browser holds, for the day it is found dead before `/me` answers (dialog D9, login).
+  const sessionEmail = hasSession ? (me?.email ?? null) : null;
+  useEffect(() => {
+    if (sessionEmail) rememberSessionEmail(sessionEmail);
+  }, [sessionEmail]);
 
   const { mutateAsync: saveMe } = updateMe;
   const navigation = useGuardedNavigation();
@@ -228,9 +238,17 @@ export function usePermissions(): Permissions {
 export interface PlanInfo {
   plan: Plan | null;
   isLoading: boolean;
-  /** Feature flags of the plan, false while loading. */
-  allows: (feature: 'scheduling' | 'crossposting' | 'seo') => boolean;
+  /** Feature flags of the plan, false while loading. A flag the backend does not send yet counts as allowed (it decides). */
+  allows: (feature: PlanFeature) => boolean;
 }
+
+export type PlanFeature = 'scheduling' | 'crossposting' | 'seo' | 'social';
+const PLAN_FLAG = {
+  scheduling: 'allow_scheduling',
+  crossposting: 'allow_crossposting',
+  seo: 'has_seo_optimization',
+  social: 'allow_social_accounts',
+} as const satisfies Record<PlanFeature, keyof Plan>;
 
 /** Plan of the active workspace (map 1.6). What it does not include is shown locked with <PlanLock>, never hidden. */
 export function usePlan(): PlanInfo {
@@ -241,8 +259,7 @@ export function usePlan(): PlanInfo {
     () => ({
       plan,
       isLoading: subscription.isLoading,
-      allows: (feature) =>
-        plan ? (feature === 'scheduling' ? plan.allow_scheduling : feature === 'crossposting' ? plan.allow_crossposting : plan.has_seo_optimization) : false,
+      allows: (feature) => (plan ? plan[PLAN_FLAG[feature]] !== false : false),
     }),
     [plan, subscription.isLoading],
   );

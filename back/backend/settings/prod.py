@@ -1,15 +1,49 @@
 import logging
 import os
+from urllib.parse import urlsplit
 
 from django.conf import global_settings
 from django.core.exceptions import ImproperlyConfigured
 
 from .base import *  # noqa: F403
-from .base import REST_FRAMEWORK, env
+from .base import (
+    AYRSHARE_BASE_URL, MEDIA_PUBLIC_BASE_URL, PAYMENTS_ALLOW_SIMULATED, PAYMENTS_PROVIDER, REST_FRAMEWORK,
+    SECRET_KEY, UPLOAD_POST_BASE_URL, env,
+)
 
 # --- MODO PRODUCCIÓN ---
 # ¡CRÍTICO! Nunca True en producción, o te pueden robar las claves.
 DEBUG = False
+
+# --- SECRET_KEY ---
+# It signs the session tokens (SimpleJWT's SIGNING_KEY), the email verification
+# links and the password reset tokens: whoever knows it can sign in as any user.
+# Production refuses a missing key and any key that Django's `check --deploy`
+# calls insecure (security.W009): one with the `django-insecure` prefix of
+# startproject, shorter than 50 characters or with fewer than 5 different ones.
+# That covers the public ones: base.py's default and the placeholder of
+# back/.env.example (test_prod_settings reads it from the file).
+_key_in_environment = os.environ.get('SECRET_KEY', '')
+if _key_in_environment.startswith('$'):
+    # django-environ reads `$name` as another variable: without one by that name,
+    # SECRET_KEY quietly becomes base.py's default.
+    raise ImproperlyConfigured(
+        'SECRET_KEY starts with "$": django-environ reads that as the name of another variable, so the key '
+        'you set is not the one Django gets. Use one without "$": '
+        '`python3 -c "import secrets; print(secrets.token_urlsafe(50))"`.'
+    )
+if (
+    not _key_in_environment
+    or SECRET_KEY.startswith('django-insecure')
+    or len(SECRET_KEY) < 50
+    or len(set(SECRET_KEY)) < 5
+):
+    raise ImproperlyConfigured(
+        'SECRET_KEY is missing or unsafe for production: it signs the sessions, so it must be a secret of '
+        '50 characters or more, not the default nor the one of back/.env.example. Generate one with '
+        '`python3 -c "import secrets; print(secrets.token_urlsafe(50))"`. Avoid "$" in it: '
+        'docker compose reads `$name` in back/.env.prod as a variable unless the value is in single quotes.'
+    )
 
 # Leer hosts permitidos del .env (Ej: onecreator.app, api.onecreator.app)
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=[])
@@ -31,9 +65,10 @@ if 'NUM_PROXIES' not in os.environ:
 REST_FRAMEWORK = {**REST_FRAMEWORK, 'NUM_PROXIES': env.int('NUM_PROXIES')}
 
 # --- EMAIL ---
-# The change of email (apps.users.email_verification) and the alerts to ADMINS
-# send through this. Without it Django tries localhost:25: the change answers
-# an error and nothing is sent. The links open FRONTEND_URL.
+# The account emails (sign-up, change of email, password reset:
+# apps.users.email_verification) and the alerts to ADMINS send through this.
+# Without it Django tries localhost:25: the sign-up and the change answer an
+# error and nothing is sent. The links open FRONTEND_URL.
 EMAIL_BACKEND = env('EMAIL_BACKEND', default='django.core.mail.backends.smtp.EmailBackend')
 EMAIL_HOST = env('EMAIL_HOST', default='')
 EMAIL_PORT = env.int('EMAIL_PORT', default=587)
@@ -51,11 +86,50 @@ if _missing_email:
         f"Email is not configured for production: set {', '.join(_missing_email)} (see back/.env.example)."
     )
 
+# --- PAGOS ---
+# The simulated provider approves payments nobody made and credits their tokens.
+# Production never runs it by accident: only a demo that asks for it with
+# PAYMENTS_ALLOW_SIMULATED=True, and then it is logged at every start.
+if PAYMENTS_PROVIDER == 'simulated':
+    if not PAYMENTS_ALLOW_SIMULATED:
+        raise ImproperlyConfigured(
+            'PAYMENTS_PROVIDER=simulated approves payments without charging them. In production it needs '
+            'PAYMENTS_ALLOW_SIMULATED=True (a demo only); leave PAYMENTS_PROVIDER empty otherwise.'
+        )
+    logging.getLogger('backend.settings').warning(
+        'payments.simulated_provider_on PAYMENTS_ALLOW_SIMULATED is set: payments are approved without charging'
+    )
+
+# --- REDES (publicación) ---
+# Every call to Ayrshare carries AYRSHARE_API_KEY and a workspace's Profile-Key: never over plain
+# http. Another host (a stand-in for a rehearsal) has to be https too; http needs DEBUG, which
+# production never has (backend.settings.dev).
+_ayrshare = urlsplit(AYRSHARE_BASE_URL)
+if _ayrshare.scheme != 'https' or not _ayrshare.hostname:
+    raise ImproperlyConfigured(
+        'AYRSHARE_BASE_URL must be an https URL in production (by default https://api.ayrshare.com/api); '
+        'http is only for a local stand-in with DEBUG.'
+    )
+# The same for Upload-Post: every call carries UPLOAD_POST_API_KEY.
+_upload_post = urlsplit(UPLOAD_POST_BASE_URL)
+if _upload_post.scheme != 'https' or not _upload_post.hostname:
+    raise ImproperlyConfigured(
+        'UPLOAD_POST_BASE_URL must be an https URL in production (by default https://api.upload-post.com); '
+        'http is only for a local stand-in with DEBUG.'
+    )
+
+# The local files' origin (without R2) goes to browsers and to the publishing provider: never plain http.
+if MEDIA_PUBLIC_BASE_URL and urlsplit(MEDIA_PUBLIC_BASE_URL).scheme != 'https':
+    raise ImproperlyConfigured(
+        'MEDIA_PUBLIC_BASE_URL must be an https origin in production, or empty; http is only for a local setup.'
+    )
+
 # --- SEGURIDAD (Hardening) ---
 # Django corre detrás de un reverse proxy del host que termina el TLS (ADR-006,
 # documents/runbooks/deploy-vps.md). El proxy tiene que pisar X-Forwarded-Proto
-# con el esquema real: Django confía en ese header para saber si el pedido es HTTPS.
-SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+# con el esquema real, y back/.env.prod lleva TRUST_X_FORWARDED_PROTO=True (base.py):
+# solo así Django confía en ese header para saber si el pedido es HTTPS. Sin esa
+# variable, con SECURE_SSL_REDIRECT prendido todo pedido se redirige a HTTPS sin fin.
 # False solo para probar sin certificado (p. ej. un staging por IP).
 SECURE_SSL_REDIRECT = env.bool('SECURE_SSL_REDIRECT', default=True)
 SESSION_COOKIE_SECURE = env.bool('SESSION_COOKIE_SECURE', default=True)

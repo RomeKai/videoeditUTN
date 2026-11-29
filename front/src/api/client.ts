@@ -2,12 +2,13 @@ import type { ZodTypeAny } from 'zod';
 import { API_URL, IDEMPOTENCY_HEADER, REQUEST_TIMEOUT_MS, UPLOAD_STALL_TIMEOUT_MS, WORKSPACE_HEADER } from './config';
 import { buildPath, buildQuery, type AnyEndpoint, type ParamsOf, type QueryOf, type RequestBody, type ResponseOf } from './endpoint';
 import { isBackendDefaultWorkspace } from './routing';
-import { ApiError, ContractError, NetworkError, RequestTimeoutError, SessionExpiredError, UploadStalledError } from './errors';
+import { ApiError, ContractError, NetworkError, RequestTimeoutError, SESSION_REVOKED_CODE, SessionExpiredError, UploadStalledError, type SessionEndReason } from './errors';
 import {
   getActiveWorkspaceId,
   getTokenGeneration,
   getTokens,
   isSessionExpired,
+  noteRefreshRejected,
   notifyMaintenance,
   notifySessionExpired,
   setTokens,
@@ -72,6 +73,14 @@ export const REFRESH_FALLBACK_WAIT_MS = 500;
 /** How long a tab waits for the renewal lock: what the holder's request can take, plus a margin. */
 export const REFRESH_LOCK_WAIT_MS = REQUEST_TIMEOUT_MS + 5_000;
 const REFRESH_FALLBACK_POLL_MS = 50;
+/**
+ * How long a tab that had to wait for the renewal lock waits for the pair of the tab that held it.
+ * The browser does not promise that what one tab wrote to localStorage is readable in another the
+ * moment the lock changes hands (each tab reads its own copy, updated by a message): the lock can
+ * arrive a few milliseconds before the new pair does.
+ */
+export const REFRESH_HANDOVER_WAIT_MS = 300;
+const REFRESH_HANDOVER_POLL_MS = 10;
 
 function webLocks(): LockManager | undefined {
   const locks = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { locks?: LockManager }).locks;
@@ -84,33 +93,50 @@ function webLocks(): LockManager | undefined {
  * dialog for nothing). Where Web Locks do not exist, cannot be asked for, or the lock does not
  * come in `REFRESH_LOCK_WAIT_MS`, it runs without one.
  */
-async function withRefreshLock<T>(run: () => Promise<T>): Promise<T> {
+async function withRefreshLock<T>(run: (waited: boolean) => Promise<T>): Promise<T> {
   const locks = webLocks();
-  if (!locks) return run();
+  if (!locks) return run(false);
   let entered = false;
+  // First without waiting: `run` has to know whether another tab held the lock before this one.
+  // This makes sending a rotated refresh token rarer, not impossible: a tab whose 401 arrives right
+  // after the other one let the lock go finds it free, reads the old pair (the new one is still on
+  // its way to this tab's storage) and sends it. The server answers 401 and the fallback of
+  // `refreshAccessToken` covers it: it waits `REFRESH_FALLBACK_WAIT_MS` for the other tab's pair.
+  try {
+    const free = await locks.request(REFRESH_LOCK_NAME, { ifAvailable: true }, async (lock) => {
+      if (!lock) return null;
+      entered = true;
+      return { value: await run(false) };
+    });
+    if (free) return free.value;
+  } catch (error) {
+    if (entered) throw error;
+    // The lock itself failed (blocked by the browser): renew without it.
+    return run(false);
+  }
   // A tab that was suspended while holding the lock must not hang the others: past the longest a
   // renewal can take, the wait is given up and this tab renews without the lock.
   const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(REFRESH_LOCK_WAIT_MS) : undefined;
   try {
     return await locks.request(REFRESH_LOCK_NAME, signal ? { signal } : {}, () => {
       entered = true;
-      return run();
+      return run(true);
     });
   } catch (error) {
     if (entered) throw error;
     // The lock itself failed (blocked by the browser, or the wait timed out): renew without it.
-    return run();
+    return run(false);
   }
 }
 
 /** The pair another tab stored instead of `mine`, waiting up to `waitMs` for it. Null: nobody replaced it. */
-async function pairFromElsewhere(mine: string, waitMs: number): Promise<{ access: string } | null> {
+async function pairFromElsewhere(mine: string, waitMs: number, pollMs: number = REFRESH_FALLBACK_POLL_MS): Promise<{ access: string } | null> {
   const deadline = Date.now() + waitMs;
   for (;;) {
     const current = getTokens();
     if (current && current.refresh !== mine) return current;
     if (!current || Date.now() >= deadline) return null;
-    await new Promise((resolve) => setTimeout(resolve, REFRESH_FALLBACK_POLL_MS));
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 }
 
@@ -121,7 +147,9 @@ async function pairFromElsewhere(mine: string, waitMs: number): Promise<{ access
  * replaced (BLACKLIST_AFTER_ROTATION), so the new pair replaces the stored one.
  *
  * The stored pair is read again once the lock is held: if another tab renewed
- * while this one waited, its pair is used and no request goes out.
+ * while this one waited, its pair is used and no request goes out. That pair
+ * can reach this tab's storage a moment after the lock does, so a tab that had
+ * to wait for the lock gives it `REFRESH_HANDOVER_WAIT_MS` to show up.
  *
  * A pair stored while the request is in flight (a sign in, the new pair of a
  * password change, a renewal of another tab) wins: the answer of this renewal
@@ -135,10 +163,14 @@ async function pairFromElsewhere(mine: string, waitMs: number): Promise<{ access
 export function refreshAccessToken(): Promise<string> {
   if (refreshing) return refreshing;
   const initial = getTokens();
-  refreshing = withRefreshLock(async () => {
+  refreshing = withRefreshLock(async (waited) => {
+    // Another tab renewed while this one waited for the lock: its pair is the current one. It may
+    // still be on its way here (see `REFRESH_HANDOVER_WAIT_MS`); if it never comes, that tab's
+    // renewal failed and this one sends its own.
+    const handed = waited && initial ? await pairFromElsewhere(initial.refresh, REFRESH_HANDOVER_WAIT_MS, REFRESH_HANDOVER_POLL_MS) : null;
+    if (handed) return handed.access;
     const tokens = getTokens();
     if (!tokens || !initial) throw new SessionExpiredError();
-    // Another tab renewed while this one waited for the lock: its pair is the current one.
     if (tokens.refresh !== initial.refresh) return tokens.access;
     const generation = getTokenGeneration();
     /**
@@ -167,7 +199,7 @@ export function refreshAccessToken(): Promise<string> {
       if (replaced?.current) return replaced.current.access;
       throw new NetworkError('auth.refresh', cause, 'POST');
     }
-    if (response.status === 503) notifyMaintenance(true);
+    if (await isMaintenance(response)) notifyMaintenance(true);
     const replaced = replacedBy();
     if (replaced) {
       // Signed out meanwhile: nothing to renew, and nothing to bring back.
@@ -180,7 +212,9 @@ export function refreshAccessToken(): Promise<string> {
         // password change that revoked it): its pair is about to be stored.
         const other = await pairFromElsewhere(tokens.refresh, REFRESH_FALLBACK_WAIT_MS);
         if (other) return other.access;
-        throw new SessionExpiredError();
+        // This pair, and no other, is the dead one (a public tab must not give up one another tab just renewed).
+        noteRefreshRejected(tokens.refresh);
+        throw new SessionExpiredError(await endReason(response));
       }
       throw new ApiError(response.status, 'auth.refresh', await readBody(response, 'json'));
     }
@@ -192,6 +226,38 @@ export function refreshAccessToken(): Promise<string> {
     refreshing = null;
   });
   return refreshing;
+}
+
+/** Why a 401 ended the session, from its `code`. The body is read from a copy: the answer stays whole. */
+async function endReason(response: Response): Promise<SessionEndReason> {
+  try {
+    const data: unknown = await response.clone().json();
+    return data && typeof data === 'object' && (data as { code?: unknown }).code === SESSION_REVOKED_CODE ? 'revoked' : 'expired';
+  } catch {
+    return 'expired';
+  }
+}
+
+/**
+ * Whether a 503 means the platform is down (page K5) and not that this one request failed.
+ *
+ * The maintenance middleware answers `{ detail }` and nothing else (back/apps/core/maintenance.py), and
+ * a proxy in front of a backend that is down answers a 503 that is not even JSON. An endpoint that
+ * fails on its own says so the way every error of the API does, with `error` and usually a `code`
+ * (a provider that did not answer, storage that is down, a queue that did not take the job): that is
+ * an error of that request, shown where it was made, and the rest of the app keeps working.
+ * The body is read from a copy: the answer stays whole.
+ */
+async function isMaintenance(response: Response): Promise<boolean> {
+  if (response.status !== 503) return false;
+  try {
+    const data: unknown = await response.clone().json();
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return true;
+    const body = data as { code?: unknown; error?: unknown };
+    return typeof body.code !== 'string' && typeof body.error !== 'string';
+  } catch {
+    return true;
+  }
 }
 
 async function readBody(response: Response, type: 'json' | 'text' | 'blob'): Promise<unknown> {
@@ -384,9 +450,17 @@ export async function apiCall<E extends AnyEndpoint>(endpoint: E, ...args: Args<
   // After the session expired nothing authenticated goes out until the user signs in again (dialog D9).
   if (needsAuth && isSessionExpired()) throw new SessionExpiredError();
 
+  // «Cerrar sesión en todos los dispositivos» from another device: the access token answers 401
+  // `session_revoked`, and so does the refresh (blacklisted by then), which is the first to answer
+  // when the access token had already expired. A refresh that is simply not valid says
+  // `token_not_valid`. Whichever answer names `session_revoked` decides what dialog D9 says.
+  let reason: SessionEndReason = 'expired';
   const expire = (): never => {
-    notifySessionExpired();
-    throw new SessionExpiredError();
+    // Signed out meanwhile (here or in another tab): a late 401 of a request that was in flight, typically a poll
+    // answered after «cerrar sesión en todos los dispositivos», finds no session to expire. Dialog D9 must not open
+    // over the login the app is already going to. The request still fails as a dead session.
+    if (getTokens()) notifySessionExpired(reason);
+    throw new SessionExpiredError(reason);
   };
   const renew = async (): Promise<string | undefined> => {
     try {
@@ -395,6 +469,7 @@ export async function apiCall<E extends AnyEndpoint>(endpoint: E, ...args: Args<
       if (!(error instanceof SessionExpiredError)) throw error;
       // A public endpoint that only sends the token when there is one goes on without it.
       if (!needsAuth) return undefined;
+      if (error.reason === 'revoked') reason = 'revoked';
       return expire();
     }
   };
@@ -412,18 +487,23 @@ export async function apiCall<E extends AnyEndpoint>(endpoint: E, ...args: Args<
   let response = await attempt(sent);
 
   if (response.status === 401 && sendsToken && (needsAuth || sent)) {
+    reason = await endReason(response);
     // Another tab may already have renewed the pair: try its token before spending a refresh.
     const stored = getTokens()?.access;
     const next = stored && stored !== sent ? stored : await renew();
     response = await attempt(next);
-    if (response.status === 401 && needsAuth) expire();
+    if (response.status === 401 && needsAuth) {
+      if ((await endReason(response)) === 'revoked') reason = 'revoked';
+      expire();
+    }
   }
 
-  // 503: the platform is down for maintenance (page K5). Any other answer means it is back.
-  notifyMaintenance(response.status === 503);
+  // A 503 that is not an error of the endpoint itself: the platform is down for maintenance (page K5).
+  // Any other answer means it is back.
+  notifyMaintenance(await isMaintenance(response));
 
   if (!response.ok) {
-    throw new ApiError(response.status, endpoint.id, await readBody(response, 'json'));
+    throw new ApiError(response.status, endpoint.id, await readBody(response, 'json'), endpoint.method);
   }
 
   const data = await readBody(response, endpoint.responseType ?? 'json');

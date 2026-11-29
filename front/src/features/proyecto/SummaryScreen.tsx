@@ -1,9 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project } from '@/api/contracts/projects';
-import { useBrandKit, useWallet } from '@/api/hooks';
+import { useBrandKit, useProjectActivity, useWallet } from '@/api/hooks';
 import { isModerationError, pipelineErrorMessage } from '@/lib/error-messages';
 import { formatDuration, formatTime, plural } from '@/lib/format';
 import { useIsMobile } from '@/lib/hooks';
@@ -22,6 +22,7 @@ import {
   isWholeVideo,
   pteAppliedLines,
   pteIgnoredLines,
+  refundAfterFailure,
   shortDateTime,
   sortClips,
   totalProcessSeconds,
@@ -29,6 +30,7 @@ import {
   type PteLine,
 } from './model';
 import { useCurrentProject } from './project-context';
+import { ProjectBrandKitDialog } from './ProjectBrandKitDialog';
 import shell from './ProjectShell.module.css';
 import styles from './SummaryScreen.module.css';
 import { recreateHref } from './useClipActions';
@@ -154,7 +156,7 @@ function ProcessCard({ project, folded }: { project: Project; folded: boolean })
   );
 }
 
-function ConfigGroups({ groups, wide, swatches }: { groups: ConfigGroup[]; wide: boolean; swatches: string[] }) {
+function ConfigGroups({ groups, wide, swatches, kitAction }: { groups: ConfigGroup[]; wide: boolean; swatches: string[]; kitAction?: ReactNode }) {
   return (
     <div className={wide ? `${styles.cfgGroups} ${styles.cfgWide}` : styles.cfgGroups}>
       {groups.map((group) => (
@@ -173,6 +175,8 @@ function ConfigGroups({ groups, wide, swatches }: { groups: ConfigGroup[]; wide:
                     </span>
                   ) : null}
                   {item.value}
+                  {item.key === 'kit' ? kitAction : null}
+                  {item.note ? <small className={styles.cfgNote}>{item.note}</small> : null}
                 </dd>
               </div>
             ))}
@@ -203,13 +207,21 @@ function PteList({ lines, applied }: { lines: PteLine[]; applied: boolean }) {
 
 function ConfigCard({ project, wide }: { project: Project; wide: boolean }) {
   const isMobile = useIsMobile();
+  const { gate } = usePermissions();
+  const [changingKit, setChangingKit] = useState(false);
   const kit = useBrandKit(project.brand_kit);
   const swatches = kit.data ? [kit.data.primary_color, kit.data.secondary_color, kit.data.accent_color].filter((color): color is string => Boolean(color)) : [];
   const groups = buildConfigGroups(project);
   const prompt = project.metadata.pte_prompt;
   const pte = project.metadata.pte;
   const criteria = project.metadata.selection_criteria;
-  const allGroups = <ConfigGroups groups={groups} wide={wide && !isMobile} swatches={swatches} />;
+  // Free, whatever the project is doing: no render reads the kit yet (PATCH of the project, never a paid render).
+  const kitAction = (
+    <Button size="sm" variant="ghost" aria-label="Cambiar el brand kit" onClick={() => setChangingKit(true)} {...gate('project.rename')}>
+      Cambiar
+    </Button>
+  );
+  const allGroups = <ConfigGroups groups={groups} wide={wide && !isMobile} swatches={swatches} kitAction={kitAction} />;
 
   let body;
   if (prompt) {
@@ -292,6 +304,7 @@ function ConfigCard({ project, wide }: { project: Project; wide: boolean }) {
         )}
       </CardHead>
       {body}
+      {changingKit ? <ProjectBrandKitDialog project={project} onClose={() => setChangingKit(false)} /> : null}
     </Card>
   );
 }
@@ -347,18 +360,55 @@ function ClipStrip({ project }: { project: Project }) {
 
 const NETWORK_SHORT = { TIKTOK: 'TikTok', INSTAGRAM_REELS: 'Instagram', YOUTUBE_SHORTS: 'YouTube' } as const;
 
+/** How many times the activity is asked again while the refund of a failed project is not in it yet. */
+const REFUND_RETRIES = 5;
+const REFUND_RETRY_MS = 3000;
+
+/**
+ * Tokens that came back when the project failed. `cost` says it when the creation itself was returned;
+ * otherwise the project's activity does: a creation that was charged (whole or in part) can still have
+ * a render reservation that came back, and a backend without `cost` only has the activity.
+ */
+function useRefunded(project: Project): number {
+  const fromCost = project.cost?.state === 'refunded' ? project.cost.amount : null;
+  const fromActivity = fromCost === null;
+  const activity = useProjectActivity(fromActivity ? project.id : null);
+  const { refetch } = activity;
+  const refunded = fromActivity && activity.data ? refundAfterFailure(activity.data) : 0;
+  // The activity may be in the cache from before the failure, and the refund is written just after it.
+  const failedAt = project.pipeline_error_at;
+  const tries = useRef(0);
+  useEffect(() => {
+    tries.current = 0;
+    if (fromActivity) void refetch();
+  }, [fromActivity, failedAt, refetch]);
+  const waiting = fromActivity && refunded === null;
+  const { dataUpdatedAt } = activity;
+  useEffect(() => {
+    if (!waiting || tries.current >= REFUND_RETRIES) return;
+    const id = window.setTimeout(() => {
+      tries.current += 1;
+      void refetch();
+    }, REFUND_RETRY_MS);
+    return () => window.clearTimeout(id);
+  }, [waiting, dataUpdatedAt, refetch]);
+  return fromCost ?? refunded ?? 0;
+}
+
 function FailedBanner({ project }: { project: Project }) {
   const { gate, can } = usePermissions();
   const code = project.pipeline_error_code;
-  // Money is only mentioned when it is known: the backend does not send `cost` yet (gap 4).
-  const refunded = project.cost?.state === 'refunded' ? project.cost.amount : 0;
+  // Money is only mentioned when it is known: from `cost`, or from the project's activity.
+  const refunded = useRefunded(project);
+  // The title only drops "ya te devolvimos los tokens" when the amount is shown below it.
+  const refundShown = refunded > 0;
   // Re-dispatched without tokens for what was left: the clips are still there, so there is nothing to create again.
   const unpaid = code === 'AutoRenderNotPaid';
   return (
     <Banner
       tone="err"
       className={styles.notice}
-      title={pipelineErrorMessage(code)}
+      title={pipelineErrorMessage(code, { refundShown })}
       action={
         unpaid ? (
           <div className={styles.bannerActions}>
@@ -383,12 +433,12 @@ function FailedBanner({ project }: { project: Project }) {
     >
       {ERROR_HINT[code] ? <p>{ERROR_HINT[code]}</p> : null}
       <p className={styles.refund}>
-        {refunded > 0 ? (
+        {refundShown ? (
           <span>
             Te devolvimos <Tokens value={refunded} className={styles.strong} />.
           </span>
         ) : null}
-        {refunded > 0 && can('billing.manage') ? (
+        {refundShown && can('billing.manage') ? (
           <Link className={styles.arrowLink} href="/uso/movimientos">
             Ver en Movimientos <Icon name="chevron-right" size={14} />
           </Link>

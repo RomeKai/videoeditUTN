@@ -45,7 +45,8 @@ async function fakeApi(page: Page, overrides: Record<string, number> = {}): Prom
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     calls.push({ method: request.method(), path, workspace: request.headers()['x-workspace-id'] });
     const status = overrides[path];
-    if (status) return route.fulfill({ status, headers: cors, json: { detail: 'Token is invalid or expired', code: 'token_not_valid' } });
+    // A 401 as simplejwt answers it; anything else as a server that is down does (no `code`: it is not an error of the endpoint).
+    if (status) return route.fulfill({ status, headers: cors, json: status === 401 ? { detail: 'Token is invalid or expired', code: 'token_not_valid' } : { detail: 'Service Unavailable' } });
     if (path === '/api/v1/me/') return route.fulfill({ headers: cors, json: me });
     if (path === '/api/v1/wallet/') return route.fulfill({ headers: cors, json: wallet });
     if (path === '/api/v1/notifications/') return route.fulfill({ headers: cors, json: { unread_count: 0, results: [] } });
@@ -143,11 +144,65 @@ test.describe('Sin mocks: la sesión contra el backend', () => {
   });
 
   test('el backend caído al renovar no cierra la sesión', async ({ page }) => {
-    await fakeApi(page, { '/api/v1/me/': 401, '/api/token/refresh/': 503 });
+    // The whole backend is down, the status endpoint included.
+    await fakeApi(page, { '/api/v1/me/': 401, '/api/token/refresh/': 503, '/api/v1/status/': 503 });
     await signedIn(page);
     await page.goto('/proyectos');
     // A 503 is the maintenance page, not the "session expired" dialog; the tokens stay.
     await expect(page.getByRole('heading', { name: /mantenimiento/i })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: /sesión venció/i })).toHaveCount(0);
+    expect(await page.evaluate(() => window.localStorage.getItem('oc.auth'))).toContain('"refresh":"r"');
+  });
+
+  test('una pestaña abierta durante el mantenimiento vuelve sola cuando termina: carga la cuenta sin «Reintentar»', async ({ page }) => {
+    // The platform is down (the maintenance middleware answers every path with a 503 without `code`).
+    const down: Record<string, number> = { '/api/v1/me/': 503, '/api/v1/status/': 503, '/api/v1/wallet/': 503, '/api/v1/notifications/': 503 };
+    const calls = await fakeApi(page, down);
+    await signedIn(page);
+    await page.goto('/uso/movimientos');
+    await expect(page.getByRole('heading', { name: /mantenimiento/i })).toBeVisible();
+    // The profile was given up for failed: asked, and asked once more (the client's own retry of a 5xx).
+    const profile = () => calls.filter((call) => call.path === '/api/v1/me/').length;
+    await expect.poll(profile).toBe(2);
+    await page.waitForTimeout(500);
+    expect(profile()).toBe(2);
+
+    // The maintenance ends. The gate asks the status every 10 s while the tab is visible, and at once when it
+    // comes back to the front: that is this event (on `document`, where the gate listens; it does not reach the
+    // window, so it is not the query library's own "the window has focus again, read what is stale").
+    for (const path of Object.keys(down)) delete down[path];
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+
+    await expect(page.getByRole('navigation', { name: 'Secciones', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: /Saldo: 100 tokens disponibles/ })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /mantenimiento/i })).toHaveCount(0);
+    await expect(page.getByText('Algo falló de nuestro lado')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Reintentar' })).toHaveCount(0);
+    await expect(page).toHaveURL(/\/uso\/movimientos$/);
+  });
+
+  test('un 503 suelto en un pedido de la pantalla, con el estado en orden: la app sigue en pie y el pedido no se repite sin fin', async ({ page }) => {
+    // Only the wallet (asked by the shell, inside the maintenance gate) answers a 503 without `code`, every time.
+    const calls = await fakeApi(page, { '/api/v1/wallet/': 503 });
+    await signedIn(page);
+    await page.goto('/uso/movimientos');
+    await expect(page.getByRole('navigation', { name: 'Secciones', exact: true })).toBeVisible();
+    await page.waitForTimeout(3000);
+    // Taking the app away and bringing it back made every screen ask again: dozens of requests in these seconds.
+    // Now it is the request and the client's own retry of a 5xx, per query that reads the wallet.
+    expect(calls.filter((call) => call.path === '/api/v1/wallet/').length).toBeLessThanOrEqual(4);
+    expect(calls.filter((call) => call.path === '/api/v1/status/').length).toBeLessThanOrEqual(4);
+    await expect(page.getByRole('navigation', { name: 'Secciones', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /mantenimiento/i })).toHaveCount(0);
+  });
+
+  test('un 503 al renovar con la plataforma en pie: es un error para reintentar, no mantenimiento ni «Sesión vencida»', async ({ page }) => {
+    // Only the renewal fails; the status endpoint says all is well.
+    await fakeApi(page, { '/api/v1/me/': 401, '/api/token/refresh/': 503 });
+    await signedIn(page);
+    await page.goto('/proyectos');
+    await expect(page.getByRole('button', { name: 'Reintentar' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /mantenimiento/i })).toHaveCount(0);
     await expect(page.getByRole('dialog', { name: /sesión venció/i })).toHaveCount(0);
     expect(await page.evaluate(() => window.localStorage.getItem('oc.auth'))).toContain('"refresh":"r"');
   });

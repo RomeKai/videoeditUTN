@@ -1,13 +1,15 @@
+import type { BrandKit } from '../../contracts/brandkits';
 import * as contract from '../../contracts/projects';
 import type { RenderResolution } from '../../contracts/common';
 import { newId, type MockDb, type MockProject, type ProjectSim } from '../db';
 import { badRequest, conflict, dec, MockHttpError, notFound, paginate, route } from '../http';
 import { adoptProject } from '../hybrid';
 import { priceOf, PRICING, stageStatusFor } from '../seed';
-import { planOf, serializeClip, serializeProject } from '../serialize';
+import { planOf, serializeClip, serializeProject, serializeProjectRow } from '../serialize';
 import { startPaidRender } from '../render';
-import { addActivity, InsufficientFunds, reserveAutoRender, reserveFunds, startRender } from '../sim';
+import { addActivity, InsufficientFunds, reserveAutoRender, reserveFunds, serveActivity, startRender } from '../sim';
 import { linkProvider } from '@/features/proyectos/project-view';
+import { formatBytes } from '@/lib/format';
 import { projectStatusGroup } from '@/lib/project-status';
 
 const RANK: Record<RenderResolution, number> = { '720p': 1, '1080p': 2, '4K': 3 };
@@ -30,6 +32,7 @@ const UPLOAD_MESSAGES = {
 /**
  * Mock triggers, by file name (or link), to reach every error of map §4 without real media:
  *   no-video · ilegible · sin-pista · sin-duracion · muy-largo · muy-grande · muy-chico → 400 on the file
+ *   muy-pesado → 413 `file_too_large`, as a file over the cap that the browser did not stop
  * and by file name or title, for what happens later in the pipeline:
  *   moderacion · sin-voz · sin-clips · timeout · lento · falla → the project fails with that error code
  *   demanda → waits for capacity ("En espera") before going on
@@ -46,9 +49,14 @@ const UPLOAD_TRIGGERS: Array<[RegExp, keyof typeof UPLOAD_MESSAGES]> = [
   [/muy-chico/i, 'too_small'],
 ];
 
+/** The backend's 413 (back/apps/core/upload_limits.py · too_large_body). */
+function uploadTooLarge(limit: number): contract.UploadTooLargeBody {
+  return { error: `El archivo pesa más de ${formatBytes(limit)}, el máximo que podemos recibir.`, code: contract.FILE_TOO_LARGE_CODE, limit_bytes: limit };
+}
+
 function simFor(text: string, now: number): ProjectSim {
   const sim: ProjectSim = { phase: 'ingest', startedAt: now };
-  if (/moderaci[oó]n/i.test(text)) sim.failAt = { stage: 'moderated', code: 'ModerationBlockedError' };
+  if (/moderaci[oó]n/i.test(text)) sim.failAt = { stage: 'moderated', code: 'UnsafeContentError' };
   else if (/sin-voz/i.test(text)) sim.failAt = { stage: 'transcribed', code: 'AINoSpeechDetectedError' };
   else if (/sin-clips/i.test(text)) sim.failAt = { stage: 'clips_selected', code: 'AIEmptySelectionError' };
   else if (/timeout/i.test(text)) sim.failAt = { stage: 'transcribed', code: 'CapacityTimeoutError' };
@@ -67,6 +75,27 @@ function durationFor(name: string, size: number): number {
 }
 
 const truthy = (value: FormDataEntryValue | null) => typeof value === 'string' && ['true', '1', 't', 'y', 'yes', 'on'].includes(value.trim().toLowerCase());
+
+/** ProjectRerenderView · BRAND_KIT_NOT_RENDERED: a rerender that only changes the kit renders nothing and reserves nothing. */
+export const BRAND_KIT_NOT_RENDERED = 'El brand kit todavía no se aplica a los clips: cambiarlo no necesita un render ni cuesta tokens. Guardalo en el proyecto.';
+
+/**
+ * The kit a PATCH or a rerender asks for, as VideoProjectSerializer reads it: one of the active workspace's
+ * kits (else DRF's 400 on the field), or null for none.
+ */
+function kitOf(db: MockDb, id: string | null, workspaceId: string): BrandKit | null {
+  if (id === null) return null;
+  const kit = db.brandKits.find((item) => item.id === id && item.workspace === workspaceId);
+  if (!kit) throw badRequest({ brand_kit: [`Invalid pk "${id}" - object does not exist.`] });
+  return kit;
+}
+
+/** Stores the kit with the project. Free: no render, layout or subtitle reads it yet. */
+function setKit(project: MockProject, kit: BrandKit | null) {
+  project.brand_kit = kit?.id ?? null;
+  if (kit) project.brand_kit_name = kit.name;
+  else delete project.brand_kit_name;
+}
 
 function own(db: MockDb, id: string | undefined, workspaceId: string): MockProject {
   // Hybrid: a project of the real backend gets a stand-in the first time a mocked endpoint is asked about it.
@@ -106,7 +135,7 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
   if (upload) {
     const name = upload.name || 'video.mp4';
     if (!/\.(mp4|mov|avi)$/i.test(name)) throw badRequest({ source_file: ['Solo se permiten archivos de video (.mp4, .mov, .avi)'] });
-    if (upload.size > PRICING.upload_max_size_bytes) throw badRequest({ source_file: ['El archivo es demasiado grande (Máx 500MB)'] });
+    if (upload.size > PRICING.upload_max_size_bytes || /muy-pesado/i.test(name)) throw new MockHttpError(413, uploadTooLarge(PRICING.upload_max_size_bytes));
     const trigger = UPLOAD_TRIGGERS.find(([pattern]) => pattern.test(name));
     // Same shape as the backend today: only the message of InvalidUploadError, no code.
     if (trigger) throw badRequest({ source_file: [UPLOAD_MESSAGES[trigger[1]]] });
@@ -232,7 +261,7 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
   };
   db.projects.unshift(project);
   addActivity(db, project, 'project_created', 'Creó el proyecto', now, { actorId: user.id });
-  addActivity(db, project, 'tokens_reserved', 'Reserva por el procesamiento', now, { actorId: user.id, amount: -cost });
+  addActivity(db, project, 'tokens_reserved', 'Reserva por el procesamiento', now, { actorId: user.id, amount: -cost, transactionId: transaction.id });
   return {
     ...serializeProject(db, project, { full: true }),
     cost_details: { tokens_reserved: cost, transaction_id: transaction.id },
@@ -267,18 +296,21 @@ export const projectsHandlers = [
   }),
 
   route(contract.listProjects, ({ db, workspace, query }) => {
+    // As ProjectsQuerySerializer: a value that is not one of the choices is a 400, not an empty list.
     const search = (query.get('search') ?? '').trim().toLowerCase();
     const group = query.get('status_group') ?? 'all';
     const ordering = query.get('ordering') ?? '-created_at';
+    if (!contract.ProjectStatusGroup.safeParse(group).success) throw badRequest({ status_group: [`"${group}" is not a valid choice.`] });
+    if (!['-created_at', 'created_at', 'title'].includes(ordering)) throw badRequest({ ordering: [`"${ordering}" is not a valid choice.`] });
     const mine = db.projects.filter((project) => project.workspace === workspace.id).filter((project) => !search || project.title.toLowerCase().includes(search));
     const counts = { all: mine.length, in_progress: 0, to_review: 0, ready: 0, failed: 0 };
     for (const project of mine) counts[projectStatusGroup(project)] += 1;
     const filtered = mine.filter((project) => group === 'all' || projectStatusGroup(project) === group);
     filtered.sort((a, b) =>
-      ordering === 'title' ? a.title.localeCompare(b.title, 'es') : ordering === 'created_at' ? a.created_at.localeCompare(b.created_at) : b.created_at.localeCompare(a.created_at),
+      ordering === 'title' ? a.title.toLowerCase().localeCompare(b.title.toLowerCase(), 'es') || b.created_at.localeCompare(a.created_at) : ordering === 'created_at' ? a.created_at.localeCompare(b.created_at) : b.created_at.localeCompare(a.created_at),
     );
     const page = paginate(filtered, query, contract.listProjects.path);
-    return { data: { ...page, results: page.results.map((project) => serializeProject(db, project, { full: false })), status_counts: counts } };
+    return { data: { ...page, results: page.results.map((project) => serializeProjectRow(db, project)), status_counts: counts } };
   }),
 
   route(contract.createProject, (context) => ({ data: createProject(context, null) })),
@@ -294,9 +326,13 @@ export const projectsHandlers = [
 
   route(contract.getProject, ({ db, workspace, params }) => ({ data: serializeProject(db, own(db, params.id, workspace.id), { full: true }) })),
 
+  // VideoProjectSerializer.update: the title and the kit change for free, also while the project renders
+  // (CHANGES_WHILE_RENDERING: no render reads either). Every field is validated before anything is saved.
   route(contract.updateProject, ({ db, workspace, params, body, user, now, require }) => {
     require('project.rename');
     const project = own(db, params.id, workspace.id);
+    const kit = body.brand_kit === undefined ? undefined : kitOf(db, body.brand_kit, workspace.id);
+    if (kit !== undefined) setKit(project, kit);
     if (body.title !== undefined && body.title !== project.title) {
       project.title = body.title;
       for (const transaction of db.transactions) if (transaction.project?.id === project.id) transaction.project.title = body.title;
@@ -315,6 +351,10 @@ export const projectsHandlers = [
     }
     if (project._reservations.some((id) => db.transactions.find((item) => item.id === id)?.status === 'RESERVED')) {
       throw conflict('El proyecto tiene tokens reservados que todavía no se liquidaron. Probá de nuevo en unos minutos.', 'reservation_open');
+    }
+    // As `clips.delete`: a post going out right now would stay in the network with nothing here that knows it.
+    if (db.posts.some((post) => post.clip.project_id === project.id && post.status === 'PROCESSING')) {
+      throw conflict('Una publicación de este proyecto se está subiendo: esperá a que termine para borrarlo.', 'post_processing');
     }
     db.projects = db.projects.filter((item) => item.id !== project.id);
     // Scheduled publications of its clips go with it; nothing already charged comes back.
@@ -364,7 +404,7 @@ export const projectsHandlers = [
     const cost = priceOf(seconds, resolution, false, plan?.base_discount_rate ?? 0);
     let transaction;
     try {
-      transaction = reserveFunds(db, { workspace: workspace.id, amount: cost, userId: user.id, description: `Render Final (Paper Edit): ${project.title}`, project: { id: project.id, title: project.title }, category: 'render' }, now);
+      transaction = reserveFunds(db, { workspace: workspace.id, amount: cost, userId: user.id, description: `Render de los clips aprobados: ${project.title}`, project: { id: project.id, title: project.title }, category: 'render' }, now);
     } catch (error) {
       payment(error);
     }
@@ -398,7 +438,7 @@ export const projectsHandlers = [
     project._reservations.push(transaction.id);
     project._sim = { phase: 'render', startedAt: now, failOneClip: /parcial/i.test(project.title) };
     addActivity(db, project, 'review_approved', `Aprobó ${project.clips.length} clips para renderizar`, now, { actorId: user.id });
-    addActivity(db, project, 'tokens_reserved', 'Reserva por el render', now, { actorId: user.id, amount: -cost });
+    addActivity(db, project, 'tokens_reserved', 'Reserva por el render', now, { actorId: user.id, amount: -cost, transactionId: transaction.id });
     return {
       data: { message: 'Edición aprobada. Iniciando renderizado de alta calidad...', project_id: project.id, final_cost: cost, transaction_id: transaction.id },
     };
@@ -453,7 +493,7 @@ export const projectsHandlers = [
       project.metadata = { ...project.metadata, reservation_id: reservation.id };
       project._reservations.push(reservation.id);
       if (project.cost) project.cost = { amount: reservation.amount, state: 'reserved', transaction_id: reservation.id };
-      addActivity(db, project, 'tokens_reserved', 'Reserva por volver a procesar', now, { actorId: user.id, amount: -reservation.amount });
+      addActivity(db, project, 'tokens_reserved', 'Reserva por volver a procesar', now, { actorId: user.id, amount: -reservation.amount, transactionId: reservation.id });
     }
     project._sim = { phase: 'ingest', startedAt: now };
     return answer(reservation);
@@ -462,31 +502,24 @@ export const projectsHandlers = [
   route(contract.rerenderProject, ({ db, workspace, params, body, user, now, require }) => {
     require('project.review');
     const project = own(db, params.id, workspace.id);
+    const { brand_kit: brandKitId, ...style } = body;
+    const kit = brandKitId === undefined ? undefined : kitOf(db, brandKitId, workspace.id);
+    // The kit is saved with the style and never priced; alone it would pay a render of the same video.
+    const changes = Object.entries(style).filter(([key, value]) => (project as Record<string, unknown>)[key] !== value);
+    if (kit !== undefined && changes.length === 0) throw new MockHttpError(400, { error: BRAND_KIT_NOT_RENDERED, code: 'brand_kit_not_rendered' });
     // A whole video is its one clip; a clips project, the clips it delivered or failed (never a suggested draft; a draft a render paid for is one of them).
     const clips = project.project_type === 'single_edit' ? project.clips : project.clips.filter((clip) => clip.status !== 'draft' || clip.render_queued);
     if (clips.length === 0) throw conflict('El proyecto no tiene clips para renderizar.', 'no_clips');
-    const transaction = startPaidRender(db, project, clips, { userId: user.id, description: `Render con otro estilo: ${project.title}`, now });
-    const { brand_kit: brandKitId, ...style } = body;
+    const transaction = startPaidRender(db, project, clips, { userId: user.id, description: `Render con otro estilo: ${project.title}`, now, wholeProject: true });
     Object.assign(project, style);
-    if (brandKitId !== undefined) {
-      const kit = db.brandKits.find((item) => item.id === brandKitId) ?? null;
-      project.brand_kit = kit?.id ?? null;
-      if (kit) project.brand_kit_name = kit.name;
-      else delete project.brand_kit_name;
-    }
-    addActivity(db, project, 'tokens_reserved', 'Reserva por renderizar todo de nuevo', now, { actorId: user.id, amount: -transaction.amount });
+    if (kit !== undefined) setKit(project, kit);
+    addActivity(db, project, 'tokens_reserved', 'Reserva por renderizar todo de nuevo', now, { actorId: user.id, amount: -transaction.amount, transactionId: transaction.id });
     return { data: { message: 'Render encolado.', final_cost: dec(transaction.amount), transaction_id: transaction.id }, status: 202 };
   }),
 
   route(contract.getProjectActivity, ({ db, workspace, params }) => {
     const project = own(db, params.id, workspace.id);
-    const items = db.activity
-      .filter((item) => item.project === project.id)
-      .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .map(({ project: _project, ...item }) => {
-        void _project;
-        return item;
-      });
+    const items = serveActivity(db, project.id);
     return { data: items };
   }),
 

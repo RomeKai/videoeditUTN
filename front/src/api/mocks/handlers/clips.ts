@@ -40,7 +40,13 @@ export const clipsHandlers = [
     const start = body.start_time ?? clip.start_time;
     const end = body.end_time ?? clip.end_time;
     // Same rule as the project's PATCH (ProjectRenderingError): what the render reads does not change under it.
-    if (project.status === 'rendering' && (start !== clip.start_time || end !== clip.end_time)) throw projectRendering();
+    const moved = start !== clip.start_time || end !== clip.end_time;
+    if (project.status === 'rendering' && moved) throw projectRendering();
+    // `_posts_refusal`: a post of the clip goes out with the file it was confirmed with, so its trim waits.
+    if (moved && (clip.s3_object_key || clip.status === 'completed' || clip.status === 'published')
+      && db.posts.some((post) => post.video_clip === clip.id && ['SCHEDULED', 'QUEUED', 'PROCESSING'].includes(post.status))) {
+      throw conflict('Este clip tiene publicaciones programadas o en curso: cancelalas o esperá a que se publiquen antes de cambiar su recorte.', 'posts_pending');
+    }
     if (end <= start) throw badRequest({ end_time: ['El fin tiene que ser mayor que el inicio.'] });
     if (project.duration_seconds && end > project.duration_seconds + 0.5) throw badRequest({ end_time: ['El recorte se pasa del final del video.'] });
     if (body.title !== undefined) clip.title = body.title;
@@ -74,7 +80,7 @@ export const clipsHandlers = [
     require('clip.edit');
     const { project, clip } = find(db, params.id, workspace.id);
     const transaction = startPaidRender(db, project, [clip], { userId: user.id, description: `Render de clip: ${clip.title}`, now });
-    addActivity(db, project, 'tokens_reserved', `Reserva por renderizar «${clip.title}»`, now, { actorId: user.id, amount: -transaction.amount });
+    addActivity(db, project, 'tokens_reserved', `Reserva por renderizar «${clip.title}»`, now, { actorId: user.id, amount: -transaction.amount, transactionId: transaction.id });
     return { data: { message: 'Render encolado.', final_cost: dec(transaction.amount), transaction_id: transaction.id }, status: 202 };
   }),
 
@@ -85,7 +91,7 @@ export const clipsHandlers = [
     if (clip.status !== 'failed') throw conflict('El clip no está en error.', 'not_failed');
     const transaction = startPaidRender(db, project, [clip], { userId: user.id, description: `Reintento de clip: ${clip.title}`, now });
     addActivity(db, project, 'clip_retried', `Reintentó el clip «${clip.title}»`, now, { actorId: user.id });
-    addActivity(db, project, 'tokens_reserved', `Reserva por reintentar «${clip.title}»`, now, { actorId: user.id, amount: -transaction.amount });
+    addActivity(db, project, 'tokens_reserved', `Reserva por reintentar «${clip.title}»`, now, { actorId: user.id, amount: -transaction.amount, transactionId: transaction.id });
     return { data: { ...serializeClip(db, clip), final_cost: dec(transaction.amount), transaction_id: transaction.id }, status: 202 };
   }),
 

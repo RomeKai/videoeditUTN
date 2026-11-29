@@ -1,25 +1,33 @@
 import { describe, expect, it } from 'vitest';
+import { goingOut } from '@/api/hooks';
 import type { ScheduledPost, SocialAccount } from '@/api/contracts/social';
 import {
+  ACCOUNT_GONE,
+  NO_ACCOUNT,
+  accountLabel,
   dayKey,
   failureMessage,
   fromInputs,
   groupByDay,
   groupKind,
   groupPosts,
+  isCancellable,
   isDraggable,
   isStuck,
+  mayBeOut,
   monthGrid,
   monthLabel,
   needsReconnect,
   parseDayKey,
   parseHashtags,
+  retryMayDuplicate,
   shortDay,
   startOfWeek,
   textLength,
   textOrigin,
   weekRangeLabel,
 } from './posts';
+import { groupLabel } from './PostBits';
 
 const at = (year: number, month: number, day: number, hour = 0, minute = 0) => new Date(year, month - 1, day, hour, minute);
 
@@ -141,17 +149,59 @@ describe('fichas del calendario', () => {
 
 describe('publicaciones con error', () => {
   it('si la cuenta no está conectada, la salida es reconectar', () => {
-    const failed = post({ id: '1', platform: 'YOUTUBE_SHORTS', status: 'FAILED', error_message: 'La red rechazó el video.', error_code: 'media_rejected' });
+    const failed = post({ id: '1', platform: 'YOUTUBE_SHORTS', status: 'FAILED', error_message: 'YouTube Shorts rechazó la publicación.', error_code: 'provider_rejected' });
     expect(needsReconnect(failed, [account('YOUTUBE_SHORTS', 'expired')])).toBe(true);
     expect(failureMessage(failed, [account('YOUTUBE_SHORTS', 'expired')])).toBe('La cuenta de YouTube está vencida. Reconectala y reintentá.');
     expect(needsReconnect(failed, [account('YOUTUBE_SHORTS', 'connected')])).toBe(false);
-    expect(failureMessage(failed, [account('YOUTUBE_SHORTS', 'connected')])).toBe('La red rechazó el video.');
+    expect(failureMessage(failed, [account('YOUTUBE_SHORTS', 'connected')])).toBe('YouTube Shorts rechazó la publicación.');
     expect(needsReconnect(post({ id: '2', status: 'SCHEDULED' }), [account('TIKTOK', 'expired')])).toBe(false);
   });
 
+  it('sin la lista de cuentas, el código del backend dice si hay que reconectar', () => {
+    for (const code of ['account_not_connected', 'account_expired']) {
+      expect(needsReconnect(post({ id: '1', status: 'FAILED', error_code: code }), undefined), code).toBe(true);
+    }
+    expect(needsReconnect(post({ id: '1', status: 'FAILED', error_code: 'provider_rejected' }), undefined)).toBe(false);
+  });
+
+  it('un resultado incierto o un duplicado pueden haber salido; el resto de las fallas no', () => {
+    for (const code of ['outcome_unknown', 'duplicate_content']) expect(mayBeOut(post({ id: '1', status: 'FAILED', error_code: code })), code).toBe(true);
+    for (const code of ['provider_rejected', 'account_not_connected', 'publish_failed', null]) expect(mayBeOut(post({ id: '1', status: 'FAILED', error_code: code })), String(code)).toBe(false);
+    expect(mayBeOut(post({ id: '1', status: 'PUBLISHED', error_code: 'outcome_unknown' }))).toBe(false);
+  });
+
+  it('reintentar puede publicar dos veces lo que tal vez ya salió: una falla incierta o una trabada «Publicando»', () => {
+    const now = at(2026, 11, 25, 12).getTime();
+    const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+    expect(retryMayDuplicate(post({ id: '1', status: 'FAILED', error_code: 'outcome_unknown' }), now)).toBe(true);
+    expect(retryMayDuplicate(post({ id: '1', status: 'FAILED', error_code: 'duplicate_content' }), now)).toBe(true);
+    expect(retryMayDuplicate(post({ id: '1', status: 'PROCESSING', updated_at: ago(20) }), now)).toBe(true);
+    // It did not go out: retrying is the way forward, with no question.
+    expect(retryMayDuplicate(post({ id: '1', status: 'FAILED', error_code: 'provider_rejected' }), now)).toBe(false);
+    expect(retryMayDuplicate(post({ id: '1', status: 'PROCESSING', updated_at: ago(2) }), now)).toBe(false);
+  });
+
+  it('la ficha del calendario nombra «Sin confirmar» la falla incierta, no «Error»', () => {
+    const unknown = groupPosts([post({ id: '1', status: 'FAILED', error_code: 'outcome_unknown' })])[0];
+    const rejected = groupPosts([post({ id: '2', status: 'FAILED', error_code: 'provider_rejected' })])[0];
+    if (!unknown || !rejected) throw new Error('faltan las fichas');
+    expect(groupLabel(unknown)).toContain('TikTok: Sin confirmar');
+    expect(groupLabel(rejected)).toContain('TikTok: Error');
+  });
+
+  it('la cuenta de una publicación: la conectada; sin cuenta, una publicada no dice «Sin cuenta»', () => {
+    const gone = [{ ...account('TIKTOK', 'disconnected'), username: null }];
+    expect(accountLabel(post({ id: '1', status: 'PUBLISHED' }), [account('TIKTOK', 'connected')])).toBe(account('TIKTOK', 'connected').username);
+    expect(accountLabel(post({ id: '1', status: 'PUBLISHED' }), gone)).toBe(ACCOUNT_GONE);
+    expect(accountLabel(post({ id: '1', status: 'PUBLISHED' }), [])).toBe(ACCOUNT_GONE);
+    // Not known yet (loading, or the provider did not answer): it says nothing rather than something false.
+    for (const status of ['PUBLISHED', 'SCHEDULED'] as const) expect(accountLabel(post({ id: '1', status }), undefined), status).toBe('');
+    for (const status of ['DRAFT', 'SCHEDULED', 'QUEUED', 'PROCESSING', 'FAILED'] as const) expect(accountLabel(post({ id: '1', status }), gone), status).toBe(NO_ACCOUNT);
+  });
+
   it('nunca muestra el texto de la excepción', () => {
-    const failed = post({ id: '1', status: 'FAILED', error_log: 'AyrshareError: code 137', error_message: null });
-    expect(failureMessage(failed)).not.toContain('Ayrshare');
+    const failed = post({ id: '1', status: 'FAILED', error_log: 'provider_rejected (ayrshare http=400 code=138)', error_message: null });
+    expect(failureMessage(failed)).not.toContain('ayrshare');
   });
 
   it('una publicación que lleva mucho «Publicando» se puede reintentar', () => {
@@ -159,5 +209,27 @@ describe('publicaciones con error', () => {
     expect(isStuck(post({ id: '1', status: 'PROCESSING', updated_at: at(2026, 11, 24, 14).toISOString() }), now)).toBe(true);
     expect(isStuck(post({ id: '1', status: 'PROCESSING', updated_at: at(2026, 11, 24, 14, 58).toISOString() }), now)).toBe(false);
     expect(isStuck(post({ id: '1', status: 'QUEUED', updated_at: at(2026, 11, 24, 10).toISOString() }), now)).toBe(false);
+    // The backend's POST_STUCK_AFTER: before 15 minutes a retry is a 409, so the button does not show yet.
+    expect(isStuck(post({ id: '1', status: 'PROCESSING', updated_at: at(2026, 11, 24, 14, 48).toISOString() }), now)).toBe(false);
+    expect(isStuck(post({ id: '1', status: 'PROCESSING', updated_at: at(2026, 11, 24, 14, 44).toISOString() }), now)).toBe(true);
+  });
+
+  it('una que espera el reintento del worker no está trabada hasta pasado el timeout del broker, y una trabada se cancela', () => {
+    const now = at(2026, 11, 24, 15).getTime();
+    const waiting = post({ id: '1', status: 'PROCESSING', error_log: 'Retry 1: upstream', updated_at: at(2026, 11, 24, 14, 40).toISOString() });
+    expect([isStuck(waiting, now), isCancellable(waiting, now)]).toEqual([false, false]);
+    const long = post({ id: '1', status: 'PROCESSING', error_log: 'Retry 1: upstream', updated_at: at(2026, 11, 24, 10, 50).toISOString() });
+    expect(isStuck(long, now)).toBe(true);
+    const stuck = post({ id: '1', status: 'PROCESSING', updated_at: at(2026, 11, 24, 14, 40).toISOString() });
+    expect(isCancellable(stuck, now)).toBe(true);
+    expect(isCancellable(post({ id: '1', status: 'PUBLISHED' }), now)).toBe(false);
+  });
+
+  it('«publicar ahora» queda programada para ya: se sigue consultando hasta que el beat la toma', () => {
+    const now = at(2026, 11, 24, 15).getTime();
+    expect(goingOut(post({ id: '1', status: 'SCHEDULED', publish_at: at(2026, 11, 24, 14, 59).toISOString() }), now)).toBe(true);
+    expect(goingOut(post({ id: '1', status: 'SCHEDULED', publish_at: at(2026, 11, 25, 9).toISOString() }), now)).toBe(false);
+    expect(goingOut(post({ id: '1', status: 'QUEUED' }), now)).toBe(true);
+    expect(goingOut(post({ id: '1', status: 'DRAFT', publish_at: at(2026, 11, 24, 14).toISOString() }), now)).toBe(false);
   });
 });

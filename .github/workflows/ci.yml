@@ -84,6 +84,9 @@ jobs:
             libmagic1
 
       - name: Install Python dependencies
+        # Normally about a minute: a stalled download fails here instead of
+        # using up the whole job's timeout.
+        timeout-minutes: 10
         run: |
           python -m pip install --upgrade \
             --constraint requirements/constraints-ci.txt \
@@ -151,7 +154,11 @@ jobs:
           FRONTEND_URL: https://example.invalid
           DEFAULT_FROM_EMAIL: no-reply@example.invalid
           EMAIL_HOST: smtp.example.invalid
-        run: python manage.py check --deploy
+        # prod.py refuses the job's SECRET_KEY (too short). A new one for each run: a fixed
+        # one here would be a key from the repository that production accepts.
+        run: |
+          SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')" \
+            python manage.py check --deploy
 
       - name: Check migration drift
         run: python manage.py makemigrations --check --dry-run
@@ -230,6 +237,9 @@ jobs:
           cache-dependency-path: front/package-lock.json
 
       - name: Install dependencies
+        # Normally about a minute: a stalled download fails here instead of
+        # using up the whole job's timeout.
+        timeout-minutes: 10
         run: npm ci
 
       - name: Lint

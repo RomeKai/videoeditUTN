@@ -4,6 +4,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { MockDb, MockProject } from '@/api/mocks/db';
 import { server } from '@/api/mocks/server';
 import { loadDb, saveDb } from '@/api/mocks/state';
+import { BRAND_KIT_FREE, BRAND_KIT_NOT_APPLIED, BRAND_KIT_RERENDER_NOTE } from '@/lib/brand-kit';
+import { formatTime } from '@/lib/format';
 import { ActivityScreen } from './ActivityScreen';
 import { ClipsScreen } from './ClipsScreen';
 import { ProjectShell } from './ProjectShell';
@@ -155,6 +157,32 @@ describe('D1 · Proyecto', () => {
     expect(within(alert).getByRole('button', { name: 'Comprar tokens' })).toHaveAttribute('aria-disabled', 'true');
   });
 
+  it('la etapa en curso muestra su hora de inicio y lo que lleva', async () => {
+    const started = new Date(Date.now() - 75_000);
+    open('Clase 3', '', 'todos-los-estados', 'lucia', (project) => {
+      project.stage_timings = { ...project.stage_timings, transcribed: { started_at: started.toISOString(), finished_at: null, duration_s: null } };
+    });
+    const steps = await screen.findByRole('list', { name: 'Etapas del proceso' });
+    const row = within(steps).getByText('Transcribir').closest('li');
+    if (!row) throw new Error('sin la fila');
+    expect(within(row).getByText('En curso')).toBeInTheDocument();
+    expect(within(row).getByText(formatTime(started, { seconds: true }))).toBeInTheDocument();
+    expect(within(row).getByText(/^1:1\d$/)).toBeInTheDocument();
+    expect(within(row).queryByText('—')).toBeNull();
+  });
+
+  it('la etapa que falló muestra su hora de inicio y cuánto duró', async () => {
+    const started = new Date(Date.now() - 600_000);
+    open('Webinar de lanzamiento', '', 'estudio-norte', 'lucia', (project) => {
+      project.stage_timings = { ...project.stage_timings, transcribed: { started_at: started.toISOString(), finished_at: new Date(started.getTime() + 90_000).toISOString(), duration_s: null } };
+    });
+    const steps = await screen.findByRole('list', { name: 'Etapas del proceso' });
+    const row = within(steps).getByText('Falló').closest('li');
+    if (!row) throw new Error('sin la fila');
+    expect(within(row).getByText(formatTime(started, { seconds: true }))).toBeInTheDocument();
+    expect(within(row).getByText('1:30')).toBeInTheDocument();
+  });
+
   it('un reintento interno del pipeline no se muestra como falla', async () => {
     open('Clase 3', '', 'todos-los-estados', 'lucia', (project) => {
       project.pipeline_stage_status = { ...project.pipeline_stage_status, transcribed: 'failed' };
@@ -171,6 +199,44 @@ describe('D1 · Proyecto', () => {
     open('Sin revisar: el plan', '', 'todos-los-estados', 'carla');
     expect(await screen.findByText('Tu plan no permite renderizar estos clips sin revisar')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Ver planes' })).toBeNull();
+  });
+
+  it('error sin `cost` (el backend de hoy): la devolución sale de la actividad del proyecto', async () => {
+    open('Falló: AINoSpeechDetectedError', '', 'todos-los-estados', 'lucia', (project, db) => {
+      const refund = db.activity.find((entry) => entry.project === project.id && entry.type === 'tokens_refunded');
+      if (!refund) throw new Error('El proyecto sembrado no tiene su devolución en la actividad');
+      refund.amount = 123;
+      project.cost = null;
+    });
+    const alert = await screen.findByRole('alert');
+    expect(await within(alert).findByText(/Te devolvimos/)).toHaveTextContent('Te devolvimos 123 tokens.');
+    expect(within(alert).getByRole('link', { name: /Ver en Movimientos/ })).toHaveAttribute('href', '/uso/movimientos');
+  });
+
+  it('la moderación no se pudo usar (ModerationBlockedError): no culpa al contenido del video', async () => {
+    open('Falló: ModerationBlockedError', '');
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText(/Algo falló de nuestro lado/)).toBeInTheDocument();
+    expect(within(alert).getByRole('link', { name: /Escribir a soporte/ })).toBeInTheDocument();
+    expect(screen.queryByText(/no cumple nuestras políticas/)).toBeNull();
+    // The amount returned is right there: the message does not say it a second time.
+    expect(await within(alert).findByText(/Te devolvimos/)).toBeInTheDocument();
+    expect(within(alert).queryByText(/Ya te devolvimos/)).toBeNull();
+  });
+
+  it('creación cobrada y render devuelto: muestra lo que volvió (de la actividad) y no lo dice dos veces', async () => {
+    open('Falló: ModerationBlockedError', '', 'todos-los-estados', 'lucia', (project, db) => {
+      const refund = db.activity.find((entry) => entry.project === project.id && entry.type === 'tokens_refunded');
+      if (!refund) throw new Error('El proyecto sembrado no tiene su devolución en la actividad');
+      // The refund is of a render reservation; the creation was charged.
+      refund.amount = 9;
+      project.cost = { amount: 20, state: 'charged', transaction_id: null };
+    });
+    const alert = await screen.findByRole('alert');
+    expect(await within(alert).findByText(/Te devolvimos/)).toHaveTextContent('Te devolvimos 9 tokens.');
+    expect(within(alert).getByText('Algo falló de nuestro lado. Podés intentarlo de nuevo.')).toBeInTheDocument();
+    expect(within(alert).queryByText(/Ya te devolvimos/)).toBeNull();
+    expect(within(alert).getByRole('link', { name: /Ver en Movimientos/ })).toBeInTheDocument();
   });
 
   it('error de moderación: no dice la categoría y ofrece escribirnos', async () => {
@@ -204,7 +270,10 @@ describe('D1 · Proyecto', () => {
   });
 
   it('borrar: el diálogo avisa que no se devuelve nada y vuelve a Proyectos', async () => {
-    const { user, id } = open('Vlog Mendoza', '');
+    // (The publication of the scenario that is going out has finished: with one uploading, deleting answers 409.)
+    const { user, id } = open('Vlog Mendoza', '', undefined, undefined, (project, db) => {
+      for (const post of db.posts) if (post.clip.project_id === project.id && post.status === 'PROCESSING') post.status = 'PUBLISHED';
+    });
     await user.click(await screen.findByRole('button', { name: /Más acciones: renombrar/ }));
     await user.click(screen.getByRole('menuitem', { name: 'Borrar' }));
     const dialog = await screen.findByRole('alertdialog');
@@ -274,6 +343,33 @@ describe('D3 · Clips', () => {
     expect(screen.queryByRole('link', { name: 'Ver clips' })).toBeNull();
     expect(screen.getByRole('group', { name: 'Filtrar clips por estado' })).toBeInTheDocument();
     expect(within(list).getAllByText('Programado').length).toBeGreaterThan(0);
+  });
+
+  it('con thumbnail_url la tarjeta muestra la miniatura, y al pasar el mouse reproduce preview_url', async () => {
+    const { user } = open('Vlog Mendoza', 'clips', 'estudio-norte', 'lucia', (project) => {
+      const clip = project.clips.find((item) => item.status === 'completed');
+      if (!clip) throw new Error('falta un clip listo');
+      clip.title = 'Clip con miniatura';
+      clip.thumbnail_url = 'https://media.test/videos/clip.jpg';
+      clip.preview_url = 'https://media.test/videos/clip.mp4';
+    });
+    const list = await screen.findByRole('list');
+    const tile = within(list).getByRole('heading', { name: 'Clip con miniatura' }).closest('li');
+    if (!tile) throw new Error('falta la tarjeta');
+    expect(tile.querySelector('img')).toHaveAttribute('src', 'https://media.test/videos/clip.jpg');
+    expect(tile.querySelector('video')).toBeNull();
+    await user.hover(tile);
+    expect(tile.querySelector('video')).toHaveAttribute('src', 'https://media.test/videos/clip.mp4');
+  });
+
+  it('sin miniatura ni preview_url (null) la tarjeta se queda con el dibujo', async () => {
+    const { user } = open('Vlog Mendoza', 'clips', 'estudio-norte');
+    const list = await screen.findByRole('list');
+    const tile = within(list).getAllByRole('listitem')[0];
+    if (!tile) throw new Error('falta la tarjeta');
+    await user.hover(tile);
+    expect(tile.querySelector('img')).toBeNull();
+    expect(tile.querySelector('video')).toBeNull();
   });
 
   it('filtra por estado', async () => {
@@ -397,6 +493,37 @@ describe('D3 · Clips', () => {
     // Nothing else is touched: only the 5 s poll can bring the new state.
     await waitFor(() => expect(screen.queryByText('Renderizando…')).toBeNull(), { timeout: 9000 });
     expect(within(screen.getByRole('list')).getAllByText('Listo')).toHaveLength(6);
+  }, 20_000);
+
+  it('después de publicar, la tarjeta pasa de «Programado» a «Publicado» sola', async () => {
+    // Ensayo 6: Clips said «Listo» after publishing. With the clip's `posts`, its card follows them.
+    let postId = '';
+    open('Charla en la UTN', 'clips', 'estudio-norte', 'lucia', (project, db) => {
+      const clip = project.clips.find((item) => item.status === 'completed' && !db.posts.some((post) => post.video_clip === item.id));
+      const model = db.posts[0];
+      if (!clip || !model) throw new Error('falta un clip listo sin publicaciones');
+      clip.title = 'Recién publicado';
+      // «Publicar ahora» left it in the queue: the simulation sends it a few seconds later.
+      const post = structuredClone(model);
+      Object.assign(post, {
+        id: '00000000-0000-4000-8000-00000000e601', video_clip: clip.id, workspace: project.workspace, platform: 'TIKTOK', status: 'QUEUED',
+        publish_at: new Date().toISOString(), error_log: null, error_code: null, error_message: null, post_url: null,
+        _sim: { startedAt: Date.now() },
+      });
+      post.clip = { ...post.clip, id: clip.id, title: clip.title, project_id: project.id, project_title: project.title };
+      db.posts.push(post);
+      postId = post.id;
+    });
+    const tile = (await screen.findByRole('heading', { name: 'Recién publicado' })).closest('li');
+    if (!tile) throw new Error('falta la tarjeta');
+    expect(within(tile).getByText('Programado')).toBeInTheDocument();
+
+    const db = loadDb();
+    const post = db.posts.find((item) => item.id === postId);
+    if (post?._sim) post._sim.startedAt -= 600_000;
+    saveDb(db);
+    // Nothing else is touched: only the 5 s poll while it goes out can bring the new state.
+    await waitFor(() => expect(within(tile).getByText('Publicado')).toBeInTheDocument(), { timeout: 9000 });
   }, 20_000);
 
   it('borrar un proyecto que está renderizando: el diálogo muestra el motivo del servidor y el proyecto sigue', async () => {
@@ -568,9 +695,127 @@ describe('D1f · Actividad', () => {
     expect(screen.getAllByText(/Creó el proyecto/).length).toBe(1);
     const table = screen.getByRole('table', { name: 'Movimientos de tokens del proyecto' });
     expect(within(table).getByText('Cobrado')).toBeInTheDocument();
-    expect(within(table).getByText('Reservado')).toBeInTheDocument();
+    // The reservation of that charge says it was charged, instead of reading as a second debit.
+    expect(within(table).getByText('Reserva cobrada')).toBeInTheDocument();
+    expect(within(table).queryByText('Reservado')).toBeNull();
     expect(await screen.findByText('Total cobrado')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Ver todos los movimientos del workspace/ })).toHaveAttribute('href', '/uso/movimientos');
+  });
+
+  /** Replaces the activity of the project with the token items of one reservation, as the backend sends them. */
+  const withMovements = (rows: Array<[type: 'tokens_reserved' | 'tokens_charged' | 'tokens_refunded', description: string, amount: number]>, state: 'charged' | 'partially_charged' | 'refunded') =>
+    open('Vlog Mendoza', 'actividad', 'estudio-norte', 'lucia', (project, db) => {
+      db.activity = db.activity.filter((entry) => entry.project !== project.id);
+      rows.forEach(([type, description, amount], index) =>
+        db.activity.unshift({ project: project.id, actor: null, id: `00000000-0000-4000-8000-00000000a00${index}`, type, created_at: `2026-11-27T10:0${index}:00Z`, description, amount, reservation_state: state }),
+      );
+    });
+  /** [concept, badge, amount as shown] of each row of the table, newest first. */
+  const tableRows = async () => {
+    const table = await screen.findByRole('table', { name: 'Movimientos de tokens del proyecto' });
+    return within(table)
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => {
+        const cells = within(row).getAllByRole('cell');
+        return [cells[1]?.querySelector('span')?.textContent, cells[2]?.textContent, cells[3]?.textContent];
+      });
+  };
+  /** [text of the event, badge and amount] of each event of the timeline, newest first. */
+  const timeline = () => {
+    const feed = screen.getByRole('heading', { name: 'Actividad', level: 2 }).closest('section');
+    if (!feed) throw new Error('sin la actividad');
+    return within(feed)
+      .getAllByRole('listitem')
+      .map((event) => [...event.querySelectorAll('p')].map((p) => p.textContent?.replace(/\s+/g, ' ').trim()));
+  };
+
+  it('reserva cobrada entera: la reserva y el cobro se leen como un solo cobro', async () => {
+    withMovements(
+      [
+        ['tokens_reserved', 'Reserva por el render', -18],
+        ['tokens_charged', 'Cobro del render', -18],
+      ],
+      'charged',
+    );
+    expect(await tableRows()).toEqual([
+      ['Cobro del render', 'Cobrado', '−18'],
+      ['Reserva por el render', 'Reserva cobrada', '18'],
+    ]);
+    expect(screen.getByText('Ya cobrada: es el mismo monto del cobro, no otro.')).toBeInTheDocument();
+    expect(timeline()).toEqual([
+      ['OneCreator · Cobro del render', 'Cobrado −18 tokens'],
+      ['OneCreator · Reserva por el render', 'Reserva cobrada 18 tokens'],
+    ]);
+  });
+
+  it('reserva devuelta: la reserva sigue con su signo, no queda un «+20» suelto', async () => {
+    withMovements(
+      [
+        ['tokens_reserved', 'Reserva por el procesamiento', -20],
+        ['tokens_refunded', 'Devolución de la reserva', 20],
+      ],
+      'refunded',
+    );
+    expect(await tableRows()).toEqual([
+      ['Devolución de la reserva', 'Devuelto', '+20'],
+      ['Reserva por el procesamiento', 'Reserva devuelta', '−20'],
+    ]);
+    expect(timeline()).toEqual([
+      ['OneCreator · Devolución de la reserva', 'Devuelto +20 tokens'],
+      ['OneCreator · Reserva por el procesamiento', 'Reserva devuelta −20 tokens'],
+    ]);
+  });
+
+  it('reserva cobrada en parte: el único monto con signo es lo que bajó el saldo', async () => {
+    withMovements(
+      [
+        ['tokens_reserved', 'Reserva por el render', -12],
+        ['tokens_charged', 'Cobro del render', -8],
+        ['tokens_refunded', 'Devolución por los clips que no se generaron', 4],
+      ],
+      'partially_charged',
+    );
+    expect(await tableRows()).toEqual([
+      ['Devolución por los clips que no se generaron', 'No cobrado', '4'],
+      ['Cobro del render', 'Cobrado', '−8'],
+      ['Reserva por el render', 'Reserva cobrada en parte', '12'],
+    ]);
+    expect(screen.getByText('Lo que sobró de la reserva: no se cobró.')).toBeInTheDocument();
+    expect(timeline()).toEqual([
+      ['OneCreator · Devolución por los clips que no se generaron', 'No cobrado 4 tokens'],
+      ['OneCreator · Cobro del render', 'Cobrado −8 tokens'],
+      ['OneCreator · Reserva por el render', 'Reserva cobrada en parte 12 tokens'],
+    ]);
+  });
+
+  it('sin costo de creación pero con el cobro de un render, no dice que no tiene costo', async () => {
+    open('Vlog Mendoza', 'actividad', 'estudio-norte', 'lucia', (project, db) => {
+      // A [DEMO] project after approving its review: nothing was charged to create it, and its render was.
+      project.cost = null;
+      const base = { project: project.id, actor: null };
+      db.activity = db.activity.filter((entry) => entry.project !== project.id);
+      db.activity.unshift(
+        { ...base, id: '00000000-0000-4000-8000-00000000a001', type: 'tokens_reserved', created_at: '2026-11-27T10:00:00Z', description: 'Reserva por el render', amount: -18, reservation_state: 'charged' },
+        { ...base, id: '00000000-0000-4000-8000-00000000a002', type: 'tokens_charged', created_at: '2026-11-27T10:02:00Z', description: 'Cobro del render', amount: -18 },
+      );
+    });
+    const how = (await screen.findByRole('heading', { name: 'Cómo se calculó' })).closest('section');
+    if (!how) throw new Error('sin la tarjeta');
+    expect(await within(how).findByText('Total cobrado')).toBeInTheDocument();
+    expect(within(how).getByText('Cobro del render')).toBeInTheDocument();
+    expect(within(how).getByText('18 tokens')).toBeInTheDocument();
+    expect(within(how).getByText(/Crear este proyecto no tuvo costo/)).toBeInTheDocument();
+    expect(screen.queryByText('Este proyecto no tiene un costo asociado.')).toBeNull();
+  });
+
+  it('sin costo y sin movimientos, dice que no tiene un costo asociado', async () => {
+    open('Vlog Mendoza', 'actividad', 'estudio-norte', 'lucia', (project, db) => {
+      project.cost = null;
+      db.activity = db.activity.filter((entry) => entry.project !== project.id || entry.amount === null);
+    });
+    expect(await screen.findByText('Este proyecto no tiene un costo asociado.')).toBeInTheDocument();
+    expect(screen.getByText('Este proyecto todavía no movió tokens.')).toBeInTheDocument();
   });
 
   it('un proyecto fallido muestra la devolución', async () => {
@@ -710,5 +955,78 @@ describe('D5 · Resultado del video completo', () => {
   it('un proyecto de clips no tiene Resultado: va a Clips', async () => {
     const { id } = open('Vlog Mendoza', 'resultado', 'estudio-norte');
     await waitFor(() => expect(nav.replace).toHaveBeenCalledWith(`/proyectos/${id}/clips`));
+  });
+});
+
+describe('Brand kit del proyecto: se guarda, todavía no se aplica, y cambiarlo es gratis', () => {
+  /** Every request the screen sends from now on, as `METHOD path`. */
+  function recordRequests() {
+    const sent: string[] = [];
+    server.events.on('request:start', ({ request }) => {
+      sent.push(`${request.method} ${new URL(request.url).pathname}`);
+    });
+    return sent;
+  }
+  const balanceOf = () => loadDb().wallets.map((wallet) => [wallet.available_balance, wallet.reserved_balance]);
+
+  it('D5: los detalles avisan que no se aplica y cambiarlo se guarda sin diálogo de costo ni render', async () => {
+    const { user, id } = open('Tutorial de Notion', 'resultado', 'estudio-norte');
+    const details = await screen.findByRole('region', { name: 'Detalles' });
+    expect(within(details).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    const movements = loadDb().transactions.length;
+    const balances = balanceOf();
+    const sent = recordRequests();
+
+    await user.click(within(details).getByRole('button', { name: 'Cambiar el brand kit' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Cambiar el brand kit' });
+    expect(within(dialog).getByText(BRAND_KIT_FREE)).toBeInTheDocument();
+    expect(within(dialog).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    await user.selectOptions(within(dialog).getByLabelText('Brand kit'), await within(dialog).findByRole('option', { name: 'Gaming nocturno' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByText('Brand kit guardado. No se cobró nada.')).toBeInTheDocument();
+    expect(await within(details).findByRole('link', { name: 'Gaming nocturno' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('Total')).toBeNull();
+    expect(sent.filter((line) => !line.startsWith('GET '))).toEqual([`PATCH /api/v1/projects/${id}/`]);
+    expect(loadDb().transactions).toHaveLength(movements);
+    expect(balanceOf()).toEqual(balances);
+    expect(screen.queryByText('Estamos editando tu video…')).toBeNull();
+  });
+
+  it('D1: la configuración aplicada avisa que el brand kit no se aplica y se puede quitar gratis', async () => {
+    const { user, id } = open('Vlog Mendoza', '', 'estudio-norte');
+    const config = await screen.findByRole('region', { name: 'Configuración aplicada' });
+    expect(within(config).getByText('Estudio Norte')).toBeInTheDocument();
+    expect(within(config).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    const movements = loadDb().transactions.length;
+    const sent = recordRequests();
+
+    await user.click(within(config).getByRole('button', { name: 'Cambiar el brand kit' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Cambiar el brand kit' });
+    await user.selectOptions(within(dialog).getByLabelText('Brand kit'), 'Sin brand kit');
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByText('El proyecto quedó sin brand kit.')).toBeInTheDocument();
+    expect(await within(config).findByText('Sin brand kit')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(sent.filter((line) => !line.startsWith('GET '))).toEqual([`PATCH /api/v1/projects/${id}/`]);
+    expect(loadDb().transactions).toHaveLength(movements);
+    expect(loadDb().projects.find((item) => item.id === id)?.brand_kit).toBeNull();
+  });
+
+  it('volver a renderizar con otro estilo dice que el brand kit no cambia el video', async () => {
+    const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte');
+    await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
+    const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
+    expect(within(style).getByText(BRAND_KIT_RERENDER_NOTE)).toBeInTheDocument();
+    expect(within(style).queryByLabelText('Brand kit')).toBeNull();
+  });
+
+  it('un Lector ve el aviso pero no puede cambiarlo', async () => {
+    open('Tutorial de Notion', 'resultado', 'rol-lector', 'diego');
+    const details = await screen.findByRole('region', { name: 'Detalles' });
+    expect(within(details).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    expect(within(details).getByRole('button', { name: 'Cambiar el brand kit' })).toHaveAttribute('aria-disabled', 'true');
   });
 });

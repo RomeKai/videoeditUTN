@@ -5,6 +5,28 @@ from django.core.validators import RegexValidator
 from django.utils.translation import gettext_lazy as _
 
 # --- 1. BRAND KIT ---
+def _kit_file_path(folder, instance, filename):
+    """
+    Each kit keeps its files in a folder of its own, so a file keeps the name
+    it was uploaded with: two kits with a «logo.png» never make the storage
+    add a suffix. Files stored before this (``assets/logos/logo.png``) stay
+    where they are.
+    """
+    return f"{folder}/{instance.pk}/{filename}"
+
+
+def kit_font_path(instance, filename):
+    return _kit_file_path('assets/fonts', instance, filename)
+
+
+def kit_logo_path(instance, filename):
+    return _kit_file_path('assets/logos', instance, filename)
+
+
+def kit_video_path(instance, filename):
+    return _kit_file_path('assets/videos', instance, filename)
+
+
 class BrandKit(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     workspace = models.ForeignKey('users.Workspace', on_delete=models.CASCADE, related_name='brand_kits')
@@ -14,20 +36,32 @@ class BrandKit(models.Model):
     description = models.TextField(blank=True)
     
     # Fuentes y Colores
-    primary_font = models.FileField(upload_to='assets/fonts/', null=True, blank=True)
-    secondary_font = models.FileField(upload_to='assets/fonts/', null=True, blank=True)
+    primary_font = models.FileField(upload_to=kit_font_path, null=True, blank=True)
+    secondary_font = models.FileField(upload_to=kit_font_path, null=True, blank=True)
     
     primary_color = models.CharField(max_length=7, default="#FFFFFF") # Hex
     secondary_color = models.CharField(max_length=7, default="#000000")
     accent_color = models.CharField(max_length=7, default="#FFFF00")
 
     # Assets Gráficos
-    watermark_logo = models.ImageField(upload_to='assets/logos/', null=True, blank=True)
-    intro_video = models.FileField(upload_to='assets/videos/', null=True, blank=True)
-    outro_video = models.FileField(upload_to='assets/videos/', null=True, blank=True)
+    watermark_logo = models.ImageField(upload_to=kit_logo_path, null=True, blank=True)
+    intro_video = models.FileField(upload_to=kit_video_path, null=True, blank=True)
+    outro_video = models.FileField(upload_to=kit_video_path, null=True, blank=True)
     
     is_default = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            # One default per workspace at most (none is valid). The views keep
+            # it with a lock (BrandKitViewSet._save_one_default); this is the
+            # last line against any other writer.
+            models.UniqueConstraint(
+                fields=['workspace'],
+                condition=models.Q(is_default=True),
+                name='one_default_brand_kit_per_workspace',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.workspace.name})"
@@ -217,10 +251,21 @@ class VideoClip(models.Model):
     title = models.CharField(max_length=255)
     # Mantener s3_object_key por compatibilidad con r2_key
     s3_object_key = models.CharField(max_length=1024, blank=True, null=True, verbose_name="R2/S3 Key")
+    # One frame of the rendered file (a JPEG next to it), made at the end of
+    # the render, best effort: None when there is no render or it could not
+    # be made (services/clip_media.py). It goes with the file it shows.
+    thumbnail_object_key = models.CharField(max_length=1024, blank=True, null=True, editable=False)
     
     start_time = models.FloatField()
     end_time = models.FloatField()
-    
+    # The trim of the file in s3_object_key: written with it when a render saves it
+    # (RenderEngine.render_clip), so it always describes that file. A trim saved without
+    # rendering («Guardar» in the editor, views_clips.ClipDetailView) leaves it as it was,
+    # and the clip does not go out until it is rendered again (scheduled_posts.render_outdated).
+    # None: a file rendered before these columns, whose trim is taken as the saved one.
+    rendered_start_time = models.FloatField(null=True, blank=True, editable=False)
+    rendered_end_time = models.FloatField(null=True, blank=True, editable=False)
+
     virality_score = models.IntegerField(default=0)
     ai_reasoning = models.TextField(blank=True)
     
@@ -309,10 +354,41 @@ class ScheduledPost(models.Model):
     # shows in its place until the user writes their own text.
     caption = models.TextField(blank=True, default='')
     hashtags = models.JSONField(default=list, blank=True)
-    # Link to the post once published.
+    # The user emptied that part over the AI's (a PATCH with `caption: ""` or `hashtags: []` while
+    # the post had the AI's): it goes out empty, as the API showed it, never with the AI's
+    # (rehearsal 8). An empty part saved before any AI text keeps meaning "the AI's". Set by
+    # services/scheduled_posts.update_post; a «Regenerar» that replaces the user's text clears it.
+    # db_default: a worker of the previous release inserts posts without the columns during a deploy.
+    caption_cleared = models.BooleanField(default=False, db_default=False, editable=False)
+    hashtags_cleared = models.BooleanField(default=False, db_default=False, editable=False)
+    # Link to the post once published; null while the network still processes it (TikTok).
     post_url = models.URLField(max_length=500, null=True, blank=True)
+    # The post's id at the publishing provider (Ayrshare's post id), once it accepted it.
+    external_id = models.CharField(max_length=255, null=True, blank=True)
+    # Version of the idempotency key the publisher sends (apps.integrations.social.idempotency_key).
+    # Moves only when the key can no longer publish: the user's "Reintentar" (services/scheduled_posts.py
+    # retry_post), or a definitive answer that nothing went out. The worker's own retries keep it, so the
+    # provider refuses a second copy of an attempt that did reach it. db_default: a worker of the previous
+    # release inserts posts without the column during a deploy.
+    publish_key_version = models.PositiveIntegerField(default=0, db_default=0, editable=False)
+    # The current key went to the provider without a clear answer yet (set before each attempt, cleared
+    # by a clear one): an attempt with it may have published. While set, the worker never changes the
+    # key, and a refusal or running out of retries is an unknown outcome, never "try again".
+    publish_key_unclear = models.BooleanField(default=False, db_default=False, editable=False)
+    # Retries stick to the same route. A lost response must never lead to
+    # another upload through a different provider.
+    publish_route = models.CharField(max_length=12, default='', db_default='', editable=False)
     # TikTok direct-post options (privacy_level, allow_comment, ...); null for other platforms.
     tiktok = models.JSONField(null=True, blank=True)
+    # When the API asked for the AI text (a post created with SEO, or "Regenerar"),
+    # until process_video_seo stores it or fails: the API shows `seo_status:
+    # "pending"` meanwhile, over the previous text (services/scheduled_posts.py).
+    seo_requested_at = models.DateTimeField(null=True, blank=True, editable=False)
+    # When the user last saved `caption` or `hashtags` through the API (a PATCH, or created with
+    # them and an AI text request: the request's own time). A "Regenerar" replaces that text only
+    # if it was asked for after it (process_video_seo), and the post waits for it meanwhile
+    # (services/scheduled_posts.waits_for_ai_text).
+    text_edited_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -321,10 +397,55 @@ class ScheduledPost(models.Model):
         ordering = ['publish_at']
         indexes = [
             models.Index(fields=['status', 'publish_at']),
+            # The posts whose AI text is on its way, a few rows: fail_lost_ai_texts reads them on every
+            # beat run and after every write that leaves a post due (services/scheduled_posts.py).
+            models.Index(
+                fields=['seo_requested_at'], name='post_seo_requested_idx',
+                condition=models.Q(seo_requested_at__isnull=False),
+            ),
         ]
 
     def __str__(self):
         return f"{self.platform} @ {self.publish_at}"
+
+    # What goes out. The one rule the API (ScheduledPostSerializer) and the publisher
+    # (upload_to_social_network) share: the user's text, or else the AI's, each part on its own.
+    # A part the user emptied over the AI's (`*_cleared`) is theirs: it goes out empty.
+    def caption_to_publish(self):
+        if self.caption or self.caption_cleared:
+            return self.caption
+        return self.generated_caption or ''
+
+    def hashtags_to_publish(self):
+        if self.hashtags or self.hashtags_cleared:
+            return self.hashtags
+        return self.generated_hashtags or []
+
+
+class PostIdempotencyKey(models.Model):
+    """
+    The `Idempotency-Key` of a POST /scheduled-posts/ (or /bulk/) that created
+    posts: a request that repeats it in the same workspace gets those posts
+    back and creates nothing (contract `social.createPost`). Claimed at the
+    start of the request's transaction, so a concurrent copy waits on the
+    unique index and then answers with what the first one created.
+    """
+    id = models.BigAutoField(primary_key=True)
+    workspace = models.ForeignKey('users.Workspace', on_delete=models.CASCADE, related_name='+')
+    key = models.CharField(max_length=255)
+    # sha256 of the endpoint and the body: the same key with another body is a 409.
+    fingerprint = models.CharField(max_length=64)
+    post_ids = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['workspace', 'key'], name='one_post_request_per_key'),
+        ]
+        indexes = [models.Index(fields=['workspace', 'created_at'], name='post_idem_ws_created_idx')]
+
+    def __str__(self):
+        return f"Idempotency-Key de publicaciones ({self.workspace_id})"
 
 
 class AIUsageRecord(models.Model):

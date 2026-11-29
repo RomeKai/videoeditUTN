@@ -14,7 +14,7 @@ import { PLAN_IDS } from '@/api/mocks/seed';
 import { keys } from '@/api/query';
 import { loadDb } from '@/api/mocks/state';
 import { appQueryClient, editDb, freshQueryClient, renderScreen as renderInApp, signIn } from '@/testing';
-import { ClipEditorScreen, PROJECT_RENDERING_MESSAGE } from './ClipEditorScreen';
+import { ClipEditorScreen, POSTS_PENDING_MESSAGE, PROJECT_RENDERING_MESSAGE } from './ClipEditorScreen';
 import { ReviewScreen } from './ReviewScreen';
 import { toggleWord } from './components/TranscriptPanel';
 import { formatEdge } from './lib/time';
@@ -96,6 +96,18 @@ describe('D2 · Revisión de clips', () => {
     await waitFor(() => expect(bar()).toHaveTextContent('5 clips seleccionados'));
     await waitFor(() => expect(bar()).toHaveTextContent(/− 10 % del plan Pro/));
     expect(screen.getByRole('button', { name: 'Renderizar 5 clips' })).toBeEnabled();
+  });
+
+  it('al abrir, el reproductor está en el inicio del clip elegido y el contador lo dice (tiempos del video completo)', async () => {
+    renderScreen(<ReviewScreen projectId={REVIEW} />);
+    const player = await screen.findByRole('group', { name: /^Reproductor:/ });
+    // The clip the review opens on does not start at zero: its start is what "Inicio" shows.
+    const start = (screen.getByRole<HTMLInputElement>('textbox', { name: /Inicio/ }).value.split(',')[0] ?? '');
+    expect(start).toMatch(/^\d\d:\d\d$/);
+    expect(start).not.toBe('00:00');
+    // "Solo el clip": the counter runs from the clip's start to its end, in times of the whole video.
+    expect(player.querySelector('.timecode')).toHaveTextContent(new RegExp(`^${start} / \\d\\d:\\d\\d$`));
+    expect(within(player).getByRole('slider', { name: 'Posición' })).toHaveAttribute('aria-valuetext', start);
   });
 
   it('incluir y excluir cambia el resumen, también con el teclado', async () => {
@@ -346,6 +358,24 @@ describe('D2 · Revisión de clips', () => {
     expect(screen.queryByRole('group', { name: 'Acciones para la selección' })).not.toBeInTheDocument();
   });
 
+  it('con varias palabras seleccionadas con el mouse, Espacio desmarca la enfocada y no mueve el video ni la página', async () => {
+    renderScreen(<ReviewScreen projectId={REVIEW} />);
+    const text = await screen.findByRole('group', { name: /^Texto de la transcripción/ });
+    const selected = () => Array.from(text.querySelectorAll('[role="option"][aria-selected="true"]')).map((word) => Number(word.getAttribute('data-w')));
+    const player = screen.getByRole('group', { name: /^Reproductor:/ });
+    const position = () => within(player).getByRole('slider', { name: 'Posición' }).getAttribute('aria-valuetext');
+    const before = position();
+    selectWords(3, 6);
+    await waitFor(() => expect(selected()).toEqual([3, 4, 5, 6]));
+    const last = text.querySelector('[data-w="6"]') as HTMLElement;
+    last.focus();
+    // keyDown answers false when the key was taken (preventDefault): the page does not scroll.
+    expect(fireEvent.keyDown(last, { key: ' ' })).toBe(false);
+    expect(selected()).toEqual([3, 4, 5]);
+    expect(position()).toBe(before);
+    expect(within(player).queryByRole('button', { name: 'Pausar' })).not.toBeInTheDocument();
+  });
+
   it('toggleWord mantiene la selección en un solo tramo', () => {
     expect(toggleWord(null, 4)).toEqual({ from: 4, to: 4 });
     expect(toggleWord({ from: 4, to: 4 }, 4)).toBeNull();
@@ -386,7 +416,10 @@ describe('D2 · Revisión de clips', () => {
     );
     void view.queryClient.invalidateQueries({ queryKey: keys.projects.paperEdit(REVIEW) });
     await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
-    // The reason is one hover (or one Tab) away, and clicking does nothing meanwhile.
+    // The reason is on screen, next to the cost, without hovering or focusing anything…
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    expect(within(bar()).getByText('Actualizando la revisión…')).toBeVisible();
+    // …and on the button for whoever hovers or reaches it with Tab. Clicking does nothing meanwhile.
     await user.hover(button);
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Actualizando la revisión…');
     expect(button).toHaveAccessibleDescription('Actualizando la revisión…');
@@ -395,6 +428,7 @@ describe('D2 · Revisión de clips', () => {
 
     answer();
     await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+    expect(within(bar()).queryByText('Actualizando la revisión…')).not.toBeInTheDocument();
     await user.click(button);
     expect(await screen.findByRole('dialog', { name: 'Renderizar 5 clips' })).toBeInTheDocument();
   });
@@ -682,6 +716,25 @@ describe('D4 · Editor de clip', () => {
     await waitFor(() => expect(loadDb().transactions.find((item) => item.description === `Reintento de clip: ${failed.title}`)?.status).toBe('RESERVED'));
   });
 
+  it('el reproductor muestra el render del clip cuando el backend manda preview_url', async () => {
+    editDb((db) => {
+      const clip = db.projects.find((entry) => entry.id === READY)?.clips.find((entry) => entry.id === CLIP);
+      if (!clip) throw new Error('falta el clip');
+      clip.preview_url = 'https://media.test/videos/clip.mp4?X-Amz-Expires=3600';
+    });
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const player = await screen.findByRole('group', { name: /^Reproductor: / });
+    await waitFor(() => expect(player.querySelector('video')).toHaveAttribute('src', 'https://media.test/videos/clip.mp4?X-Amz-Expires=3600'));
+  });
+
+  it('sin preview_url (null) el reproductor se queda con el dibujo y no arma un video', async () => {
+    expect(stored()?.preview_url).toBeNull();
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const player = await screen.findByRole('group', { name: /^Reproductor: / });
+    await screen.findByRole('region', { name: 'Recorte del clip' });
+    expect(player.querySelector('video')).toBeNull();
+  });
+
   it('un clip en cola de un render pago (draft con render_queued) se muestra renderizando, no como sugerido', async () => {
     editDb((db) => {
       const item = db.projects.find((entry) => entry.id === READY);
@@ -785,6 +838,26 @@ describe('D4 · Editor de clip', () => {
       if (target) target.status = 'completed';
     });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Mover el inicio 0,5 segundos antes' })).not.toHaveAttribute('aria-disabled'), { timeout: 15_000 });
+    expect(screen.getByText('Cambios sin guardar')).toBeInTheDocument();
+  });
+
+  it('un clip con una publicación programada no cambia su recorte: lo dice y deja el editor abierto con el borrador', async () => {
+    editDb((db) => {
+      const post = db.posts[0];
+      if (post) {
+        post.video_clip = CLIP;
+        post.status = 'SCHEDULED';
+      }
+    });
+    const user = userEvent.setup();
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const before = stored()?.start_time;
+    await user.click(await screen.findByRole('button', { name: 'Mover el inicio 0,5 segundos antes' }));
+    await user.click(await screen.findByRole('button', { name: 'Guardar y ver vista previa' }));
+    expect(await screen.findByText(POSTS_PENDING_MESSAGE)).toBeInTheDocument();
+    expect(stored()?.start_time).toBe(before);
+    // Nothing is rendering: the trim stays editable, with the draft.
+    expect(screen.getByRole('button', { name: 'Mover el inicio 0,5 segundos antes' })).not.toHaveAttribute('aria-disabled');
     expect(screen.getByText('Cambios sin guardar')).toBeInTheDocument();
   });
 
@@ -911,6 +984,22 @@ describe('mocks de clips: reglas mientras se renderiza y por plan', () => {
     expect(error.status).toBe(409);
     expect(error.code).toBe('project_rendering');
     expect((await fail(apiCall(clips.renderClip, { params: { id } }))).code).toBe('project_rendering');
+  });
+
+  it('PATCH del recorte de un clip con una publicación programada: 409 posts_pending; el título cambia igual', async () => {
+    signIn('estudio-norte');
+    const id = clipOf(5, 1);
+    editDb((db) => {
+      const post = db.posts[0];
+      if (post) {
+        post.video_clip = id;
+        post.status = 'SCHEDULED';
+      }
+    });
+    const renamed = await apiCall(clips.updateClip, { params: { id }, body: { title: 'Otro título' } });
+    expect(renamed.title).toBe('Otro título');
+    const error = await fail(apiCall(clips.updateClip, { params: { id }, body: { start_time: renamed.start_time + 1 } }));
+    expect([error.status, error.code]).toEqual([409, 'posts_pending']);
   });
 
   it('render de un clip en una resolución que el plan no permite: 403 de precios', async () => {

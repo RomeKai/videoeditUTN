@@ -56,9 +56,9 @@ git checkout -b feature/<tu-nombre>/<descripcion-breve>
 # Levantar toda la infraestructura con un solo comando
 docker compose up -d
 
-# Verificar que los 4 servicios están corriendo
+# Verificar que los 5 servicios están corriendo
 docker compose ps
-# Esperado: db, redis, web (port 8001), worker — todos "Up"
+# Esperado: db, redis, web (port 8001), worker, beat — todos "Up"
 
 # Correr migraciones (solo la primera vez)
 docker compose exec web python manage.py migrate
@@ -154,9 +154,13 @@ python -m pytest \
   --junitxml=test-results.xml
 
 DJANGO_SETTINGS_MODULE=backend.settings.prod \
-SECRET_KEY=ci-only-not-a-secret \
+SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')" \
 ALLOWED_HOSTS=localhost \
 CORS_ALLOWED_ORIGINS=https://example.invalid \
+NUM_PROXIES=0 \
+FRONTEND_URL=https://example.invalid \
+DEFAULT_FROM_EMAIL=no-reply@example.invalid \
+EMAIL_HOST=smtp.example.invalid \
 python manage.py check --deploy
 ```
 

@@ -1,13 +1,15 @@
-import type { UploadErrorCode } from '@/api/contracts/projects';
+import { UploadTooLargeBody, type UploadErrorCode } from '@/api/contracts/projects';
 import { ApiError, NetworkError } from '@/api/errors';
 import { formatMinutes } from './format';
 
 const MODERATION = 'No podemos procesar este video porque su contenido no cumple nuestras políticas. Si creés que es un error, escribinos.';
 const GENERIC = 'Algo falló de nuestro lado. Ya te devolvimos los tokens; podés intentarlo de nuevo.';
+const INGESTION_STUCK = 'El proceso se trabó y te devolvimos los tokens. Podés intentarlo de nuevo.';
 
 const PIPELINE_MESSAGES: Record<string, string> = {
+  // Only the content itself. `ModerationBlockedError` is ours (the moderation key or its quota): it gets the
+  // generic message, never a text that blames the video (back/apps/core/security.py).
   UnsafeContentError: MODERATION,
-  ModerationBlockedError: MODERATION,
   CapacityTimeoutError: 'Hay mucha demanda en este momento y no pudimos procesar tu video. Volvé a intentarlo en unos minutos.',
   AINoSpeechDetectedError: 'No encontramos voz en el video. OneCreator elige clips a partir de lo que se dice.',
   AIEmptySelectionError: 'No encontramos momentos que funcionen como clips. Probá con otro video o cambiá el criterio.',
@@ -24,23 +26,40 @@ const PIPELINE_MESSAGES: Record<string, string> = {
   // Over the app's limit (AI_UPLOAD_MAX_DURATION_SECONDS, 3 h): no plan would take it.
   LinkTooLongForAppError: 'El video del link dura más de 3 horas, el máximo que acepta OneCreator. Probá con uno más corto.',
   LinkTooLargeError: 'El video del link pesa más de lo que podemos descargar. Probá con una versión más liviana o subí el archivo.',
+  // Not in map §4 yet: the ingestion made no progress and recover_stuck_renders returned the reservation (it can be re-dispatched).
+  IngestionStuck: INGESTION_STUCK,
 };
 
-/** `pipeline_error_code` (class name of the exception) → message for the user (map §4). Unknown codes get the generic one. */
-export function pipelineErrorMessage(code: string | null | undefined): string {
-  return (code && PIPELINE_MESSAGES[code]) || GENERIC;
+/**
+ * The same messages without "te devolvimos los tokens", for a box that already says how many came back
+ * ("Te devolvimos 6,30 tokens"): the sentence is not said twice.
+ */
+const WITHOUT_REFUND: Record<string, string> = {
+  [GENERIC]: 'Algo falló de nuestro lado. Podés intentarlo de nuevo.',
+  [INGESTION_STUCK]: 'El proceso se trabó. Podés intentarlo de nuevo.',
+};
+
+/**
+ * `pipeline_error_code` (class name of the exception) → message for the user (map §4). Unknown codes get the
+ * generic one. `refundShown`: the amount returned is shown next to it, so the message does not repeat it.
+ */
+export function pipelineErrorMessage(code: string | null | undefined, { refundShown = false }: { refundShown?: boolean } = {}): string {
+  const message = (code && PIPELINE_MESSAGES[code]) || GENERIC;
+  return (refundShown && WITHOUT_REFUND[message]) || message;
 }
 
-/** True when the project was stopped by moderation: opens dialog D5 (never says which category). */
+/**
+ * True when moderation stopped the project because of its content: opens dialog D5 (never says which category).
+ * `ModerationBlockedError` is not that: the moderation service could not be used, whatever the video says.
+ */
 export function isModerationError(code: string | null | undefined): boolean {
-  return code === 'UnsafeContentError' || code === 'ModerationBlockedError';
+  return code === 'UnsafeContentError';
 }
 
 /** Short titles for the red box of a failed project. */
 export function pipelineErrorTitle(code: string | null | undefined): string {
   switch (code) {
     case 'UnsafeContentError':
-    case 'ModerationBlockedError':
       return 'No podemos procesar este video';
     case 'CapacityTimeoutError':
       return 'Hay mucha demanda';
@@ -62,6 +81,8 @@ export function pipelineErrorTitle(code: string | null | undefined): string {
       return 'El video del link dura más de 3 horas';
     case 'LinkTooLargeError':
       return 'El video del link es muy pesado';
+    case 'IngestionStuck':
+      return 'El proceso se trabó';
     default:
       return 'Algo falló de nuestro lado';
   }
@@ -111,6 +132,17 @@ export function uploadErrorCode(error: unknown): UploadErrorCode | null {
   return null;
 }
 
+/**
+ * The upload was over the size cap (map §4 · `file_too_large`): a 413 with the backend's body
+ * (back/apps/core/upload_limits.py), whose `limit_bytes` comes back, or a 413 of the proxy in front,
+ * without it (`{}`). Null for any other error.
+ */
+export function uploadTooLarge(error: unknown): { limitBytes?: number } | null {
+  if (!(error instanceof ApiError) || error.status !== 413) return null;
+  const body = UploadTooLargeBody.safeParse(error.data);
+  return body.success ? { limitBytes: body.data.limit_bytes } : {};
+}
+
 /** The notice of the review when "Renderizar sin revisar" could not be paid (map C1 · `metadata.auto_render_skipped`). */
 export function autoRenderSkippedMessage(reason: 'insufficient_funds' | 'plan_limit' | undefined): { title: string; text: string } | null {
   if (!reason) return null;
@@ -120,7 +152,7 @@ export function autoRenderSkippedMessage(reason: 'insufficient_funds' | 'plan_li
   };
 }
 
-export type PlanLimitKind = 'duration' | 'resolution' | 'seo' | 'scheduling' | 'crossposting' | 'seats' | 'unknown';
+export type PlanLimitKind = 'duration' | 'resolution' | 'seo' | 'scheduling' | 'crossposting' | 'social' | 'seats' | 'unknown';
 
 /** Which limit a plan message of PricingEngine talks about. */
 function limitFromText(text: string): PlanLimitKind {
@@ -139,6 +171,7 @@ export function planLimitKind(error: unknown): PlanLimitKind {
   const code = error.code;
   if (code === 'duration' || code === 'resolution' || code === 'seo' || code === 'scheduling' || code === 'crossposting') return code;
   if (code === 'seats_exceeded') return 'seats';
+  if (code === 'social_accounts') return 'social';
   return limitFromText(error.message);
 }
 
@@ -248,7 +281,7 @@ export function fieldError(error: unknown, field: string): string | undefined {
 /** The sentences of a role 403 (back/apps/core/permissions.py · DENIED and EDITOR_DELETE_DENIED). */
 const ROLE_DENIED = /^(Con el rol \S+ podés ver|Solo el dueño|Como Editor solo podés)/;
 
-/** For a write that timed out (`NetworkError.outcomeUnknown`). The data it could have changed is read again by the query client. */
+/** For a write that timed out or was answered by a gateway (`isOutcomeUnknown`). The data it could have changed is read again by the query client. */
 export const OUTCOME_UNKNOWN_MESSAGE = 'No recibimos la respuesta. Puede que se haya hecho igual: revisá antes de probar de nuevo.';
 
 /** A sentence for any error, for toasts and inline banners. Never leaks raw backend text for 5xx, nor untranslated English. */
@@ -256,6 +289,10 @@ export function errorMessage(error: unknown, fallback = 'Algo falló de nuestro 
   // A write that got no answer may have been done: "try again" would be the wrong advice.
   if (error instanceof NetworkError) return error.outcomeUnknown ? OUTCOME_UNKNOWN_MESSAGE : 'No pudimos conectar';
   if (error instanceof ApiError) {
+    // A gateway's 502/503/504 on a write: the backend may have done it, so the screen's "probá de nuevo" would be wrong too.
+    if (error.outcomeUnknown) return OUTCOME_UNKNOWN_MESSAGE;
+    // 501: something this server does not offer yet (payments without a provider) says so in Spanish.
+    if (error.status === 501 && isSpanish(error.message)) return repairEncoding(error.message);
     if (error.status >= 500) return fallback;
     if (error.status === 402) return 'No te alcanza el saldo';
     if (error.isPlanLimit) return 'Tu plan no incluye esto.';

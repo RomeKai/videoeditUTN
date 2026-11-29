@@ -88,8 +88,21 @@ export const KNOWN_PIPELINE_ERROR_CODES = [
   'LinkTooLongForAppError',
   /** The linked video's file is larger than LINK_DOWNLOAD_MAX_BYTES. Not retried. */
   'LinkTooLargeError',
+  /** The ingestion made no progress (its message was lost or its worker died) and recover_stuck_renders failed it and returned its reservation (tasks/render_recovery.py). It can be re-dispatched: it reserves again and runs. */
+  'IngestionStuck',
 ] as const;
 export type KnownPipelineErrorCode = (typeof KNOWN_PIPELINE_ERROR_CODES)[number];
+
+/** `code` of the 413 of a file over MAX_UPLOAD_BYTES (back/apps/core/upload_limits.py). */
+export const FILE_TOO_LARGE_CODE = 'file_too_large';
+/** Body of that 413. A proxy in front of the backend may answer a 413 of its own, without it. */
+export const UploadTooLargeBody = z.object({
+  error: z.string(),
+  code: z.literal(FILE_TOO_LARGE_CODE),
+  /** MAX_UPLOAD_BYTES, the `upload_max_size_bytes` of GET /pricing/. */
+  limit_bytes: z.number().int().positive(),
+});
+export type UploadTooLargeBody = z.infer<typeof UploadTooLargeBody>;
 
 /** InvalidUploadError.code (services/media_validation.py). */
 export const UPLOAD_ERROR_CODES = [
@@ -126,7 +139,10 @@ export const ClipLayer = z.object({
   prompt_used: z.string(),
 });
 
-/** Where a clip is published or scheduled: the marks on the clip card (D3). */
+/**
+ * A publication of the clip (VideoClipSerializer.posts · ClipPostSerializer): where and when it goes or
+ * went out, and how it is. The marks and the counts of the clip cards (D3) read it.
+ */
 export const ClipPostRef = z.object({
   id: Id,
   platform: Platform,
@@ -135,7 +151,7 @@ export const ClipPostRef = z.object({
 });
 export type ClipPostRef = z.infer<typeof ClipPostRef>;
 
-/** VideoClipSerializer (fields = '__all__' + layers) plus the proposed extras. */
+/** VideoClipSerializer (fields = '__all__' + layers, preview_url, thumbnail_url, render_queued and posts) plus the proposed extras. */
 export const Clip = z.object({
   id: Id,
   project: Id,
@@ -151,9 +167,18 @@ export const Clip = z.object({
   status: ClipStatus,
   created_at: IsoDateTime,
   layers: z.array(ClipLayer),
-  /** Proposed (gap 5): temporary URL to play the rendered clip. */
+  /**
+   * Temporary URL that plays the rendered file (VideoClipSerializer.preview_url): a presigned GET that
+   * lasts what a download link does (CLIP_DOWNLOAD_URL_TTL_SECONDS, 1 h), or the absolute /media/ URL
+   * with local files (USE_R2=False). It is signed again on every response. Null unless the clip is
+   * `completed` or `published` and has a file. Optional for backends from before it existed.
+   */
   preview_url: z.string().url().nullable().optional(),
-  /** Proposed: poster image. */
+  /**
+   * Temporary URL of the thumbnail (a JPEG frame of the render, 360 px on the long side), with the same
+   * expiry as `preview_url`. Null when the clip has none: it was never rendered, it was rendered before
+   * thumbnails existed, or the thumbnail could not be made (it is best effort and never fails a render).
+   */
   thumbnail_url: z.string().url().nullable().optional(),
   /**
    * True only while the clip, in `draft`, waits for a worker in an open paid render (a render, a
@@ -164,7 +189,11 @@ export const Clip = z.object({
   render_queued: z.boolean().optional(),
   /** Proposed (gap 11): why the render failed (class name). The retry is paid whatever the reason (clips.retry). */
   error_code: z.string().nullable().optional(),
-  /** Proposed (gap 8): networks where it is published or scheduled. */
+  /**
+   * Every publication of the clip, whatever its status (drafts and failures too), by `publish_at`
+   * (VideoClipSerializer.posts): D3 counts «Publicados» and «Programados» from it. Read once for the whole
+   * response. Optional for backends from before it existed: without it the clip shows «Listo».
+   */
   posts: z.array(ClipPostRef).optional(),
 });
 export type Clip = z.infer<typeof Clip>;
@@ -222,7 +251,10 @@ export type ProjectMetadata = z.infer<typeof ProjectMetadata>;
 
 export const ApprovedSegment = z.object({ start: z.number().min(0), end: z.number().positive(), text: z.string().optional() }).passthrough();
 
-/** Proposed (gap 4): the project's charge and where it stands. */
+/**
+ * The project's charge and where it stands: its creation reservation (`metadata.reservation_id`). A partial
+ * charge shows what was charged (the returned part is in the activity); a refund, what had been set aside.
+ */
 export const ProjectCost = z.object({
   amount: Decimal,
   state: z.enum(['reserved', 'charged', 'refunded']),
@@ -230,7 +262,12 @@ export const ProjectCost = z.object({
 });
 export type ProjectCost = z.infer<typeof ProjectCost>;
 
-/** Proposed (gap 15): times per stage for the process timeline. */
+/**
+ * Times of a stage. One that finished (its last successful run) always has `duration_s`; its `started_at`
+ * and `finished_at` are null when it finished before the backend recorded when it ended. One that started
+ * and did not finish (the one running, or the one where the project failed) has `started_at` and a null
+ * `duration_s`; its `finished_at` is when a failed project stopped (`pipeline_error_at`), null otherwise.
+ */
 export const StageTiming = z.object({
   started_at: IsoDateTime.nullable(),
   finished_at: IsoDateTime.nullable(),
@@ -292,19 +329,36 @@ export const Project = z.object({
   pipeline_error_at: IsoDateTime.nullable(),
   created_at: IsoDateTime,
   clips: z.array(Clip),
-  /** Presigned URL of the proxy video (1 h), null until ingestion makes it. */
+  /** Presigned URL of the proxy video (1 h), null until ingestion makes it. With local files (USE_R2=False), the absolute /media/ URL. */
   proxy_url: z.string().nullable(),
-  /* Proposed extras */
-  uploaded_by_detail: UserRef.nullable().optional(),
+  /**
+   * The thumbnail of the project's first clip that has one (the same temporary URL as the clip's
+   * `thumbnail_url`), null when no clip has a thumbnail. Optional for backends from before it existed.
+   */
   thumbnail_url: z.string().url().nullable().optional(),
-  /** Source duration in seconds, whatever the origin (gap: today it is spread over metadata). */
-  duration_seconds: z.number().nullable().optional(),
+  /** Who created the project (no email); null when that user is gone. Optional for older backends. */
+  uploaded_by_detail: UserRef.nullable().optional(),
+  /** Null when the project has no creation reservation. Optional for older backends. */
   cost: ProjectCost.nullable().optional(),
+  /** Keyed by pipeline stage (`transcribed`, `moderated`…): only the stages that finished. */
   stage_timings: z.record(z.string(), StageTiming).optional(),
-  /** Seconds until "Listo para revisar" (gap 18). */
+  /**
+   * While it is processing: seconds until "Listo para revisar" (the estimate of Nuevo proyecto for its duration,
+   * minus what its finished stages took). Null otherwise and for a whole-video edit. Optional for older backends.
+   */
   eta_seconds: z.number().int().nonnegative().nullable().optional(),
+  /** Proposed, not sent yet: source duration in seconds, whatever the origin (today it is spread over metadata). */
+  duration_seconds: z.number().nullable().optional(),
 });
 export type Project = z.infer<typeof Project>;
+
+/**
+ * A row of the projects list (VideoProjectListSerializer): the project without the transcript (`transcript_data`
+ * and `metadata.full_text`) and without `ai_rationale_log`. Only the project's own screens read them, from
+ * `GET /projects/:id/`; with a long video they are most of the weight of a project.
+ */
+export const ProjectListItem = Project.omit({ transcript_data: true, ai_rationale_log: true });
+export type ProjectListItem = z.infer<typeof ProjectListItem>;
 
 /** Filter of the projects list (map B2). */
 export const ProjectStatusGroup = z.enum(['all', 'in_progress', 'to_review', 'ready', 'failed']);
@@ -312,28 +366,25 @@ export type ProjectStatusGroup = z.infer<typeof ProjectStatusGroup>;
 
 export const ProjectsQuery = PageQuery.extend({
   status_group: ProjectStatusGroup.optional(),
-  /** Matches the title. */
+  /** Part of the title, whatever the case. Plain text: `%` and `_` match themselves. */
   search: z.string().optional(),
+  /** Newest first (`-created_at`) when absent. `title` ignores the case. */
   ordering: z.enum(['-created_at', 'created_at', 'title']).optional(),
 });
 export type ProjectsQuery = z.infer<typeof ProjectsQuery>;
 
-const ProjectsPage = paginated(Project).extend({
-  /** Proposed: how many projects fall in each filter, for the chips. */
-  status_counts: z.record(ProjectStatusGroup, z.number().int().nonnegative()).optional(),
+/** How many projects fall in each filter, for the chips: under the same search, whatever the filter and the page asked for. */
+export const ProjectStatusCounts = z.object({
+  all: z.number().int().nonnegative(),
+  in_progress: z.number().int().nonnegative(),
+  to_review: z.number().int().nonnegative(),
+  ready: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
 });
+export type ProjectStatusCounts = z.infer<typeof ProjectStatusCounts>;
 
-/**
- * Today the backend answers a bare array (no pagination class). The contract is
- * the paginated shape; the bare array is accepted and wrapped so the list works
- * against the current backend too.
- */
-export const ProjectsResponse = z.union([ProjectsPage, z.array(Project)]).transform((value) =>
-  Array.isArray(value)
-    ? // `paginated: false`: the backend ignored page, filter, search and order, so the screen applies them itself.
-      { count: value.length, next: null, previous: null, results: value, status_counts: undefined, paginated: false as const }
-    : { ...value, paginated: true as const },
-);
+/** A page of projects (ProjectPagination): 25 unless `page_size` says otherwise, 100 at most. */
+export const ProjectsResponse = paginated(ProjectListItem).extend({ status_counts: ProjectStatusCounts });
 export type ProjectsResponse = z.infer<typeof ProjectsResponse>;
 
 const FileField = z.custom<Blob>((value) => typeof Blob !== 'undefined' && value instanceof Blob, 'Archivo inválido');
@@ -341,13 +392,14 @@ const FileField = z.custom<Blob>((value) => typeof Blob !== 'undefined' && value
 /** Fields of the creation body (multipart). Field names as VideoProjectSerializer reads them. */
 const CreateProjectFields = z.object({
   title: z.string().min(1).max(255).optional(),
-  /** .mp4, .mov or .avi, up to 500 MB. Exactly one of source_file / video_url. */
+  /** .mp4, .mov or .avi, up to MAX_UPLOAD_BYTES (`upload_max_size_bytes` of GET /pricing/, 2 GB). Exactly one of source_file / video_url. */
   source_file: FileField.optional(),
   video_url: z.string().url().max(500).optional(),
   project_type: ProjectType.optional(),
   editing_style: EditingStyle.optional(),
   intelligence_level: IntelligenceLevel.optional(),
   auto_render_bypass: z.boolean().optional(),
+  /** A kit of the active workspace (else 400 on the field). Free: the price never reads it, and no render applies it yet. */
   brand_kit: Id.optional(),
   aspect_ratio: AspectRatio.optional(),
   render_layout: Layout.optional(),
@@ -415,7 +467,11 @@ export const CreateFromPromptResponse = CreateProjectResponse.extend({
 export const RedispatchResponse = Project.extend({ cost_details: CostDetails.optional() });
 export type RedispatchResponse = z.infer<typeof RedispatchResponse>;
 
-export const UpdateProjectRequest = z.object({ title: z.string().min(1).max(255) }).partial();
+/**
+ * Body of `PATCH projects/{id}/` as the web app sends it: the title, or the brand kit (free: no render reads it
+ * yet, so changing it never renders nor reserves). `brand_kit` is a kit of the active workspace, or null for none.
+ */
+export const UpdateProjectRequest = z.object({ title: z.string().min(1).max(255), brand_kit: Id.nullable() }).partial();
 
 export const PaperEditData = z.object({
   project_id: Id,
@@ -482,10 +538,20 @@ export const ActivityItem = z.object({
   /** Token movement, signed (negative = spent or reserved). */
   amount: Decimal.nullable(),
   platform: Platform.nullable().optional(),
+  /**
+   * In `tokens_reserved`, `tokens_charged` and `tokens_refunded`: how the reservation those items are about
+   * ended. The reservation, its charge and its refund are items of ONE movement of the balance: with this the
+   * screen shows them as a group whose signed amounts add up to what the balance moved.
+   */
+  reservation_state: z.enum(['reserved', 'charged', 'partially_charged', 'refunded']).nullable().optional(),
 });
 export type ActivityItem = z.infer<typeof ActivityItem>;
 
-/** New style for "Renderizar todo de nuevo" / "Volver a renderizar con otro estilo". */
+/**
+ * New style for "Renderizar todo de nuevo" / "Volver a renderizar con otro estilo". `brand_kit` is saved with the
+ * style and never changes the price; sent with nothing else that changes, it is a 400 `brand_kit_not_rendered`:
+ * no render reads the kit yet, and the project's PATCH changes it for free.
+ */
 export const RerenderRequest = z
   .object({
     editing_style: EditingStyle,
@@ -517,6 +583,12 @@ const paymentErrors = [
   { status: 403, when: 'El plan no lo permite (duración, resolución o SEO). La UI abre el diálogo D3.' },
 ];
 
+/** A file over MAX_UPLOAD_BYTES: refused before anything is created or reserved. */
+const uploadTooLargeError = {
+  status: 413,
+  when: 'El archivo pesa más que `MAX_UPLOAD_BYTES` (2 GB, el `upload_max_size_bytes` de `GET /pricing/`): `{ error, code: "file_too_large", limit_bytes }`. El backend lo responde antes de leer el cuerpo (por el Content-Length) o al validar el archivo, antes de ffprobe, del storage y de la reserva: no se crea ni se reserva nada. Un proxy adelante puede responder su propio 413, sin ese cuerpo. La web revisa el peso antes de subir; si igual llega un 413, lo muestra junto al archivo.',
+};
+
 /** Creation only: the reservation was made but the broker did not take the ingestion. */
 const notQueuedError = {
   status: 503,
@@ -530,12 +602,14 @@ export const listProjects = defineEndpoint({
   summary: 'Proyectos del workspace, del más nuevo al más viejo.',
   query: ProjectsQuery,
   response: ProjectsResponse,
-  errors: [],
+  errors: [
+    { status: 400, when: 'Un `status_group` o un `ordering` que no existe, o una búsqueda con un carácter nulo: `{ campo: [mensaje] }`.' },
+    { status: 404, when: 'Una página que no existe: `{ detail: "Página inválida." }`. B2 retrocede hasta una que exista.' },
+  ],
   backend: {
-    status: 'partial',
-    source: 'back/apps/videos/views.py · VideoProjectViewSet.list + VideoProjectSerializer',
-    gap: 14,
-    note: 'Hoy devuelve un array sin paginar y sin filtros. Desde el PR #125 lee `X-Workspace-Id` y trae solo los proyectos del workspace activo (404 si el usuario no es miembro activo); B2 igual filtra por `workspace` en el navegador, como defensa. Propuesto: paginación de 25, `status_group`, `search`, `status_counts` y los campos extra del proyecto.',
+    status: 'exists',
+    source: 'back/apps/videos/views.py · VideoProjectViewSet.list + ProjectPagination + ProjectsQuerySerializer + VideoProjectListSerializer',
+    note: 'Solo los proyectos del workspace activo (`X-Workspace-Id`; 404 si el usuario no es miembro activo). Páginas de 25 (`page_size` hasta 100). `status_group` agrupa los estados como los filtros de B2: `in_progress` (uploaded, ingesting, rendering), `to_review` (awaiting_approval), `ready` (completed, partial) y `failed`. `search` busca en el título sin distinguir mayúsculas. `status_counts` cuenta cada filtro con la misma búsqueda, sin importar el filtro ni la página pedidos. Cada fila es el proyecto sin `transcript_data`, `ai_rationale_log` ni `metadata.full_text`, `metadata.render_outcomes` y `metadata.clip_render_scope` (`ProjectListItem`): esos van solo en `GET /projects/:id/`. Las consultas a la base no crecen con la página. De los campos extra del proyecto solo falta `duration_seconds`: la pantalla lee la duración de `metadata`.',
   },
   screens: ['B2', 'J1', 'B1'],
 });
@@ -557,6 +631,7 @@ export const createProject = defineEndpoint({
       when: 'Validación. En `source_file` llega el mensaje de InvalidUploadError; la UI lo traduce por código (propuesto: `{message, code}`) o por el texto. `project_type` para video completo con link o de más de 10 min. Link con resolución distinta de 720p. En `video_url`, un link que no es de un host admitido, que apunta a una IP o una dirección interna, o que no nombra un solo video (una lista, un canal): las mismas reglas que `probe-link`. Se guarda la URL del video (`watch?v=<id>` en YouTube).',
     },
     ...paymentErrors,
+    uploadTooLargeError,
     notQueuedError,
   ],
   backend: {
@@ -581,6 +656,7 @@ export const createProjectFromPrompt = defineEndpoint({
   errors: [
     { status: 400, when: '`prompt` vacío ("Contanos qué querés") o más largo que el máximo; más las validaciones de crear.' },
     ...paymentErrors,
+    uploadTooLargeError,
     notQueuedError,
   ],
   backend: {
@@ -601,8 +677,7 @@ export const getProject = defineEndpoint({
   backend: {
     status: 'partial',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.retrieve + VideoProjectSerializer',
-    gap: [4, 15, 18],
-    note: 'Faltan `cost` (vínculo con la transacción y estado devuelto), `stage_timings`, `eta_seconds`, `duration_seconds`, `uploaded_by_detail` y `thumbnail_url`.',
+    note: 'Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas). Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura.',
   },
   screens: ['D1', 'D1e', 'D1f', 'D3', 'D4', 'D5'],
 });
@@ -611,23 +686,26 @@ export const updateProject = defineEndpoint({
   id: 'projects.update',
   method: 'PATCH',
   path: '/api/v1/projects/:id/',
-  summary: 'Renombra el proyecto.',
+  summary: 'Renombra el proyecto o cambia su brand kit. Gratis: no renderiza ni reserva nada.',
   request: UpdateProjectRequest,
   response: Project,
   errors: [
-    { status: 400, when: 'Título vacío.' },
+    {
+      status: 400,
+      when: 'Título vacío, o un `brand_kit` que no es de este workspace (400 en `brand_kit`, como al crear). O el pedido trae `source_file` o `video_url`: el video de un proyecto no se cambia (se cobró al crear), con cualquier tipo de proyecto. 400 en ese campo: «El video de un proyecto no se puede cambiar. Creá un proyecto nuevo.»',
+    },
     { status: 403, when: 'El rol no puede editar (Lector).' },
     {
       status: 409,
-      when: 'El proyecto se está renderizando y el pedido cambia algo más que `title` (ProjectRenderingError). El cuerpo trae solo `{ detail }`; el código `project_rendering` no llega. Renombrar siempre se puede.',
+      when: 'El proyecto se está renderizando y el pedido cambia algo que el render lee, más que `title` y `brand_kit` (ProjectRenderingError, `CHANGES_WHILE_RENDERING`). El cuerpo trae solo `{ detail }`; el código `project_rendering` no llega. Renombrar y cambiar el brand kit siempre se puede.',
     },
   ],
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update',
-    note: 'El PATCH acepta más campos del serializer; el frontend solo manda `title`, así que no debería ver el 409.',
+    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver el 409 ni ese 400 del video. El brand kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: cambiarlo no vuelve a renderizar nada.',
   },
-  screens: ['B2', 'D1'],
+  screens: ['B2', 'D1', 'D5'],
 });
 
 export const deleteProject = defineEndpoint({
@@ -641,7 +719,7 @@ export const deleteProject = defineEndpoint({
     { status: 403, when: 'El rol no puede borrar (Lector; Editor solo los propios).' },
     {
       status: 409,
-      when: '`{ error, code }`: el proyecto puede estar procesando o renderizando (`project_processing`) o terminó con tokens reservados sin liquidar (`reservation_open`). El diálogo muestra el mensaje del servidor. Uno trabado del todo (ningún worker y nada en `RENDER_STUCK_AFTER_SECONDS`, sin nada entregado) se borra y devuelve lo reservado.',
+      when: '`{ error, code }`: el proyecto puede estar procesando o renderizando (`project_processing`), terminó con tokens reservados sin liquidar (`reservation_open`), o una publicación de uno de sus clips se está subiendo (`post_processing`, como en `clips.delete`: borrarlo ahí dejaría en la red un post que OneCreator ya no conoce). El diálogo muestra el mensaje del servidor. Uno trabado del todo (ningún worker y nada en `RENDER_STUCK_AFTER_SECONDS`, sin nada entregado) se borra y devuelve lo reservado.',
     },
   ],
   backend: {
@@ -705,7 +783,7 @@ export const redispatchProject = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views_clips.py · ProjectRedispatchView',
-    note: 'No cobra lo que sigue pagado: un proyecto con los clips elegidos sigue gratis (su render se paga solo). Lo que se devolvió al fallar (una etapa antes de elegir los clips, o el render de un video completo) se reserva otra vez y el pipeline lo liquida como al crear. Responde `cost_details` cuando reservó. El proyecto sigue `failed` hasta que la tarea lo reabre.',
+    note: 'No cobra lo que sigue pagado: un proyecto con los clips elegidos sigue gratis (su render se paga solo). Lo que se devolvió al fallar (una etapa antes de elegir los clips, o el render de un video completo) se reserva otra vez y el pipeline lo liquida como al crear. Responde `cost_details` cuando reservó. El proyecto sigue `failed` hasta que la tarea lo reabre. Uno que falló con `IngestionStuck` (su ingesta no avanzaba y se devolvió la reserva) también reserva de nuevo y corre. Solo el mensaje de este pedido lo reabre: una copia vieja que llega tarde no corre nada.',
   },
   screens: ['D1'],
 });
@@ -714,12 +792,16 @@ export const rerenderProject = defineEndpoint({
   id: 'projects.rerender',
   method: 'POST',
   path: '/api/v1/projects/:id/rerender/',
-  summary: 'Renderiza todos los clips de nuevo con otro estilo (layout, subtítulos, brand kit). Cobra el render.',
+  summary: 'Renderiza todos los clips de nuevo con otro estilo (layout, subtítulos). Cobra el render.',
   request: RerenderRequest,
   response: PaidActionResponse,
   successStatus: 202,
   errors: [
     { status: 400, when: 'Un campo del estilo inválido (por campo, como el PATCH del proyecto), o un clip más largo de lo que un render termina.' },
+    {
+      status: 400,
+      when: '`{ error, code: "brand_kit_not_rendered" }`: el pedido trae `brand_kit` y nada de lo que el render lee cambia. El brand kit todavía no se aplica a los clips: no se reserva nada y no se guarda; se cambia gratis con `PATCH projects/:id/`.',
+    },
     { status: 402, when: 'Saldo insuficiente: `{ error, required }`. La UI abre D2.' },
     { status: 403, when: 'El plan no permite la resolución o la suma de segundos (`code: "resolution"` / `"duration"`). La UI abre D3.' },
     {
@@ -730,7 +812,7 @@ export const rerenderProject = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views_clips.py · ProjectRerenderView',
-    note: 'Un video completo es su único clip; en un proyecto de clips, los que se entregaron o fallaron y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión). Reserva `render_cost` de la suma de sus segundos y guarda el estilo en la misma transacción. `render_resolution` no cambia (se cobró al crear). Se cobra lo entregado (CLIP_RENDER).',
+    note: 'Un video completo es su único clip; en un proyecto de clips, los que se entregaron o fallaron y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión). Reserva `render_cost` de la suma de sus segundos y guarda el estilo en la misma transacción. `render_resolution` no cambia (se cobró al crear). Se cobra lo entregado (CLIP_RENDER). `brand_kit` junto con otro cambio se guarda con el estilo y no cambia el costo: el precio sale de los segundos y la resolución. La web no lo manda: el brand kit se cambia aparte, gratis.',
   },
   screens: ['D1', 'D4', 'D5'],
 });
@@ -745,7 +827,7 @@ export const getProjectActivity = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views_project_data.py · ProjectActivityView + services/project_activity.py · build_activity',
-    note: 'No hay un registro de eventos: se arma con lo guardado. Creación (`created_at`, `uploaded_by`), prompt (`metadata.pte` y la hora de su AIUsageRecord), revisión (AIUsageRecord de la selección), aprobación (su reserva y quién la hizo), reservas, cobros y devoluciones (las Transaction de las claves `*reservation_id` de la metadata, con `settled_at` y `reserved_amount` desde la migración 0012 de payments), fin del render (cuando se liquidó la reserva que lo pagó), falla (`pipeline_error_at`) y publicaciones (ScheduledPost, sin quién las programó: `actor` null). No aparecen porque no se guardan: `project_renamed`, `clip_edited` y `clip_retried`, ni una reserva cuya clave se borró de la metadata (el render automático ya liquidado de un proyecto que después se aprobó). Lo ven todos los roles. Máximo 200 ítems.',
+    note: 'No hay un registro de eventos: se arma con lo guardado. Creación (`created_at`, `uploaded_by`), prompt (`metadata.pte` y la hora de su AIUsageRecord), revisión (AIUsageRecord de la selección; dice los clips que se sugirieron, `ai_rationale_log.suggestions_count`, no los que quedaron después de aprobar), aprobación (su reserva y quién la hizo), reservas, cobros y devoluciones (todas las Transaction del proyecto: las que tienen `project` y, sin proyecto, las que nombra su metadata en las claves `*reservation_id` y en `replaced_reservation_ids`, siempre de la billetera de su workspace y nunca las de otro proyecto; con `settled_at` y `reserved_amount` desde la migración 0012 de payments; la reserva, su cobro y su devolución traen `reservation_state`, cómo terminó esa reserva: son ítems de un mismo movimiento del saldo, no cobros ni ingresos aparte; con todas las reservas, los montos con signo suman lo que el proyecto movió el saldo; el cobro se llama como su reserva, «Cobro por reintentar «Clip»», «Cobro por renderizar «Clip»», «Cobro por renderizar todo de nuevo», y «Cómo se calculó» muestra esa `description`), fin del render (un ítem por cada render que cerró, cuando se liquidó la reserva que lo pagó, con el id de esa reserva: el render del proyecto dice cuántos clips dejó, el de un solo clip lo nombra, «Terminó el render de «Clip»»; lo que dice sale de cómo terminó ese render, `metadata.render_outcomes`, así que el «Terminó el render» de la aprobación sigue ahí cuando un render posterior falla; si su reserva terminó devuelta entera, `description` no dice «Terminó el render» sino que no se pudo renderizar, lo que se devolvió y, cuando el backend restauró lo que había, «quedó el clip anterior»), falla (`pipeline_error_at`) y publicaciones (ScheduledPost, sin quién las programó: `actor` null). No aparecen porque no se guardan: `project_renamed`, `clip_edited` y `clip_retried`, ni una reserva de antes de la migración 0015 de payments que no quedó vinculada (el render automático ya liquidado de un proyecto que después se aprobó). Lo ven todos los roles. Máximo 200 ítems: entran primero los movimientos de tokens, cada reserva entera, y el resto se completa con los ítems más nuevos; los otros ítems guardan 20 lugares para los más nuevos (una falla, un post).',
   },
   screens: ['D1f'],
 });

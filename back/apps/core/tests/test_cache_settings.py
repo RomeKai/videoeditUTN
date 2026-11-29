@@ -30,7 +30,7 @@ import pytest
 from django.core.cache import caches
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from apps.core.testing import clear_local_caches
+from apps.core.testing import PRODUCTION_TEST_SECRET_KEY, clear_local_caches
 
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
 TEST_REDIS_URL = os.environ.get("CAPACITY_TEST_REDIS_URL")
@@ -52,8 +52,9 @@ def load_caches(settings_module, **environment):
     }
     # ci skips reading back/.env, so a developer's .env cannot add a URL.
     env.update({"DJANGO_SETTINGS_MODULE": "backend.settings.ci", "PYTHONPATH": str(BACKEND_ROOT)})
-    # What prod.py refuses to start without (proxies and email), so the cache is what is tested.
+    # What prod.py refuses to start without (the key, proxies and email), so the cache is what is tested.
     env.update({
+        "SECRET_KEY": PRODUCTION_TEST_SECRET_KEY,
         "NUM_PROXIES": "1", "FRONTEND_URL": "https://app.example.invalid",
         "DEFAULT_FROM_EMAIL": "no-reply@example.invalid", "EMAIL_HOST": "smtp.example.invalid",
     })
@@ -203,7 +204,7 @@ class RedisDownTests(TestCase):
         from apps.videos.tasks.social import upload_to_social_network
 
         with override_settings(CACHES=self.caches), redis_down(), \
-                patch("apps.integrations.ayrshare_api.AyrshareClient.send_post") as send:
+                patch("apps.integrations.social.ayrshare.AyrshareProvider.publish") as send:
             with self.assertRaises(RedisConnectionError):
                 upload_to_social_network(uuid.uuid4())
 

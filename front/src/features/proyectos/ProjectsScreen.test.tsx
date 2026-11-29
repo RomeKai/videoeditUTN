@@ -1,15 +1,20 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { server } from '@/api/mocks/server';
 import { ProjectsScreen } from './ProjectsScreen';
-import { allowSlowScreens, renderScreen, startScenario } from '@/testing';
+import { nav } from './testing-nav';
+import { allowSlowScreens, editDb, renderScreen, startScenario } from '@/testing';
 
 allowSlowScreens();
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
+
+// The list keeps its filter, order, page and search in the URL: a URL that changes, empty before each test.
+vi.mock('next/navigation', async () => (await import('./testing-nav')).navigationMock());
+afterEach(() => nav.set(''));
 
 const table = () => screen.findByRole('table', { name: 'Proyectos del workspace' });
 const rowOf = async (title: string) => {
@@ -18,6 +23,35 @@ const rowOf = async (title: string) => {
 };
 
 describe('B2 · Proyectos', () => {
+  it('vaciar el buscador y cambiar el orden enseguida no pierde ninguno de los dos cambios', async () => {
+    // As Next: the URL a `router.replace` asks for reaches the screen a moment later, not in the same task.
+    const router = (await import('next/navigation')).useRouter();
+    const replace = vi.spyOn(router, 'replace').mockImplementation((url: string) => {
+      setTimeout(() => nav.set(url.split('?')[1] ?? ''), 400);
+    });
+    try {
+      nav.set('orden=title&buscar=vlog');
+      startScenario('estudio-norte');
+      const user = userEvent.setup();
+      renderScreen(<ProjectsScreen />);
+      await table();
+
+      // The search is written 300 ms after the last key: the order changes in between, and neither URL has arrived yet.
+      await user.clear(screen.getByRole('searchbox', { name: 'Buscar proyectos por título' }));
+      await user.click(screen.getByRole('button', { name: 'Orden: título (a–z)' }));
+      await user.click(screen.getByRole('menuitemradio', { name: 'Más recientes' }));
+      await waitFor(() => expect(replace).toHaveBeenCalledTimes(2), { timeout: 3000 });
+      // Whichever was written last carries the other one: before, it wrote back what the other had changed.
+      expect(replace).toHaveBeenLastCalledWith('/proyectos', { scroll: false });
+      await waitFor(() => expect(nav.get()).toBe(''), { timeout: 3000 });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(nav.get()).toBe('');
+      expect(replace).toHaveBeenCalledTimes(2);
+    } finally {
+      replace.mockRestore();
+    }
+  });
+
   it('lista los proyectos con su estado de la sección 3 y su acción principal', async () => {
     startScenario('estudio-norte');
     renderScreen(<ProjectsScreen />);
@@ -31,11 +65,14 @@ describe('B2 · Proyectos', () => {
 
     const transcribing = await rowOf('Clase 3');
     expect(within(transcribing).getByText('Transcribiendo')).toBeInTheDocument();
-    expect(within(transcribing).getByText('Paso 2 de 4')).toBeInTheDocument();
+    // 52:02 of video: the mock estimates 390 s.
+    expect(within(transcribing).getByText(/^Paso 2 de 4/)).toHaveTextContent('Paso 2 de 4 · ≈ 7 min');
 
     const waiting = await rowOf('Entrevista a Paula');
     expect(within(waiting).getByText('En espera')).toBeInTheDocument();
     expect(within(waiting).getByText('Hay mucha demanda. Arranca solo.')).toHaveAttribute('title', expect.stringContaining('no tenés que hacer nada'));
+    // Waiting for capacity has no estimate, whatever `eta_seconds` says.
+    expect(waiting).not.toHaveTextContent('≈');
 
     const failed = await rowOf('Webinar de lanzamiento');
     expect(within(failed).getByText('Error')).toBeInTheDocument();
@@ -89,6 +126,100 @@ describe('B2 · Proyectos', () => {
     expect(screen.getByRole('button', { name: 'Orden: título (a–z)' })).toBeInTheDocument();
   });
 
+  it('el filtro, el orden, la página y la búsqueda van a la URL, sin los valores por defecto', async () => {
+    startScenario('muchos-proyectos');
+    const user = userEvent.setup();
+    renderScreen(<ProjectsScreen />);
+    await table();
+    expect(nav.get()).toBe('');
+
+    await user.click(screen.getByRole('button', { name: 'Siguiente' }));
+    await waitFor(() => expect(nav.get()).toBe('pagina=2'));
+    await user.click(screen.getByRole('button', { name: 'Orden: más recientes' }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Título (A–Z)' }));
+    // Another order starts on the first page: the page leaves the URL with it.
+    await waitFor(() => expect(nav.get()).toBe('orden=title'));
+    const filters = screen.getByRole('group', { name: 'Filtrar por estado' });
+    await user.click(within(filters).getByRole('button', { name: /Listos/ }));
+    await waitFor(() => expect(nav.get()).toBe('orden=title&estado=ready'));
+    await user.type(screen.getByRole('searchbox', { name: 'Buscar proyectos por título' }), 'proyecto 1');
+    await waitFor(() => expect(new URLSearchParams(nav.get()).get('buscar')).toBe('proyecto 1'));
+
+    // Back to the defaults: nothing of the list is left in the URL.
+    await user.clear(screen.getByRole('searchbox', { name: 'Buscar proyectos por título' }));
+    await user.click(within(filters).getByRole('button', { name: /Todos/ }));
+    await user.click(screen.getByRole('button', { name: 'Orden: título (a–z)' }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Más recientes' }));
+    await waitFor(() => expect(nav.get()).toBe(''));
+  });
+
+  it('al cargar, la URL devuelve la página, el filtro, el orden y la búsqueda (una recarga no los pierde)', async () => {
+    startScenario('muchos-proyectos');
+    const user = userEvent.setup();
+    const first = renderScreen(<ProjectsScreen />);
+    await table();
+    await user.click(screen.getByRole('button', { name: 'Orden: más recientes' }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Más antiguos' }));
+    await waitFor(() => expect(nav.get()).toBe('orden=created_at'));
+    await user.click(screen.getByRole('button', { name: 'Siguiente' }));
+    expect(await screen.findByText(/26–50 de 64 proyectos/)).toBeInTheDocument();
+    const shown = (await screen.findAllByRole('row')).map((row) => row.textContent);
+    expect(nav.get()).toBe('orden=created_at&pagina=2');
+    first.unmount();
+
+    // The reload: a new screen, the same URL.
+    renderScreen(<ProjectsScreen />);
+    expect(await screen.findByText(/26–50 de 64 proyectos/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Orden: más antiguos' })).toBeInTheDocument();
+    expect((await screen.findAllByRole('row')).map((row) => row.textContent)).toEqual(shown);
+    expect(nav.get()).toBe('orden=created_at&pagina=2');
+  });
+
+  it('abre con el filtro y la búsqueda de un link, y deja como están los parámetros que no son suyos', async () => {
+    startScenario('estudio-norte');
+    nav.set('espacio=abc&estado=failed&buscar=webinar&orden=cualquiera&pagina=-3');
+    const user = userEvent.setup();
+    renderScreen(<ProjectsScreen />);
+    await table();
+    expect(screen.getByRole('searchbox', { name: 'Buscar proyectos por título' })).toHaveValue('webinar');
+    const filters = screen.getByRole('group', { name: 'Filtrar por estado' });
+    expect(within(filters).getByRole('button', { name: /Con error/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByRole('link', { name: /Webinar de lanzamiento/ })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Podcast Ep. 42/ })).not.toBeInTheDocument();
+    // What the screen does not know (an order that does not exist, page -3) is the default.
+    expect(screen.getByRole('button', { name: 'Orden: más recientes' })).toBeInTheDocument();
+
+    await user.click(within(filters).getByRole('button', { name: /Todos/ }));
+    await waitFor(() => expect(new URLSearchParams(nav.get()).get('estado')).toBeNull());
+    expect(new URLSearchParams(nav.get()).get('espacio')).toBe('abc');
+    expect(new URLSearchParams(nav.get()).get('buscar')).toBe('webinar');
+  });
+
+  it('una página de la URL que no existe vuelve a la primera', async () => {
+    startScenario('estudio-norte');
+    nav.set('pagina=9');
+    renderScreen(<ProjectsScreen />);
+    expect(await screen.findByText(/1–8 de 8 proyectos/, {}, { timeout: 5000 })).toBeInTheDocument();
+    await waitFor(() => expect(nav.get()).toBe(''));
+  });
+
+  it('un link a Proyectos sin parámetros, estando en la lista filtrada, la deja como al entrar', async () => {
+    startScenario('estudio-norte');
+    nav.set('estado=failed&buscar=webinar');
+    renderScreen(<ProjectsScreen />);
+    await table();
+    expect(screen.queryByRole('link', { name: /Podcast Ep. 42/ })).not.toBeInTheDocument();
+
+    // What the sidebar link does: the same path, no query.
+    nav.set('');
+
+    expect(await screen.findByRole('link', { name: /Podcast Ep. 42/ })).toBeInTheDocument();
+    expect(screen.getByRole('searchbox', { name: 'Buscar proyectos por título' })).toHaveValue('');
+    // And the search that was typed is not written back.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(nav.get()).toBe('');
+  });
+
   it('recuerda la vista de grilla en el navegador', async () => {
     startScenario('estudio-norte');
     const user = userEvent.setup();
@@ -107,6 +238,10 @@ describe('B2 · Proyectos', () => {
 
   it('renombra y borra desde el menú de la fila', async () => {
     startScenario('estudio-norte');
+    // The publication of the scenario that is going out has finished: with one uploading, deleting answers 409.
+    editDb((data) => {
+      for (const post of data.posts) if (post.status === 'PROCESSING') post.status = 'PUBLISHED';
+    });
     const user = userEvent.setup();
     renderScreen(<ProjectsScreen />);
     await table();
@@ -178,6 +313,16 @@ describe('B2 · Proyectos', () => {
     expect(within(steps).getAllByRole('listitem')).toHaveLength(4);
     await user.click(within(steps).getByRole('button', { name: 'Cerrar la lista de primeros pasos' }));
     expect(screen.queryByRole('complementary', { name: 'Primeros pasos' })).not.toBeInTheDocument();
+  });
+
+  it('workspace vacío: «Crear tu brand kit» avisa que el kit todavía no se aplica a los clips, sin prometer la marca', async () => {
+    startScenario('workspace-vacio');
+    renderScreen(<ProjectsScreen />);
+    const steps = await screen.findByRole('complementary', { name: 'Primeros pasos' });
+    const kit = within(steps).getByRole('link', { name: /Crear tu brand kit/ });
+    expect(kit).toHaveAttribute('href', '/brand-kits');
+    expect(kit).toHaveTextContent('Tus colores, tu tipografía y tu logo. Todavía no se aplican a los clips.');
+    expect(screen.queryByText(/con tu marca/)).not.toBeInTheDocument();
   });
 
   it('plan Gratis: «Invitar a alguien» lleva a Miembros, porque el plan tiene 2 lugares', async () => {

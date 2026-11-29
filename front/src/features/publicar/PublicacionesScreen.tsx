@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Platform } from '@/api/contracts/common';
 import type { PostStatus } from '@/api/contracts/projects';
 import type { PostsQuery, ScheduledPost } from '@/api/contracts/social';
@@ -52,10 +52,12 @@ import {
   addMonths,
   dayKey,
   failureMessage,
+  mayBeOut,
   monthGrid,
   monthLabel,
   needsReconnect,
   parseDayKey,
+  retryMayDuplicate,
   shortDayTime,
   startOfDay,
   startOfMonth,
@@ -136,6 +138,22 @@ export function PublicacionesScreen() {
   const listed = usePosts({ ...filters, page, page_size: LIST_PAGE_SIZE }, { enabled: view === 'lista' });
   const current = view === 'lista' ? listed : ranged;
 
+  // A page of the list past the end answers 404: the URL names a page that is not there, or the list got shorter
+  // (a cancel, here or by someone else). Like Proyectos: back one page, or to the last one the count of this same
+  // list knows if that is nearer; with nothing known, the first page. Never «No encontramos lo que buscabas».
+  const listKey = `${status}|${platform ?? ''}`;
+  const knownList = useRef<{ list: string; count: number } | null>(null);
+  useEffect(() => {
+    if (listed.data && !listed.isPlaceholderData) knownList.current = { list: listKey, count: listed.data.count };
+  }, [listed.data, listed.isPlaceholderData, listKey]);
+  const pastTheEnd = view === 'lista' && page > 1 && listed.error instanceof ApiError && listed.error.status === 404;
+  useEffect(() => {
+    if (!pastTheEnd) return;
+    const lastKnown = knownList.current?.list === listKey ? Math.ceil(knownList.current.count / LIST_PAGE_SIZE) : 1;
+    const next = Math.max(1, Math.min(page - 1, lastKnown));
+    setParams({ pagina: next > 1 ? String(next) : null });
+  }, [pastTheEnd, page, listKey, setParams]);
+
   const posts = useMemo(() => current.data?.results ?? [], [current.data]);
   const everything = all.data?.results;
   const nothingYet = all.data?.count === 0;
@@ -156,6 +174,8 @@ export function PublicacionesScreen() {
   const [mode, setMode] = useState<'view' | 'edit'>('view');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState<ScheduledPost | null>(null);
+  // A retry that may publish the clip a second time, waiting for the person to confirm it.
+  const [retrying, setRetrying] = useState<ScheduledPost | null>(null);
   const [connecting, setConnecting] = useState<Platform | null>(null);
   // A post being cancelled stops being watched before the request goes out: once deleted there is nothing to refetch.
   const [goneId, setGoneId] = useState<string | null>(null);
@@ -168,23 +188,30 @@ export function PublicacionesScreen() {
     setParams({ detalle: null });
   }, [setParams]);
 
+  const sendRetry = (post: ScheduledPost) => {
+    setBusyId(post.id);
+    retry.mutate(post.id, {
+      onSuccess: (saved) =>
+        // A post whose AI text failed never went out: the backend gives it back as a draft, for the text.
+        saved.status === 'DRAFT'
+          ? toast.success(`«${post.clip.title}» volvió a borrador: escribí el texto y programalo.`)
+          : toast.success(`Reintentando «${post.clip.title}» en ${NETWORK_NOUN[post.platform]}`),
+      onError: (error) => {
+        if (error instanceof ApiError && error.code === 'account_not_connected') {
+          toast.error(`La cuenta de ${NETWORK_NOUN[post.platform]} no está conectada. Reconectala para reintentar.`);
+        } else toast.error(errorMessage(error, 'No pudimos reintentar la publicación.'));
+      },
+      onSettled: () => setBusyId(null),
+    });
+  };
+
   const actions: PostActions = {
     open: (post, nextMode = 'view') => {
       setMode(nextMode);
       setParams({ detalle: post.id });
     },
-    retry: (post) => {
-      setBusyId(post.id);
-      retry.mutate(post.id, {
-        onSuccess: () => toast.success(`Reintentando «${post.clip.title}» en ${NETWORK_NOUN[post.platform]}`),
-        onError: (error) => {
-          if (error instanceof ApiError && error.code === 'account_not_connected') {
-            toast.error(`La cuenta de ${NETWORK_NOUN[post.platform]} no está conectada. Reconectala para reintentar.`);
-          } else toast.error(errorMessage(error, 'No pudimos reintentar la publicación.'));
-        },
-        onSettled: () => setBusyId(null),
-      });
-    },
+    // Every «Reintentar» (banner, row, detail) comes through here: one that may publish the clip twice asks first.
+    retry: (post) => (retryMayDuplicate(post) ? setRetrying(post) : sendRetry(post)),
     askCancel: setCancelling,
     reconnect: setConnecting,
     publish: (clipId, network, draftId) => {
@@ -343,7 +370,7 @@ export function PublicacionesScreen() {
         </Card>
       </div>
     );
-  } else if (current.isPending) {
+  } else if (current.isPending || pastTheEnd) {
     body =
       view === 'lista' ? (
         <Card>
@@ -459,10 +486,16 @@ export function PublicacionesScreen() {
         }
       />
 
-      {all.isError || current.isError ? <LoadError error={current.error ?? all.error} onRetry={() => void Promise.all([all.refetch(), current.refetch()])} className={styles.alert} fullPageForMissing={false} /> : null}
+      {(all.isError || current.isError) && !(pastTheEnd && !all.isError) ? <LoadError error={current.error ?? all.error} onRetry={() => void Promise.all([all.refetch(), current.refetch()])} className={styles.alert} fullPageForMissing={false} /> : null}
 
       {failedPost && failedPost.id !== detailId ? (
-        <Banner tone="err" className={styles.alert} title={`«${failedPost.clip.title}» no salió en ${NETWORK_NOUN[failedPost.platform]}`} action={isMobile ? undefined : failedActions(failedPost)}>
+        <Banner tone="err" className={styles.alert} title={
+            // An uncertain failure is not «no salió»: the clip may be public already.
+            mayBeOut(failedPost)
+              ? `«${failedPost.clip.title}»: no sabemos si salió en ${NETWORK_NOUN[failedPost.platform]}`
+              : `«${failedPost.clip.title}» no salió en ${NETWORK_NOUN[failedPost.platform]}`
+          }
+           action={isMobile ? undefined : failedActions(failedPost)}>
           {failureMessage(failedPost, accounts.data)}
           {isMobile ? <span className={styles.alertBelow}>{failedActions(failedPost)}</span> : null}
         </Banner>
@@ -508,7 +541,13 @@ export function PublicacionesScreen() {
           cancelling
             ? cancelling.status === 'DRAFT'
               ? `Se borra el borrador de «${cancelling.clip.title}» para ${NETWORK_NOUN[cancelling.platform]}. El clip no se borra.`
-              : `«${cancelling.clip.title}» no va a salir en ${NETWORK_NOUN[cancelling.platform]}. El clip no se borra y podés publicarlo de nuevo cuando quieras.`
+              : cancelling.status === 'PROCESSING'
+                ? // Stuck «Publicando»: it may have gone out already, and cancelling here does not take it off the network.
+                  `«${cancelling.clip.title}» quedó trabada publicándose y puede que ya haya salido en ${NETWORK_NOUN[cancelling.platform]}. Cancelarla la saca de OneCreator, pero no la borra de la red: fijate allá y, si salió, borrala desde ${NETWORK_NOUN[cancelling.platform]}.`
+                : mayBeOut(cancelling)
+                  ? // The same for a failure of uncertain outcome: «no va a salir» would be a promise nobody can keep.
+                    `No sabemos si «${cancelling.clip.title}» salió en ${NETWORK_NOUN[cancelling.platform]}. Cancelarla la saca de OneCreator, pero no la borra de la red: fijate allá y, si salió, borrala desde ${NETWORK_NOUN[cancelling.platform]}.`
+                  : `«${cancelling.clip.title}» no va a salir en ${NETWORK_NOUN[cancelling.platform]}. El clip no se borra y podés publicarlo de nuevo cuando quieras.`
             : undefined
         }
         confirmLabel={cancelling?.status === 'DRAFT' ? 'Borrar borrador' : 'Cancelar publicación'}
@@ -527,6 +566,20 @@ export function PublicacionesScreen() {
               if (detailId === target.id) closeDetail();
             },
           });
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(retrying)}
+        onClose={() => setRetrying(null)}
+        title="¿Reintentar esta publicación?"
+        description={retrying ? `Puede que ya haya salido. Revisá ${NETWORK_NOUN[retrying.platform]} antes: reintentar la publica de nuevo.` : undefined}
+        confirmLabel="Reintentar igual"
+        cancelLabel="Volver"
+        onConfirm={() => {
+          if (!retrying) return;
+          const target = retrying;
+          setRetrying(null);
+          sendRetry(target);
         }}
       />
       <ConnectNetworkDialog platform={connecting} onClose={() => setConnecting(null)} />

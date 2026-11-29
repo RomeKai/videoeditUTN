@@ -18,6 +18,7 @@ import {
   type MockTransaction,
   type MockUser,
 } from './db';
+import { NETWORK_DISPLAY, postFailedNotification, PUBLISH_ERROR_MESSAGES } from './publish-errors';
 
 /* ── Reference data ─────────────────────────────────────────────────────── */
 
@@ -38,6 +39,7 @@ export function seedPlans(): Plan[] {
       allow_scheduling: false,
       allow_crossposting: false,
       has_seo_optimization: false,
+      allow_social_accounts: false,
       base_discount_rate: 0,
       max_members: 2,
       price_usd_monthly: 0,
@@ -55,6 +57,7 @@ export function seedPlans(): Plan[] {
       allow_scheduling: true,
       allow_crossposting: false,
       has_seo_optimization: true,
+      allow_social_accounts: true,
       base_discount_rate: 0.05,
       max_members: 5,
       price_usd_monthly: 19,
@@ -72,6 +75,7 @@ export function seedPlans(): Plan[] {
       allow_scheduling: true,
       allow_crossposting: true,
       has_seo_optimization: true,
+      allow_social_accounts: true,
       base_discount_rate: 0.1,
       max_members: 10,
       price_usd_monthly: 49,
@@ -89,6 +93,7 @@ export function seedPlans(): Plan[] {
       allow_scheduling: true,
       allow_crossposting: true,
       has_seo_optimization: true,
+      allow_social_accounts: true,
       base_discount_rate: 0.2,
       max_members: 15,
       price_usd_monthly: 129,
@@ -109,7 +114,7 @@ export const PRICING = {
   token_price_usd: 0.01,
   single_edit_max_duration_seconds: 600,
   upload_max_duration_seconds: 10800,
-  upload_max_size_bytes: 500 * 1024 * 1024,
+  upload_max_size_bytes: 2 * 1024 ** 3,
   upload_extensions: ['.mp4', '.mov', '.avi'],
   selection_criteria_max_chars: 300,
   prompt_max_chars: 1000,
@@ -385,6 +390,9 @@ export function buildProject(spec: ProjectSpec, now: number, brandKitId: string 
       cursor += seconds * 1000;
     } else if (position === doneIndex + 1 && spec.status === 'ingesting') {
       timings[name] = { started_at: spec.running === 'pending_capacity' ? null : iso(cursor), finished_at: null, duration_s: null };
+    } else if (position === doneIndex + 1 && spec.status === 'failed' && spec.errorCode && cursor < createdAt + 6 * MIN) {
+      // Where it failed: its start, and when the project stopped (`pipeline_error_at`).
+      timings[name] = { started_at: iso(cursor), finished_at: iso(createdAt + 6 * MIN), duration_s: null };
     }
   });
   const pte = spec.prompt
@@ -486,10 +494,13 @@ function transactionFor(project: MockProject, index: number, walletId: string): 
     wallet: walletId,
     created_by: project.uploaded_by,
     amount: cost.amount,
+    reserved_amount: cost.amount,
     transaction_type: 'SPEND',
     status: refunded ? 'FAILED' : cost.state === 'charged' ? 'COMPLETED' : 'RESERVED',
     description: `Procesamiento: ${project.title}`,
     created_at: project.created_at,
+    // Settled when the project was made: the seed keeps each one in the month of its project.
+    settled_at: cost.state === 'reserved' ? null : project.created_at,
     kind: refunded ? 'released' : cost.state === 'charged' ? 'charged' : 'reserved',
     created_by_detail: project.uploaded_by_detail ?? null,
     project: { id: project.id, title: project.title },
@@ -497,12 +508,18 @@ function transactionFor(project: MockProject, index: number, walletId: string): 
   };
 }
 
+/** The limits the backend sends (views_social_accounts.account_body): its caption check, HASHTAGS_MAX and the networks' durations. */
+export const SOCIAL_LIMITS: Record<Platform, MockSocialAccount['limits']> = {
+  TIKTOK: { caption_max_chars: 2200, hashtags_max: 30, max_duration_seconds: 600, aspect_ratios: ['9:16'] },
+  INSTAGRAM_REELS: { caption_max_chars: 2200, hashtags_max: 30, max_duration_seconds: 900, aspect_ratios: ['9:16'] },
+  YOUTUBE_SHORTS: { caption_max_chars: 5000, hashtags_max: 15, max_duration_seconds: 180, aspect_ratios: ['9:16'] },
+};
+
+/**
+ * One account per network. TikTok's creator options here turn duets off, to show that state of E1.4; the backend
+ * sends a safe default today (nothing turned off), because its provider does not give them.
+ */
 export function socialAccounts(workspace: string, states: Partial<Record<Platform, 'connected' | 'expired' | 'disconnected'>>, now: number): MockSocialAccount[] {
-  const limits: Record<Platform, MockSocialAccount['limits']> = {
-    TIKTOK: { caption_max_chars: 2200, hashtags_max: 30, max_duration_seconds: 600, aspect_ratios: ['9:16'] },
-    INSTAGRAM_REELS: { caption_max_chars: 2200, hashtags_max: 30, max_duration_seconds: 90, aspect_ratios: ['9:16'] },
-    YOUTUBE_SHORTS: { caption_max_chars: 100, hashtags_max: 15, max_duration_seconds: 60, aspect_ratios: ['9:16'] },
-  };
   return PLATFORMS.map((platform) => {
     const status = states[platform] ?? 'disconnected';
     return {
@@ -511,7 +528,7 @@ export function socialAccounts(workspace: string, states: Partial<Record<Platfor
       status,
       username: status === 'disconnected' ? null : '@estudionorte',
       connected_at: status === 'disconnected' ? null : iso(now - 40 * DAY),
-      limits: limits[platform],
+      limits: SOCIAL_LIMITS[platform],
       tiktok:
         platform === 'TIKTOK' && status !== 'disconnected'
           ? {
@@ -781,10 +798,12 @@ export function seedDb(options: SeedOptions, now: number = Date.now()): MockDb {
       wallet: walletId,
       created_by: project.uploaded_by,
       amount: priceOf(Math.ceil(project.metadata.auto_render_seconds ?? 60), project.metadata.render_resolution ?? '720p', false, discount),
+      reserved_amount: priceOf(Math.ceil(project.metadata.auto_render_seconds ?? 60), project.metadata.render_resolution ?? '720p', false, discount),
       transaction_type: 'SPEND',
       status: 'RESERVED',
       description: `Render sin revisar: ${project.title}`,
       created_at: project.created_at,
+      settled_at: null,
       kind: 'reserved',
       created_by_detail: project.uploaded_by_detail ?? null,
       project: { id: project.id, title: project.title },
@@ -793,17 +812,20 @@ export function seedDb(options: SeedOptions, now: number = Date.now()): MockDb {
     project._reservations.push(reservationId);
   }
   // Purchases, so Movimientos shows every kind of row the backend writes. A partial charge has no row of
-  // its own: commit_partial_reservation lowers the SPEND to what was charged and returns the rest silently.
+  // its own: commit_partial_reservation lowers the SPEND to what was charged and keeps what it reserved in
+  // reserved_amount; the rest went back to the balance.
   const purchase = (n: number, tokens: number, ageMs: number): MockTransaction => ({
     id: mid(KIND.transaction, 9000 + n),
     workspace: mainWorkspace,
     wallet: walletId,
     created_by: USER_IDS.lucia,
     amount: tokens,
+    reserved_amount: null,
     transaction_type: 'DEPOSIT',
     status: 'COMPLETED',
     description: `Compra de ${tokens} tokens`,
     created_at: iso(now - ageMs),
+    settled_at: null,
     kind: 'purchase',
     created_by_detail: { id: USER_IDS.lucia, name: 'Lucía Fernández' },
     project: null,
@@ -817,10 +839,12 @@ export function seedDb(options: SeedOptions, now: number = Date.now()): MockDb {
       wallet: walletId,
       created_by: USER_IDS.lucia,
       amount: 1000,
+      reserved_amount: null,
       transaction_type: 'DEPOSIT',
       status: 'PENDING',
       description: 'Compra de 1000 tokens',
       created_at: iso(now - 3 * MIN),
+      settled_at: null,
       kind: 'pending',
       created_by_detail: { id: USER_IDS.lucia, name: 'Lucía Fernández' },
       project: null,
@@ -869,7 +893,7 @@ export function seedDb(options: SeedOptions, now: number = Date.now()): MockDb {
         platform: item.platform,
         publish_at: publishAt,
         status: item.status,
-        error_log: failed ? 'AyrshareError: Instagram/TikTok rejected the media (code 137)' : null,
+        error_log: failed ? 'provider_rejected (ayrshare http=400 code=138)' : null,
         retry_count: failed ? 2 : 0,
         generated_caption: 'Subimos a 3.000 metros en una hora y esto fue lo que pasó.',
         generated_hashtags: ['mendoza', 'vlog', 'montaña', 'viajes'],
@@ -880,8 +904,8 @@ export function seedDb(options: SeedOptions, now: number = Date.now()): MockDb {
         seo_status: 'ready',
         clip: { id: clip.id, title: clip.title, project_id: vlog.id, project_title: vlog.title, duration_seconds: round2(clip.end_time - clip.start_time), thumbnail_url: null },
         post_url: item.status === 'PUBLISHED' ? `https://example.com/${item.platform.toLowerCase()}/post/${position + 1}` : null,
-        error_message: failed ? 'La red rechazó el video. Revisá que la cuenta siga conectada y volvé a intentarlo.' : null,
-        error_code: failed ? 'media_rejected' : null,
+        error_message: failed ? PUBLISH_ERROR_MESSAGES.provider_rejected!(NETWORK_DISPLAY[item.platform]) : null,
+        error_code: failed ? 'provider_rejected' : null,
         tiktok: item.platform === 'TIKTOK' ? { privacy_level: 'PUBLIC_TO_EVERYONE', allow_comment: true, allow_duet: false, allow_stitch: false, brand_organic: false, branded_content: false } : null,
       };
       posts.push(post);
@@ -901,10 +925,10 @@ export function seedDb(options: SeedOptions, now: number = Date.now()): MockDb {
     const add = (n: number, item: Omit<MockNotification, 'id' | 'workspace' | 'user'>) =>
       notifications.push({ id: mid(KIND.notification, n), workspace: mainWorkspace, user: sessionUser, ...item });
     if (review) add(1, { type: 'project_ready', title: `${review.title.split(' — ')[0]} está listo para revisar`, body: `Encontramos ${review.clips.length} clips.`, created_at: iso(now - 12 * MIN), read_at: null, project_id: review.id, post_id: null });
-    if (failedPost) add(2, { type: 'post_failed', title: 'No pudimos publicar en TikTok', body: failedPost.clip.title, created_at: iso(now - 6 * HOUR), read_at: null, project_id: failedPost.clip.project_id, post_id: failedPost.id });
+    if (failedPost) add(2, { ...postFailedNotification(failedPost), created_at: iso(now - 6 * HOUR), read_at: null });
     if (done) add(3, { type: 'render_finished', title: `${done.title}: terminó el render`, body: `${done.clips.length} clips listos.`, created_at: iso(now - 1 * DAY), read_at: iso(now - 20 * HOUR), project_id: done.id, post_id: null });
     if (failed) add(4, { type: 'project_failed', title: `${failed.title} no se pudo procesar`, body: `Te devolvimos ${failed.cost?.amount ?? 0} tokens.`, created_at: iso(now - 3 * DAY), read_at: iso(now - 3 * DAY + HOUR), project_id: failed.id, post_id: null });
-    if ((options.balance ?? balance) < 500) add(5, { type: 'low_balance', title: 'Te queda poco saldo', body: 'No alcanza para un video promedio.', created_at: iso(now - 2 * HOUR), read_at: null, project_id: null, post_id: null });
+    if ((options.balance ?? balance) < 500) add(5, { type: 'low_balance', title: `Te quedan ${(options.balance ?? balance).toLocaleString('es-AR')} tokens`, body: 'El saldo quedó por debajo de lo que cuesta un video promedio.', created_at: iso(now - 2 * HOUR), read_at: null, project_id: null, post_id: null });
 
     let activityIndex = 0;
     for (const project of projects) {
@@ -916,6 +940,10 @@ export function seedDb(options: SeedOptions, now: number = Date.now()): MockDb {
       };
       push('project_created', 0, 'Creó el proyecto', null);
       push('tokens_reserved', 1000, 'Reserva por el procesamiento', -(project.cost?.amount ?? 0));
+      // How that reservation ended, as the backend says it in its three items (`reservation_state`): charged with the render, returned with the failure.
+      const reservationState = project.status === 'completed' || project.status === 'partial' ? 'charged' : project.status === 'failed' ? 'refunded' : 'reserved';
+      const reservation = activity[activity.length - 1];
+      if (reservation) reservation.reservation_state = reservationState;
       if (project.metadata.pte) push('prompt_applied', 30_000, 'La IA aplicó la configuración del prompt', null, null);
       if (['awaiting_approval', 'rendering', 'completed', 'partial'].includes(project.status) && project.project_type === 'repurpose')
         push('review_ready', 8 * MIN, `Listo para revisar: ${project.clips.length} clips sugeridos`, null, null);
@@ -924,10 +952,12 @@ export function seedDb(options: SeedOptions, now: number = Date.now()): MockDb {
       if (project.status === 'completed' || project.status === 'partial') {
         push('render_finished', 26 * MIN, 'Terminó el render', null, null);
         push('tokens_charged', 26 * MIN + 1000, 'Cobro del procesamiento', -(project.cost?.amount ?? 0), null);
+        if (reservation) Object.assign(activity[activity.length - 1] ?? {}, { reservation_state: reservationState });
       }
       if (project.status === 'failed') {
         push('project_failed', 6 * MIN, 'El proceso falló', null, null);
         push('tokens_refunded', 7 * MIN, 'Devolución de la reserva', project.cost?.amount ?? 0, null);
+        if (reservation) Object.assign(activity[activity.length - 1] ?? {}, { reservation_state: reservationState });
       }
     }
     for (const post of posts) {

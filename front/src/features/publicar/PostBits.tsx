@@ -1,12 +1,13 @@
 'use client';
 
+import { useState } from 'react';
 import type { PostStatus } from '@/api/contracts/projects';
 import type { ScheduledPost } from '@/api/contracts/social';
 import { formatTime } from '@/lib/format';
 import { POST_STATUS } from '@/lib/project-status';
-import { Badge, Icon, NETWORKS, cx, type IconName, type Tone } from '@/ui';
+import { Badge, Icon, NETWORKS, VideoThumb, cx, type IconName, type Tone, type VideoThumbProps } from '@/ui';
 import styles from './Publicaciones.module.css';
-import { shortDay, type PostGroup } from './posts';
+import { UNCONFIRMED_LABEL, mayBeOut, shortDay, type PostGroup } from './posts';
 
 const TONE_CLASS: Record<string, string | undefined> = {
   neutral: styles.stNeutral,
@@ -16,16 +17,27 @@ const TONE_CLASS: Record<string, string | undefined> = {
   err: styles.stErr,
 };
 
+/**
+ * The thumbnail of a publication's clip (`clip.thumbnail_url`), or the design's placeholder when the clip
+ * has none. Its URL is temporary: one that no longer loads falls back to the placeholder instead of a
+ * broken image.
+ */
+export function PostThumb({ clip, ...thumb }: { clip: Pick<ScheduledPost['clip'], 'id' | 'thumbnail_url'> } & Omit<VideoThumbProps, 'src' | 'seed' | 'ratio' | 'onImageError'>) {
+  const [broken, setBroken] = useState<string | null>(null);
+  const url = clip.thumbnail_url && clip.thumbnail_url !== broken ? clip.thumbnail_url : null;
+  return <VideoThumb ratio="9:16" seed={clip.id} src={url} onImageError={() => setBroken(clip.thumbnail_url)} {...thumb} />;
+}
+
 export function statusIcon(status: PostStatus): IconName {
   return POST_STATUS[status].icon ?? 'edit';
 }
 
 /** Publication state as a badge: icon and word, never color alone. */
-export function StatusBadge({ status, size }: { status: PostStatus; size?: 'sm' | 'md' }) {
+export function StatusBadge({ status, size, unconfirmed = false }: { status: PostStatus; size?: 'sm' | 'md'; /** A failure that may be out (`mayBeOut`): «Sin confirmar», not «Error». */ unconfirmed?: boolean }) {
   const meta = POST_STATUS[status];
   return (
-    <Badge tone={meta.tone as Tone} icon={statusIcon(status)} size={size}>
-      {meta.label}
+    <Badge tone={unconfirmed ? 'warn' : (meta.tone as Tone)} icon={statusIcon(status)} size={size}>
+      {unconfirmed ? UNCONFIRMED_LABEL : meta.label}
     </Badge>
   );
 }
@@ -42,7 +54,7 @@ export function StatusGlyph({ status, className }: { status: PostStatus; classNa
 
 /** "mar 24 nov, 09:00. El precio se defiende. YouTube: Error; TikTok: Publicado" */
 export function groupLabel(group: PostGroup): string {
-  const states = group.posts.map((post) => `${NETWORKS[post.platform].shortName}: ${POST_STATUS[post.status].label}`).join('; ');
+  const states = group.posts.map((post) => `${NETWORKS[post.platform].shortName}: ${mayBeOut(post) ? UNCONFIRMED_LABEL : POST_STATUS[post.status].label}`).join('; ');
   return `${shortDay(group.at)}, ${formatTime(group.at)}. ${group.title}. ${states}`;
 }
 

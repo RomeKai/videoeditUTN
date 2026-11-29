@@ -1,4 +1,5 @@
 import type { Project } from '@/api/contracts/projects';
+import { BRAND_KIT_NOT_APPLIED_SHORT } from '@/lib/brand-kit';
 import { formatNumber } from '@/lib/format';
 import { LABELS } from '@/lib/project-status';
 
@@ -35,6 +36,8 @@ export interface StyleRow {
   value: string;
   /** Hex color to draw next to the value (subtitles). */
   swatch?: string;
+  /** A short line under the value (the brand kit: stored, not applied yet). */
+  note?: string;
 }
 
 /** The manual camera is off while it keeps its default values (map C1 › Opciones avanzadas). */
@@ -96,6 +99,7 @@ export function describeStyle(project: StyleSource): StyleRow[] {
       : { key: 'subtitles', label: 'Subtítulos', value: 'Sin subtítulos' },
   );
   rows.push({ key: 'silences', label: 'Quitar silencios', value: project.remove_silences ? 'Sí' : 'No' });
-  if (project.brand_kit_name) rows.push({ key: 'brand', label: 'Brand kit', value: project.brand_kit_name });
+  // Stored with the project; no render reads it yet, so it is not part of what the clip looks like.
+  if (project.brand_kit_name) rows.push({ key: 'brand', label: 'Brand kit', value: project.brand_kit_name, note: BRAND_KIT_NOT_APPLIED_SHORT });
   return rows;
 }

@@ -27,11 +27,16 @@ export function useEstimate(input: contract.EstimateRequest | null) {
   });
 }
 
-export function useSubscription({ enabled = true }: { enabled?: boolean } = {}) {
+/**
+ * `alwaysOnFocus`: read it again every time the tab comes back, even when it was just read. For the
+ * screen where a stale answer misleads (Planes: a payment settled in another tab).
+ */
+export function useSubscription({ enabled = true, alwaysOnFocus = false }: { enabled?: boolean; alwaysOnFocus?: boolean } = {}) {
   return useScopedQuery({
     queryKey: keys.billing.subscription,
     queryFn: ({ signal }) => apiCall(contract.getSubscription, { signal }),
     enabled,
+    ...(alwaysOnFocus ? { refetchOnWindowFocus: 'always' as const } : {}),
   });
 }
 
@@ -43,6 +48,22 @@ export function useChangePlan() {
       apiCall(contract.changePlan, { body: { plan_id: planId, return_url: returnUrl } }),
     onSuccess: () =>
       Promise.all([queryClient.invalidateQueries({ queryKey: keys.billing.all }), queryClient.invalidateQueries({ queryKey: keys.me })]),
+  });
+}
+
+/**
+ * «Seguir con …» in Planes: cancels the plan payment and the scheduled downgrade the screen showed, never the
+ * plan. It sends what the screen saw, so a stale screen gets a 409 with a `code` instead of a plan change.
+ * Billing is read again whatever the answer: either way the screen may be behind.
+ */
+export function useCancelPending() {
+  const queryClient = useQueryClient();
+  const refresh = () =>
+    Promise.all([queryClient.invalidateQueries({ queryKey: keys.billing.all }), queryClient.invalidateQueries({ queryKey: keys.me })]);
+  return useMutation({
+    mutationFn: ({ currentPlanId, paymentId, pendingPlanId }: { currentPlanId: string; paymentId?: string; pendingPlanId?: string }) =>
+      apiCall(contract.cancelPending, { body: { current_plan_id: currentPlanId, payment_id: paymentId, pending_plan_id: pendingPlanId } }),
+    onSettled: refresh,
   });
 }
 
@@ -84,10 +105,14 @@ export function useTokenPackages({ enabled = true }: { enabled?: boolean } = {})
   return useScopedQuery({ queryKey: keys.billing.packages, queryFn: ({ signal }) => apiCall(contract.listTokenPackages, { signal }), staleTime: 5 * 60_000, enabled });
 }
 
-/** G4: returns the purchase with `checkout_url`; the screen sends the browser there. */
+/**
+ * G4: returns the purchase with `checkout_url`; the screen sends the browser there. `idempotencyKey`: one per
+ * submit of the person, the same when that submit is retried (the server answers the purchase it already started).
+ */
 export function useCreateTokenPurchase() {
   return useMutation({
-    mutationFn: (body: { package_id?: string; custom_tokens?: number; return_url: string }) => apiCall(contract.createTokenPurchase, { body }),
+    mutationFn: ({ idempotencyKey, ...body }: { package_id?: string; custom_tokens?: number; return_url: string; idempotencyKey?: string }) =>
+      apiCall(contract.createTokenPurchase, { body, idempotencyKey }),
   });
 }
 
@@ -98,5 +123,12 @@ export function useTokenPurchase(id: string | null | undefined) {
     queryFn: ({ signal }) => apiCall(contract.getTokenPurchase, { params: { id: id ?? '' }, signal }),
     enabled: Boolean(id),
     ...pollWhile<contract.TokenPurchase>((purchase) => purchase?.status === 'pending'),
+  });
+}
+
+/** Test checkout (`/dev/checkout`) with `billing` on the backend: the simulated provider approves or rejects the payment. */
+export function useSimulatePurchase() {
+  return useMutation({
+    mutationFn: ({ id, approved }: { id: string; approved: boolean }) => apiCall(contract.simulatePurchase, { params: { id }, body: { approved } }),
   });
 }
