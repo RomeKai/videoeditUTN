@@ -303,6 +303,15 @@
 .isFail .mtitle {
   color: var(--fg);
 }
+/* A failure that may be out («Sin confirmar»): a warning to go and look, not an error. */
+.isUnsure {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+.isUnsure .ptitle,
+.isUnsure .mtitle {
+  color: var(--fg);
+}
 .isDraft {
   border-style: dashed;
 }
@@ -861,6 +870,14 @@
   justify-content: flex-end;
   font-size: 13px;
   text-align: right;
+}
+.genLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-muted);
 }
 .dtext {
   display: flex;

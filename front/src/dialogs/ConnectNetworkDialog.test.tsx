@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http } from 'msw';
+import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_URL } from '@/api/config';
 import { completeMockSocialConnect } from '@/api/mocks/control';
@@ -132,6 +132,58 @@ describe('D6 · Conectar red social', () => {
     // The provider's «Close»: no focus event, only the window gone.
     popup.closed = true;
     expect(await screen.findByRole('dialog', { name: 'YouTube quedó conectada' }, { timeout: 4000 })).toBeInTheDocument();
+  });
+
+  it('«Abrir de nuevo» que falla no cierra la ventana de la red que la persona está usando (revisión de #211)', async () => {
+    // The same name gives the same window back: the one where the person is half way through authorizing.
+    const popup = fakePopup();
+    const user = userEvent.setup();
+    renderScenario(<ConnectNetworkDialog platform="YOUTUBE_SHORTS" onClose={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Continuar en YouTube' }));
+    const again = await screen.findByRole('button', { name: 'Abrir YouTube de nuevo' });
+    const url = popup.location.href;
+    expect(url).not.toBe('');
+    server.use(http.post(`${API_URL}/api/v1/social-accounts/connect/`, () => HttpResponse.json({ error: 'No pudimos abrir la conexión. Probá de nuevo en unos minutos.', code: 'provider_unavailable' }, { status: 502 })));
+    await user.click(again);
+    expect(await screen.findByRole('alert')).toHaveTextContent('No pudimos abrir la conexión.');
+    expect(popup.close).not.toHaveBeenCalled();
+    expect(popup.location.href).toBe(url);
+    // Still waiting on that window: when the account shows up, the dialog says so.
+    completeMockSocialConnect('YOUTUBE_SHORTS', WORKSPACE_IDS.estudio);
+    popup.closed = true;
+    expect(await screen.findByRole('dialog', { name: 'YouTube quedó conectada' }, { timeout: 4000 })).toBeInTheDocument();
+  });
+
+  it('si el diálogo se va con la conexión pedida y sin respuesta, no deja una ventana vacía (revisión de #211)', async () => {
+    const popup = fakePopup();
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.post(`${API_URL}/api/v1/social-accounts/connect/`, async () => {
+        await held;
+        return undefined;
+      }),
+    );
+    const { unmount } = renderScenario(<ConnectNetworkDialog platform="YOUTUBE_SHORTS" onClose={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Continuar en YouTube' }));
+    expect(popup.open).toHaveBeenCalledTimes(1);
+    expect(popup.close).not.toHaveBeenCalled();
+    unmount();
+    expect(popup.close).toHaveBeenCalledTimes(1);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(popup.location.href).toBe('');
+  });
+
+  it('si el diálogo se va con la ventana de la red ya abierta, esa ventana queda: la persona puede terminar ahí', async () => {
+    const popup = fakePopup();
+    const user = userEvent.setup();
+    const { unmount } = renderScenario(<ConnectNetworkDialog platform="YOUTUBE_SHORTS" onClose={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Continuar en YouTube' }));
+    await screen.findByRole('button', { name: 'Abrir YouTube de nuevo' });
+    unmount();
+    expect(popup.close).not.toHaveBeenCalled();
   });
 
   it('sin el email verificado muestra el mensaje del backend, y no deja una ventana vacía abierta', async () => {

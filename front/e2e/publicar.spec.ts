@@ -123,6 +123,103 @@ test.describe('E1 · Publicar y E2 · Publicaciones', () => {
     expectClean(problems, 'lista de publicaciones');
   });
 
+  test('una falla «Sin confirmar»: cada «Reintentar» pregunta antes, y solo «Reintentar igual» la manda (revisión de #211)', async ({ page }) => {
+    await useScenario(page, 'estudio-norte');
+    const problems = watch(page);
+    const retries: string[] = [];
+    page.on('request', (request) => {
+      if (/\/scheduled-posts\/[^/]+\/retry\/$/.test(new URL(request.url()).pathname)) retries.push(request.url());
+    });
+    await page.goto('/publicaciones?vista=lista');
+    await settle(page);
+    // The failure of the seed becomes one whose outcome nobody knows: the network did not answer in time.
+    await page.evaluate(() => {
+      const db = JSON.parse(window.localStorage.getItem('oc.mock.db') ?? '{}') as { posts: Array<{ status: string; error_code: string | null }> };
+      for (const post of db.posts) if (post.status === 'FAILED') post.error_code = 'outcome_unknown';
+      window.localStorage.setItem('oc.mock.db', JSON.stringify(db));
+    });
+    await page.reload();
+    await settle(page);
+    const table = page.getByRole('table');
+    await expect(table.getByText('Sin confirmar')).toBeVisible();
+    await expect(table.getByText('Error', { exact: true })).toHaveCount(0);
+    const confirm = page.getByRole('alertdialog');
+
+    // The banner's «Reintentar»: it asks, the focus is on the way back, and Escape sends nothing.
+    await page.getByRole('button', { name: 'Reintentar', exact: true }).first().click();
+    await expect(confirm).toBeVisible();
+    await expect(confirm).toContainText('Puede que ya haya salido. Revisá TikTok antes: reintentar la publica de nuevo.');
+    await expect(confirm.getByRole('button', { name: 'Volver' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(confirm).toBeHidden();
+
+    // The row's, with the keyboard: Enter opens the question, and Enter again (on «Volver») is not a yes.
+    const rowRetry = table.getByRole('button', { name: /^Reintentar «/ }).first();
+    await rowRetry.focus();
+    await page.keyboard.press('Enter');
+    await expect(confirm).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(confirm).toBeHidden();
+    // A double click is never a question and its «yes»: the second click falls on the dialog's way back, or outside it.
+    await rowRetry.dblclick();
+    await page.keyboard.press('Escape');
+    await expect(confirm).toBeHidden();
+    expect(retries).toEqual([]);
+
+    // The detail's: it says it may be out, asks too, and «Reintentar igual» sends it once.
+    await page.getByRole('button', { name: 'Ver detalle' }).first().click();
+    const detail = page.getByRole('complementary', { name: 'Detalle de la publicación' });
+    await expect(detail.getByText('Puede que el clip se haya publicado igual.')).toBeVisible();
+    await detail.getByRole('button', { name: 'Reintentar', exact: true }).click();
+    await expect(confirm).toBeVisible();
+    expect(retries).toEqual([]);
+    await confirm.getByRole('button', { name: 'Reintentar igual' }).click();
+    await expect(page.getByText(/^Reintentando «/)).toBeVisible();
+    expect(retries).toHaveLength(1);
+    expectClean(problems, 'confirmar antes de reintentar');
+  });
+
+  test('una falla «Sin confirmar» en la semana y en el mes: la ficha no es de error y su «Reintentar» también pregunta (revisión de #211)', async ({ page }) => {
+    await useScenario(page, 'estudio-norte');
+    const problems = watch(page);
+    let retries = 0;
+    page.on('request', (request) => {
+      if (/\/scheduled-posts\/[^/]+\/retry\/$/.test(new URL(request.url()).pathname)) retries += 1;
+    });
+    await page.goto('/publicaciones?vista=lista');
+    await settle(page);
+    const day = await page.evaluate(() => {
+      const db = JSON.parse(window.localStorage.getItem('oc.mock.db') ?? '{}') as { posts: Array<{ status: string; error_code: string | null; publish_at: string }> };
+      let at = '';
+      for (const post of db.posts) {
+        if (post.status !== 'FAILED') continue;
+        post.error_code = 'outcome_unknown';
+        at = post.publish_at;
+      }
+      window.localStorage.setItem('oc.mock.db', JSON.stringify(db));
+      const date = new Date(at);
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    });
+    for (const vista of ['semana', 'mes']) {
+      await page.goto(`/publicaciones?vista=${vista}&fecha=${day}`);
+      await settle(page);
+      const card = page.locator('[aria-label*="TikTok: Sin confirmar"]').first();
+      await expect(card).toBeVisible();
+      await expect(page.locator('[aria-label*="TikTok: Error"]')).toHaveCount(0);
+      // The warning's glyph, not the error's.
+      await expect(card.locator('[data-unconfirmed]')).toHaveCount(1);
+      await card.click();
+      const detail = page.getByLabel('Detalle de la publicación').first();
+      await detail.getByRole('button', { name: 'Reintentar', exact: true }).click();
+      const confirm = page.getByRole('alertdialog');
+      await expect(confirm.getByRole('button', { name: 'Volver' })).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(confirm).toBeHidden();
+    }
+    expect(retries).toBe(0);
+    expectClean(problems, 'sin confirmar en el calendario');
+  });
+
   test('campana: «una publicación falló» abre el detalle de esa publicación', async ({ page }) => {
     await useScenario(page, 'estudio-norte');
     const problems = watch(page);

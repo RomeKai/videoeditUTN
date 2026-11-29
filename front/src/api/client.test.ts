@@ -9,7 +9,9 @@ import { API_URL, REQUEST_TIMEOUT_MS, SLOW_REQUEST_TIMEOUT_MS, UPLOAD_STALL_TIME
 import { exportTransactions } from './contracts/billing';
 import { createBrandKit, duplicateBrandKit, updateBrandKit } from './contracts/brandkits';
 import real from './contracts/drf/responses.json';
-import { createProject, createProjectFromPrompt, downloadAllClips } from './contracts/projects';
+import { estimateCost } from './contracts/billing';
+import { createProject, createProjectFromPrompt, downloadAllClips, probeLink } from './contracts/projects';
+import { connectSocialAccount } from './contracts/social';
 import { defineEndpoint } from './endpoint';
 import { ApiError, ContractError, NetworkError, RequestTimeoutError, SessionExpiredError, UploadStalledError, isOutcomeUnknown } from './errors';
 import { createQueryClient, shouldRetry } from './query';
@@ -858,6 +860,34 @@ describe('un 502, 503 o 504 de un proxy en una escritura', () => {
     const { error } = await answered('GET', 504, GATEWAY_HTML);
     expect(error.outcomeUnknown).toBe(false);
     expect(errorMessage(error, 'No pudimos cargar esto.')).toBe('No pudimos cargar esto.');
+  });
+
+  it('un POST que se puede repetir (`safeToRepeat`: un estimado, reconocer un link, pedir la URL de conexión) no deja nada para revisar: ni «puede que se haya hecho» ni leer todo de nuevo', async () => {
+    const askThing = defineEndpoint({ ...createThing, id: 'test.askThing', safeToRepeat: true });
+    setTokens({ access: 'acceso-1', refresh: 'refresh-1' });
+    for (const status of [502, 504]) {
+      server.use(http.post(`${API_URL}/api/v1/things/`, () => new HttpResponse(GATEWAY_HTML, { status, headers: { 'Content-Type': 'text/html' } })));
+      const error = (await apiCall(askThing, { body: { name: 'x' } }).catch((caught: unknown) => caught)) as ApiError;
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error.status).toBe(status);
+      expect(error.outcomeUnknown).toBe(false);
+      expect(isOutcomeUnknown(error)).toBe(false);
+      expect(errorMessage(error, 'No pudimos calcular el costo.')).toBe('No pudimos calcular el costo.');
+      const client = createQueryClient();
+      const invalidate = vi.spyOn(client, 'invalidateQueries');
+      await new MutationObserver(client, { mutationFn: () => Promise.reject(error) }).mutate().catch(() => undefined);
+      expect(invalidate).not.toHaveBeenCalled();
+    }
+    // The same answer to the write next to it is still an outcome nobody knows.
+    expect((await answered('POST', 504, GATEWAY_HTML)).error.outcomeUnknown).toBe(true);
+    // And one that timed out is a plain network error.
+    expect(new NetworkError('test.askThing', new RequestTimeoutError(1000), 'POST', true).outcomeUnknown).toBe(false);
+    expect(new NetworkError('test.createThing', new RequestTimeoutError(1000), 'POST').outcomeUnknown).toBe(true);
+  });
+
+  it('los tres POST que se pueden repetir lo dicen en el contrato', () => {
+    expect([probeLink.safeToRepeat, connectSocialAccount.safeToRepeat, estimateCost.safeToRepeat]).toEqual([true, true, true]);
+    expect(createProject.safeToRepeat).toBeUndefined();
   });
 
   it('un 502 o un 503 que dice la API (`error` y `code`) es una negativa: no se hizo', async () => {

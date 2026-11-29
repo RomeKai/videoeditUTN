@@ -247,7 +247,9 @@ export function buildSubmission({ pairs, dates, textOf, hasText, draftOf, tiktok
     const draft = draftOf(clipId, platform);
     // The panel showed this text over the draft's AI text: an empty caption or hashtags removes the AI's
     // (the backend's `caption_cleared`, `hashtags_cleared`) instead of falling back to it (rehearsal 8).
-    const overAi = 'caption' in text && draft && hasAiText(draft) ? { replaces_ai_text: true } : {};
+    // The same when the AI text is still on its way (`seo_status: 'pending'`): the person's text went out as the
+    // screen showed it, and a part they left empty must not be filled by a text that lands afterwards (review of #222).
+    const overAi = 'caption' in text && draft && (hasAiText(draft) || draft.seo_status === 'pending') ? { replaces_ai_text: true } : {};
     if (draft) updates.push({ clipId, platform, draft, request: { id: draft.id, publish_at: publishAt, ...text, ...overAi, ...extra } });
     else creates.push({ video_clip: clipId, platform, publish_at: publishAt, ...text, ...extra });
   }

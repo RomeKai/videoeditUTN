@@ -72,6 +72,14 @@ export interface EndpointDef<
   /** The endpoint takes `Idempotency-Key`: a retry with the same key does not repeat the write (goes to CONTRACT.md). */
   idempotencyKey?: boolean;
   /**
+   * True for a POST whose lost answer (a timeout, or a 502/503/504 from a proxy) leaves nothing the person
+   * has to check: it asks, checks or computes, or what it does the first time is the same when asked again
+   * (`social.connect` makes sure the workspace has its profile at the provider and hands out a URL). The
+   * client treats it like a GET: no «puede que se haya hecho» and nothing read again (`outcomeUnknown` in
+   * ./errors). Goes to CONTRACT.md.
+   */
+  safeToRepeat?: boolean;
+  /**
    * How long to wait for the answer, in ms, when the default (`REQUEST_TIMEOUT_MS`) does not fit:
    * more for an endpoint that answers slowly on purpose, `false` for none. The time a multipart
    * body takes to upload never counts.

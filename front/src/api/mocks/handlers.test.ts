@@ -1113,6 +1113,11 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     expect(after.clips.map((clip) => clip.status)).toEqual(['failed', 'failed']);
     expect(transaction(approved.transaction_id)).toMatchObject({ status: 'FAILED' });
     expect(finishedText(await activityOf(review.id))).toMatch(/^No se pudo renderizar: no se generó ningún clip\. Te devolvimos [\d.,]+ tokens?\.$/);
+    // The bell does not say «terminó el render» either (notifications/services.py · `render_failed_message`, after #210):
+    // its own title, and the words of Actividad.
+    const rang = (await apiCall(notifications.listNotifications)).results.filter((item) => item.project_id === review.id && item.type === 'render_finished');
+    expect([rang[0]?.title, rang[0]?.body]).toEqual([`${review.title}: no se pudo renderizar`, finishedText(await activityOf(review.id))]);
+    expect(rang.some((item) => item.title.endsWith('terminó el render'))).toBe(false);
 
     // The retry of one of them is delivered: the project has one ready and one in error.
     const failed = after.clips[0];
