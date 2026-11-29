@@ -96,23 +96,32 @@ class ClearedTextGoesOutAsShownTests(ClearedTextHarness):
         self.assertEqual(shown["hashtags"], AI_TAGS)
         self.assertEqual(sent, compose_caption(MINE, AI_TAGS))
 
-    def test_emptied_before_the_ai_text_the_ai_still_adds_it(self):
-        # Scheduled with a caption of its own while the AI text was on its way: the AI adds the
-        # hashtags when they land, as before (they were never shown and removed).
+    def scheduled_while_the_text_is_on_its_way(self, **body):
         post = self.make_post(platform=Platform.YOUTUBE_SHORTS, status=Status.DRAFT)
         ScheduledPost.objects.filter(pk=post.pk).update(seo_requested_at=timezone.now() - timedelta(seconds=5))
 
-        response = self.patch_post(
-            post, caption=MINE, hashtags=[], publish_at=self.later.isoformat(), replaces_ai_text=True,
-        )
+        response = self.patch_post(post, caption=MINE, hashtags=[], publish_at=self.later.isoformat(), **body)
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()["hashtags"], [])
         ScheduledPost.objects.filter(pk=post.pk).update(
             generated_caption=AI_CAPTION, generated_hashtags=AI_TAGS, seo_requested_at=None,
         )
+        return self.client.get(detail(post), **self.ws).json()
 
-        shown = self.client.get(detail(post), **self.ws).json()
+    def test_emptied_before_the_ai_text_without_the_flag_the_ai_still_adds_it(self):
+        # Scheduled with a caption of its own while the AI text was on its way, by a screen that
+        # does not say it showed the AI text: the AI adds the hashtags when they land, as before.
+        shown = self.scheduled_while_the_text_is_on_its_way()
+
         self.assertEqual((shown["caption"], shown["hashtags"]), (MINE, AI_TAGS))
+
+    def test_emptied_while_the_ai_text_was_on_its_way_stays_empty(self):
+        # Review of #222: the panel lets the person write while the text is generated, and says so
+        # (`replaces_ai_text`). What they left empty is theirs: the text that lands never fills it.
+        # This test said the opposite before («the AI still adds it»).
+        shown = self.scheduled_while_the_text_is_on_its_way(replaces_ai_text=True)
+
+        self.assertEqual((shown["caption"], shown["hashtags"]), (MINE, []))
 
     def test_writing_hashtags_again_after_removing_them_sends_those(self):
         post = self.ai_draft()

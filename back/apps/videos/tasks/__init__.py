@@ -50,6 +50,7 @@ from apps.videos.tasks.render import (  # noqa: F401
 from apps.videos.tasks.social import (  # noqa: F401
     dispatch_scheduled_posts_batch,
     upload_to_social_network,
+    fill_post_links,
     SEO_LOCK_TTL_SECONDS,
     SEO_PENDING_TTL_SECONDS,
     process_video_seo,

@@ -16,6 +16,7 @@ from django.conf import settings
 from .base import (  # noqa: F401  (the package's API)
     ADMIN_TIMEOUT_SECONDS,
     INSTAGRAM_REELS,
+    LINK_TIMEOUT_SECONDS,
     PLATFORMS,
     PUBLISH_LOCK_TTL_SECONDS,
     PUBLISH_TIMEOUT_SECONDS,
@@ -26,10 +27,12 @@ from .base import (  # noqa: F401  (the package's API)
     Account,
     AccountStatus,
     CreatedProfile,
+    PostLink,
     PublishRequest,
     PublishResult,
     SocialProvider,
     TikTokOptions,
+    allowed_tiktok_privacy_levels,
     idempotency_key,
 )
 from .errors import (  # noqa: F401
