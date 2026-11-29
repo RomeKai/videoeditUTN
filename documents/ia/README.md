@@ -88,6 +88,7 @@ Rutas relativas a `back/apps/videos/` salvo indicación.
 | [services/seo_engine.py](../../back/apps/videos/services/seo_engine.py) | `SEOOptimizationService`: caption y hashtags por publicación. `clip_transcript`, `compose_caption` |
 | [services/media_validation.py](../../back/apps/videos/services/media_validation.py) | `validate_upload`: tipo real con libmagic, ffprobe y límites `AI_UPLOAD_*` |
 | [services/render_engine.py](../../back/apps/videos/services/render_engine.py) | `RenderEngine.render_clip`: layout, subtítulos, export y subida de un clip |
+| [services/fast_composite.py](../../back/apps/videos/services/fast_composite.py) | `for_encoding` y `accelerate`: los subtítulos, la marca de agua y los paneles se componen solo donde cambian el cuadro, con los mismos píxeles que MoviePy |
 | [services/layouts/](../../back/apps/videos/services/layouts/__init__.py) | `get_layout_strategy` y `LAYOUT_REGISTRY`: `fill`, `fit`, `blurred`, `split`, `pip`, `versus`, `active` |
 | [services/layouts/camera.py](../../back/apps/videos/services/layouts/camera.py) | `ManualCamera`, `preset_region` y `manual_box`: qué región de la fuente muestra la cámara en `split` y `versus`. Funciones puras |
 | [services/face_tracker.py](../../back/apps/videos/services/face_tracker.py) | `FaceTracker`: detección con MediaPipe, `track_faces` y `generate_path` |

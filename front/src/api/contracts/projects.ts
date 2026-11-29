@@ -190,9 +190,10 @@ export const Clip = z.object({
   /**
    * True for a `completed` or `published` clip whose file was rendered with another style than the one
    * the project has now: a PATCH of the project changed what the render reads (layout, subtitles,
-   * framing) and the clip was not rendered again. Read-only (VideoClipSerializer.get_style_outdated).
-   * The web app never sends those fields in a PATCH (UpdateProjectRequest), so it only sees `true` in a
-   * project changed through the API. Optional for backends from before it existed.
+   * framing, or a brand kit with another font, subtitle colors or logo), or its brand kit was edited or
+   * deleted, and the clip was not rendered again. Read-only (VideoClipSerializer.get_style_outdated).
+   * From the web app: after «Cambiar» the brand kit of a project, or after editing a kit its projects
+   * use. Optional for backends from before it existed.
    */
   style_outdated: z.boolean().optional(),
   /** Proposed (gap 11): why the render failed (class name). The retry is paid whatever the reason (clips.retry). */
@@ -593,8 +594,9 @@ export type ActivityItem = z.infer<typeof ActivityItem>;
 
 /**
  * New style for "Renderizar todo de nuevo" / "Volver a renderizar con otro estilo". `brand_kit` is saved with the
- * style and never changes the price; sent with nothing else that changes, it is a 400 `brand_kit_not_rendered`:
- * no render reads the kit yet, and the project's PATCH changes it for free.
+ * style and never changes the price. The render applies the kit's font, subtitle colors and logo: a kit that draws
+ * something else is a change of style like any other. One that draws the same (another name, accent, intro...),
+ * sent with nothing else that changes, is a 400 `brand_kit_not_rendered`; the project's PATCH saves it for free.
  */
 export const RerenderRequest = z
   .object({
@@ -763,7 +765,7 @@ export const updateProject = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update',
-    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver el 409 ni ese 400 del video. El brand kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: cambiarlo no vuelve a renderizar nada. Un PATCH por la API que cambia lo que lee el render (layout, subtítulos, encuadre) tampoco renderiza: la respuesta trae `render_outdated: true` y cada clip entregado `style_outdated: true` hasta que se rendericen. Los colores se guardan en mayúsculas (`#ff2d55` → `#FF2D55`). El cuerpo puede pesar hasta 5 MB (413 `request_too_large`), como cualquier pedido sin archivo.',
+    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver ese 400 del video. Mientras el proyecto renderiza solo cambia el título: el brand kit espera como el resto del estilo (409 `{ detail }`), porque el render lo lee (su fuente, los colores de los subtítulos y el logo). Guardar un kit es gratis y no renderiza nada; si lo que el render aplica cambia, o con un PATCH por la API que cambia lo que lee el render (layout, subtítulos, encuadre), la respuesta trae `render_outdated: true` y cada clip entregado `style_outdated: true` hasta que se rendericen. Los colores se guardan en mayúsculas (`#ff2d55` → `#FF2D55`). El cuerpo puede pesar hasta 5 MB (413 `request_too_large`), como cualquier pedido sin archivo.',
   },
   screens: ['B2', 'D1', 'D5'],
 });
@@ -860,7 +862,7 @@ export const rerenderProject = defineEndpoint({
     { status: 400, when: 'Un campo del estilo inválido (por campo, como el PATCH del proyecto), o un clip más largo de lo que un render termina.' },
     {
       status: 400,
-      when: '`{ error, code: "brand_kit_not_rendered" }`: el pedido trae `brand_kit` y nada de lo que el render lee cambia. El brand kit todavía no se aplica a los clips: no se reserva nada y no se guarda; se cambia gratis con `PATCH projects/:id/`.',
+      when: '`{ error, code: "brand_kit_not_rendered" }`: el pedido trae `brand_kit` y nada de lo que el render lee cambia: ni el estilo, ni lo que el render aplica del kit (su fuente, los dos colores de los subtítulos y el logo). Saldría el mismo video: no se reserva nada y no se guarda; se cambia gratis con `PATCH projects/:id/`. Un kit con otra fuente, otros colores u otro logo sí es un cambio de estilo: 202 y se cobra como cualquier otro.',
     },
     { status: 402, when: 'Saldo insuficiente: `{ error, required }`. La UI abre D2.' },
     { status: 403, when: 'El plan no permite la resolución o la suma de segundos (`code: "resolution"` / `"duration"`). La UI abre D3.' },

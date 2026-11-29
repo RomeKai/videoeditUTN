@@ -56,7 +56,8 @@ services:
 
   # Arrancan cuando web ya migró: así ninguna tarea corre contra una base sin tablas.
   worker:
-    # Pocos procesos: cada render usa mucha CPU y memoria (ADR-003).
+    # Pocos procesos: cada render usa mucha CPU y memoria (ADR-003). Cada proceso renderiza un clip
+    # a la vez; más procesos que vCPU no rinde. En la nube lo calcula docker/cloud/instalar.sh.
     command: celery -A backend worker -l info -Q celery,render -c ${DEMO_WORKER_CONCURRENCY:-2}
     restart: on-failure
     environment:

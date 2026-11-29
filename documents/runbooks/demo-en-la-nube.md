@@ -4,6 +4,7 @@
 > **Ensayado:** 2026-11-29, en una sandbox y no en AWS: los tres archivos de compose con Caddy, HTTPS con la CA propia de Caddy (`localhost`), 2 CPU y 8 GB. Qué se probó y qué no está en [la última sección](#qué-se-verificó-y-qué-no).
 > **Qué levanta:** la [demo híbrida](demo.md) entera (Postgres, Valkey, Django, worker, beat, la web y el nginx) en una sola máquina de AWS, con **Caddy** adelante: HTTPS con un certificado de verdad y un usuario y una contraseña para entrar. Queda en **https://&lt;tu dominio&gt;**, y entra cualquiera que tenga el link y esa contraseña.
 > **Cuánto tarda:** una hora la primera vez, con la consola de AWS. El build de las imágenes tarda unos 10 minutos.
+> **La arquitectura y el porqué de cada pieza:** [Arquitectura cloud](../cloud/arquitectura-cloud.md).
 
 Es la misma demo de [demo.md](demo.md): lo que es real y lo que es mock, el recorrido y los consejos para presentar valen igual. Este runbook solo cambia **dónde corre**, con tres diferencias: Redes y Publicar pueden ser **reales** si le das al instalador una key de Ayrshare ([Redes y Publicar de verdad](#redes-y-publicar-de-verdad)), la cuenta puede quedar sin los datos de ejemplo ([Una cuenta sin ejemplos](#una-cuenta-sin-ejemplos)), y la web no muestra el botón del matraz. Por qué hace falta HTTPS: los mocks de la web son un service worker, y el navegador solo los arranca en `localhost` o con HTTPS.
 
@@ -99,6 +100,8 @@ El script de Docker deja el servicio prendido al arrancar: si la máquina se rei
 >
 > También pregunta por una `AYRSHARE_API_KEY`, que es opcional: con ella Redes y Publicar son reales (Enter solo la saltea). Opciones: `--sin-redes`, `--sin-ejemplos` y `--con-ejemplos`. Están en [Redes y Publicar de verdad](#redes-y-publicar-de-verdad) y [Una cuenta sin ejemplos](#una-cuenta-sin-ejemplos).
 >
+> Elige solo cuántos procesos tiene el worker según la máquina (`--workers=N` lo fija a mano) y deja el encode rápido del render. Está en [Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido).
+>
 > **Bajalo de nuevo cada vez** (el `curl` de arriba): el instalador actualiza el repo, pero el que corre es la copia de `~/instalar.sh`, y una copia vieja no conoce las opciones nuevas.
 
 
@@ -137,6 +140,8 @@ set_env AI_FALLBACK_LLM_MODEL gemini/gemini-3.1-flash-lite
 set_env AI_TRANSCRIPTION_LANGUAGE es
 set_env USE_R2 False
 set_env MAINTENANCE_MODE False
+set_env RENDER_FFMPEG_PRESET veryfast
+set_env RENDER_FFMPEG_CRF 20
 for k in GEMINI_API_KEY GROQ_API_KEY OPENAI_API_KEY; do read -rsp "$k: " v; echo; set_env "$k" "$v"; done
 ```
 
@@ -146,7 +151,7 @@ Después, el segundo: deja el archivo solo para tu usuario y comprueba que las t
 cd ~/videoeditUTN
 chmod 600 back/.env
 for k in GEMINI_API_KEY GROQ_API_KEY OPENAI_API_KEY; do grep -qE "^$k=(your-|gsk-your|sk-your|$)" back/.env && echo "$k: FALTA" || echo "$k: ok"; done
-grep -E '^(AI_CORE_V2_ENABLED|TRANSCRIPTION_BACKEND|AI_DEFAULT_LLM_MODEL|AI_FALLBACK_LLM_MODEL|AI_TRANSCRIPTION_LANGUAGE|USE_R2|MAINTENANCE_MODE)=' back/.env
+grep -E '^(AI_CORE_V2_ENABLED|TRANSCRIPTION_BACKEND|AI_DEFAULT_LLM_MODEL|AI_FALLBACK_LLM_MODEL|AI_TRANSCRIPTION_LANGUAGE|USE_R2|MAINTENANCE_MODE|RENDER_FFMPEG_PRESET|RENDER_FFMPEG_CRF)=' back/.env
 ```
 
 Las tres tienen que decir `ok`. Si alguna dice `FALTA`, volvé a pegar el primer bloque.
@@ -162,6 +167,7 @@ Qué queda y por qué:
 | `AI_TRANSCRIPTION_LANGUAGE` | `es` | La demo fija el castellano; vacío = detecta el idioma. El instalador lo escribe siempre |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY` | Las tuyas | Elegir los clips, transcribir y moderar. Sin la de OpenAI todo proyecto nuevo termina en error (la moderación falla cerrado) |
 | `USE_R2` | `False` | Los archivos quedan en el disco de la máquina y los sirve el nginx |
+| `RENDER_FFMPEG_PRESET` y `RENDER_FFMPEG_CRF` | `veryfast` y `20` | El encode del render con menos de la mitad de CPU y una calidad medida igual o apenas mayor que la del código (`medium` y 23), en un archivo un 30 % más grande ([Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido)). El instalador los escribe si no hay un preset puesto a mano |
 | `AYRSHARE_*` y el resto | Como vienen | Redes y publicaciones son mocks en la demo híbrida. Para que sean reales, usá el instalador: [Redes y Publicar de verdad](#redes-y-publicar-de-verdad) |
 
 ### `.env` de la raíz
@@ -204,6 +210,7 @@ Tiene que decir `compose OK` **sin** ningún aviso `The "..." variable is not se
 | `BASIC_AUTH_USER` y `BASIC_AUTH_HASH` | El usuario (`demo`) y el hash de la contraseña de la web. La contraseña no queda escrita en ningún lado: anotala vos |
 | `BASIC_AUTH_COOKIE_TOKEN` | Al azar. La API no puede pedir usuario y contraseña (la web ya manda su propio `Authorization` en cada pedido): pide una cookie con este valor, que Caddy le da al navegador cuando pasa el usuario y la contraseña |
 | `POSTGRES_PASSWORD` | Al azar. **Antes del primer `up`**: la base se crea con ella y no la cambia después |
+| `DEMO_WORKER_CONCURRENCY` | Opcional: cuántos procesos tiene el worker (sin la línea, 2). El instalador la escribe siempre, calculada para la máquina, y conserva un número puesto a mano ([Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido)) |
 
 ## 6. Levantar y sembrar
 
@@ -255,7 +262,7 @@ Si las cinco cosas andan, la máquina está lista. Seguí con [antes de la prese
 
 Si la máquina se reinicia (o la apagás y la prendés), todo vuelve solo en uno o dos minutos: cada servicio tiene `restart: unless-stopped`. Comprobalo con `demo ps`.
 
-El worker corre 2 procesos, así un render no espera a que termine el análisis de otro video. Si muere por memoria (`demo logs worker` muestra `Killed` o `exited with code 137`), bajalo a uno: `DEMO_WORKER_CONCURRENCY=1 demo up -d worker`.
+El worker corre 2 procesos en la máquina de 2 vCPU (el instalador elige cuántos: [Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido)), así un render no espera a que termine el análisis de otro video. Si muere por memoria (`demo logs worker` muestra `Killed` o `exited with code 137`), bajalo a uno: `bash ~/instalar.sh <tu dominio> <tu email> --workers=1`, o sin reconstruir, `DEMO_WORKER_CONCURRENCY=1 demo up -d worker` (vale hasta el próximo `up`).
 
 ## 9. Si algo falla
 
@@ -329,6 +336,44 @@ La key queda en `back/.env`: **las corridas siguientes del instalador siguen con
 
 Sin el instalador: `demo exec web python manage.py seed_demo --clear-examples`.
 
+## Que los clips salgan más rápido
+
+Un render usa CPU todo el tiempo: decodifica la fuente, arma cada cuadro y lo codifica. En la máquina de 2 vCPU el worker corre 2 procesos, y cada proceso renderiza un clip a la vez: con 4 clips en la cola, dos esperan.
+
+**Lo que ya hace el instalador** (correlo de nuevo para tomarlo: `bash ~/instalar.sh <tu dominio> <tu email>`, con el `curl` del [atajo](#4-el-código) antes):
+
+| Qué | Cómo queda | Para cambiarlo |
+|---|---|---|
+| El render compone los subtítulos y la marca de agua solo donde van | Siempre, con el código nuevo. El video que sale es el mismo, byte por byte | `RENDER_FAST_COMPOSITE=False` en `back/.env` lo apaga |
+| El encode de x264 | `RENDER_FFMPEG_PRESET=veryfast` y `RENDER_FFMPEG_CRF=20` en `back/.env`: la calidad medida es igual o apenas mayor que con `medium` y 23 (lo que usa el código sin esas líneas), con menos de la mitad de CPU en el encoder y un archivo un 30 % más grande | Editá `back/.env` y `demo up -d worker`. Un preset que pongas a mano se conserva en las corridas siguientes |
+| Los procesos del worker | `DEMO_WORKER_CONCURRENCY` en el `.env` de la raíz: el menor entre los vCPU y la memoria en GiB dividida 4 (redondeada), entre 1 y 6. En la m7i-flex.large, 2 | `--workers=N` lo fija (se conserva en las corridas siguientes, igual que un número que escribas en el `.env`); `--workers=auto` vuelve al cálculo |
+
+Medido con un clip de 30 s, con subtítulos, en 2 CPU (segundos de CPU; el detalle está en [06](../ia/06-render-caras-y-hablante.md#cuánto-tarda-un-render)):
+
+| Clip | Antes | Ahora |
+|---|---|---|
+| 720p, plan pago (sin marca de agua) | 45 | 28 |
+| 1080p, plan pago | 66 | 31 |
+| 1080p, con marca de agua | 96 | 31 |
+
+La cuenta de la demo está en el plan Pro, sin marca de agua: sus clips salen en algo más de la mitad del tiempo que antes en 720p y en la mitad en 1080p. No se midió en una m7i-flex.large: sus 2 vCPU son los dos hilos de un mismo núcleo, y dos renders a la vez rinden menos que el doble de uno.
+
+**Para ir más rápido en la demo**, de lo que más rinde a lo que menos:
+
+1. **Renderizá antes.** Dejá el proyecto que vas a mostrar con sus clips ya renderizados, y en vivo renderizá uno solo, corto. Un render ya hecho no se vuelve a hacer.
+2. **Una máquina más grande**, si la cuenta de AWS la deja elegir (el plan gratuito nuevo solo deja los tipos marcados *Free tier eligible*; una cuenta paga nueva tiene un tope de vCPU que se ve en **Service Quotas** → **Amazon EC2** → *Running On-Demand Standard instances*):
+   - **m7i-flex.2xlarge** (8 vCPU, 32 GiB): 6 procesos, 6 clips a la vez. **c7i.2xlarge** (8 vCPU, 16 GiB) o **m7i-flex.xlarge** (4 vCPU, 16 GiB): 4. El precio por hora sale en la pantalla al elegirla: más o menos proporcional a los vCPU.
+   - La cuenta es de 4 GiB por proceso: un render llega a 1,4 GiB con una fuente de 1080p en 16:9 y a 3,5 GiB con una **4K en 16:9**. Si vas a renderizar fuentes 4K en una máquina grande, bajá los procesos a mano para que cada uno tenga 4 GiB libres de verdad (`--workers=3` en 16 GiB), o el worker muere por memoria (`Killed` en `demo logs worker`).
+   - Cómo: EC2 → Instances → `onecreator-demo` → **Instance state** → **Stop instance**; cuando diga *Stopped*, **Actions** → **Instance settings** → **Change instance type** → elegí el tipo → **Change**; **Instance state** → **Start instance**. Con la IP fija del paso 1, el dominio sigue apuntando bien.
+   - Entrá por SSH y corré el instalador de nuevo: calcula los procesos para la máquina nueva y lo dice («worker: 4 procesos (8 vCPU y … MiB…»). Sin ese paso el worker sigue con 2.
+   - Después de la demo, volvé al tipo de antes con los mismos pasos, o apagala.
+3. **720p** en el proyecto de la demo (es el valor por defecto de la pantalla de creación): un clip de 1080p tiene 2,25 veces más píxeles.
+4. **Una fuente de 1080p o menos.** Una fuente 4K tarda 2,5 veces más para el mismo clip, porque se decodifica entera. Un link baja la mejor calidad que haya: si el video está en 4K, subí un archivo de 1080p en lugar de pegar el link.
+5. **Sin «seguir caras» ni el layout «Quien habla»** en lo que se renderice en vivo: decodifican el clip una vez más para buscar las caras (un tercio más de tiempo).
+6. **Clips cortos**: el tiempo es proporcional a la duración.
+
+Para ver cuánto tardó cada render: `demo logs worker | grep 'render_clip_task.*succeeded in'`. Y mientras renderiza, `docker stats --no-stream`: el worker tiene que estar cerca de 100 % por vCPU.
+
 ## 10. Después de la demo: apagar y qué cuesta
 
 Precios de us-east-1, aproximados (en sa-east-1, más). Con el plan gratuito nuevo de AWS, salen de los créditos.
@@ -372,7 +417,14 @@ Sumado el 2026-11-29 (redes reales, cuenta sin ejemplos, matraz y rutas torcidas
 - **`seed_demo`**: los tests de `--clear-examples`, de la notificación del proyecto que no existía y de las reglas para conectar una red.
 - **La web**: los tests del botón del matraz y de la lista con `social`.
 
+Sumado el 2026-11-29 (velocidad del render), sin Docker ni AWS:
+
+- **El render**, por el camino de producción (`RenderEngine.compose_clip`, la marca de agua y `write_videofile` con los argumentos de `render_clip`), fijado a 2 CPU, solo y de a dos: los tiempos de [Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido). El H.264 de antes y el de ahora (con el preset del código) tienen el mismo hash en los nueve renders comparados; `veryfast` con CRF 20 se comparó con `medium` y 23 por SSIM y PSNR contra un render sin pérdida.
+- **El instalador**, con dobles de `nproc` y `free`: 2 vCPU y 8 GiB dan 2 procesos; 8 y 16, 4; 8 y 32, 6; 4 y 32, 4; una máquina enorme, 6; 4 GiB, 1. Un número puesto a mano en el `.env` o con `--workers=N` se conserva, `--workers=auto` vuelve al cálculo y un valor inválido corta sin tocar nada. Deja `veryfast` y CRF 20 si no hay un preset, y conserva uno puesto a mano.
+
 Sin verificar:
+
+- **Los tiempos del render en una m7i-flex.large** y en una máquina más grande: se midió en una sandbox de 4 CPU compartida, fijando 2. Cambiar el tipo de instancia tampoco se ensayó.
 
 - **Redes reales de punta a punta en esta máquina**: conectar una red y publicar con la key de verdad. Desde el entorno de desarrollo no se llama a Ayrshare. Ese mismo día salió una publicación privada de TikTok por Ayrshare desde otro entorno, con el mismo backend; lo nuevo acá es el instalador, la lista de la web y que Ayrshare baje el clip por Caddy. **Probalo el día anterior.**
 - **La prueba de la key de Ayrshare del instalador** (`GET https://api.ayrshare.com/api/user`) contra la Ayrshare de verdad: si responde otra cosa que 200 con una key buena, el instalador avisa y, al tercer intento, sigue igual con esa key.
