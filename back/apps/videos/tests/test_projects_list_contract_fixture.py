@@ -100,7 +100,7 @@ class ProjectListContractFixtureTests(ProjectDataHarness):
         )
         self.a_project(moment(13), title='Podcast 12', status=Status.FAILED, pipeline_error_code='TranscriptionError')
 
-        with patch.object(estimate, '_review_seconds_per_second', return_value=0.18):
+        with patch.object(estimate, '_review_model', return_value=(0, 0.18)):
             pages = [
                 self.client.get('/api/v1/projects/', {'search': 'clase', **page})
                 for page in ({}, {'page_size': 2, 'page': 2})

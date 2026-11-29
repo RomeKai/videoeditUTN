@@ -67,7 +67,7 @@ export function refundText(project: { cost?: Project['cost'] }): string {
 /**
  * What the user sees for a project (map §3), from `status`, `pipeline_stage`
  * (last finished stage) and `pipeline_stage_status`.
- * A project that shows "Listo para revisar" never goes back; internal retries keep the same label.
+ * A project that shows "Listo para revisar" never goes back; a retry keeps the same label (`retryLabel` says it).
  */
 export function describeProjectStatus(project: ProjectLike): ProjectStatusView {
   const { status, pipeline_stage: stage } = project;
@@ -175,6 +175,16 @@ export function etaLabel(project: Pick<Project, 'eta_seconds'>, view: Pick<Proje
   const eta = project.eta_seconds;
   if (!eta || !(view.step || view.key === 'queued')) return null;
   return formatEta(eta);
+}
+
+/**
+ * "Reintentando (2 de 4)…": the processing hit a transient error and tries again (`retry` of the API).
+ * Only while the project waits in the queue or goes through the four steps, like the estimate.
+ */
+export function retryLabel(project: Pick<Project, 'retry'>, view: Pick<ProjectStatusView, 'key' | 'step'>): string | null {
+  const retry = project.retry;
+  if (!retry || !(view.step || view.key === 'queued')) return null;
+  return `Reintentando (${retry.attempt} de ${retry.max_attempts})…`;
 }
 
 /** Filter groups of the projects list (map B2). */

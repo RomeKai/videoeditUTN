@@ -125,7 +125,7 @@ class ModerationStageTests(ModerationStageHarness, TestCase):
         self.run_task(project)
 
         project.refresh_from_db()
-        self.assertEqual(self.mock_moderate.call_count, 6)  # first try + 5 retries
+        self.assertEqual(self.mock_moderate.call_count, 4)  # first try + 3 retries (PIPELINE_MAX_RETRIES)
         self.assertEqual(project.pipeline_stage, PipelineStage.FAILED)
         self.assertEqual(project.pipeline_error_code, "ModerationUnavailableError")
         self.mock_select.assert_not_called()

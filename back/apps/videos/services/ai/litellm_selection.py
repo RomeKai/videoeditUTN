@@ -50,8 +50,10 @@ from apps.videos.services.ai.pricing import PRICING_VERSION, estimate_llm_cost
 from apps.videos.services.ai.llm_credentials import provider_for_model, resolve_api_key
 from apps.videos.services.ai.llm_options import (
     apply_litellm_defaults,
+    primary_timeout_seconds,
     reasoning_effort_setting,
     reasoning_kwargs,
+    temperature_kwargs,
 )
 from apps.videos.services.ai.transcript_formatter import (
     LINE_FORMAT_DESCRIPTION,
@@ -374,8 +376,9 @@ class LiteLLMSelectionProvider:
             "model": model,
             "messages": messages,
             # Selection extracts (0.1); a subclass writing copy sets ``_temperature``.
-            "temperature": getattr(self, "_temperature", _TEMPERATURE),
-            "timeout": self._timeout,
+            # Not sent to Gemini 3 models, which keep their default (llm_options).
+            **temperature_kwargs(model, getattr(self, "_temperature", _TEMPERATURE)),
+            "timeout": self._timeout_for(model),
             # Celery owns retries; letting LiteLLM retry too would multiply calls.
             "num_retries": 0,
             "api_key": api_key,
@@ -418,6 +421,18 @@ class LiteLLMSelectionProvider:
             if is_task_time_limit(exc):
                 raise
             raise self._classify_error(exc) from exc
+
+    def _timeout_for(self, model: str) -> float:
+        """
+        Seconds this call may take. The primary model gets the short
+        first-attempt timeout while a fallback can still answer
+        (``AI_LLM_PRIMARY_TIMEOUT_SECONDS``): a primary that hangs no longer
+        holds the person for the whole ``AI_LLM_TIMEOUT_SECONDS``. The
+        fallback, and a primary with no fallback behind it, keep the long one.
+        """
+        if model == getattr(self, "_primary_model", None) and self._has_fallback():
+            return primary_timeout_seconds(self._timeout)
+        return self._timeout
 
     @staticmethod
     def _is_schema_rejection(exc: Exception) -> bool:

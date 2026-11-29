@@ -349,7 +349,7 @@ class EstimateTests(WalletHarness, APITestCase):
             'balance_after': '366.2900000000',
             'sufficient': True,
             'has_watermark': False,
-            'eta_seconds': None,
+            'eta_seconds': 22,  # no history: 9 s + 0.07 × 181
         })
 
     def test_a_link_has_the_flat_price_and_only_the_seo_is_discounted(self):
@@ -466,21 +466,59 @@ class EstimateTests(WalletHarness, APITestCase):
         self.eta_project(1)
         self.eta_project(10, days_ago=31)
 
-        self.assertEqual(self.estimate(source='file', duration_seconds=100).json()['eta_seconds'], 100)
+        # One project of 60 s that took 60: 55.8 s fixed (60 − 0.07 × 60) plus 0.07 per second.
+        # With the one of 31 days ago (600 s for the same 60) the fixed part would be 325.8.
+        self.assertEqual(self.estimate(source='file', duration_seconds=100).json()['eta_seconds'], 63)
 
     def test_the_eta_ratio_is_cached_so_an_estimate_does_not_read_the_projects_again(self):
         self.eta_project(1)
-        self.assertEqual(self.estimate(source='file', duration_seconds=100).json()['eta_seconds'], 100)
+        self.assertEqual(self.estimate(source='file', duration_seconds=100).json()['eta_seconds'], 63)
         self.eta_project(3)
         self.eta_project(3)
 
         with CaptureQueriesContext(connection) as queries:
             cached = self.estimate(source='file', duration_seconds=200).json()['eta_seconds']
 
-        self.assertEqual(cached, 200)
+        self.assertEqual(cached, 70)  # still 55.8 fixed + 0.07 × 200
         self.assertFalse([q for q in queries.captured_queries if 'videos_videoproject' in q['sql']])
         cache.delete(ETA_CACHE_KEY)  # what ETA_CACHE_SECONDS does
-        self.assertEqual(self.estimate(source='file', duration_seconds=200).json()['eta_seconds'], 600)
+        # The median of the three is now a project that took 180 s: 175.8 fixed + 14.
+        self.assertEqual(self.estimate(source='file', duration_seconds=200).json()['eta_seconds'], 190)
+
+    def test_the_eta_is_not_proportional_to_the_video(self):
+        # Rehearsal 8 with the real providers: 15 s of video took 9.8 s and 129 s took 17.7 s.
+        # A plain ratio (the median of 0.65 and 0.14 s per second) said about 50 s for the second.
+        for seconds, spent in ((15, 9.8), (129, 17.7)):
+            VideoProject.objects.create(
+                workspace=self.team, uploaded_by=self.boss, title='Real', source_file='x.mp4',
+                metadata={
+                    'stage_durations': {'audio_extracted': 1, 'transcribed': spent - 3, 'moderated': 1, 'clips_selected': 1},
+                    'priced_duration_s': seconds,
+                },
+            )
+
+        self.assertEqual(self.estimate(source='file', duration_seconds=129).json()['eta_seconds'], 18)
+        self.assertEqual(self.estimate(source='file', duration_seconds=15).json()['eta_seconds'], 10)
+        self.assertEqual(self.estimate(source='file', duration_seconds=600).json()['eta_seconds'], 50)
+
+    def test_without_history_the_eta_is_the_measured_default(self):
+        self.assertFalse(VideoProject.objects.exists())
+
+        # 9 s fixed + 0.07 s per second of video (ETA_BASE_SECONDS, ETA_SECONDS_PER_SECOND).
+        self.assertEqual(self.estimate(source='file', duration_seconds=129).json()['eta_seconds'], 18)
+        self.assertEqual(self.estimate(source='file', duration_seconds=3600).json()['eta_seconds'], 261)
+
+    def test_the_example_projects_of_the_demo_are_not_history(self):
+        # seed_demo: 65.1 s of example stage times for a 90 s video (0.7 s per second).
+        VideoProject.objects.create(
+            workspace=self.team, uploaded_by=self.boss, title='[DEMO]', source_file='x.mp4',
+            metadata={
+                'demo_fixture': 'review', 'priced_duration_s': 90,
+                'stage_durations': {'audio_extracted': 4.2, 'transcribed': 38.6, 'moderated': 2.9, 'clips_selected': 19.4},
+            },
+        )
+
+        self.assertEqual(self.estimate(source='file', duration_seconds=129).json()['eta_seconds'], 18)
 
     def test_every_role_can_estimate_and_it_uses_that_workspace(self):
         self.as_member(VIEWER)

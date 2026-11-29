@@ -350,10 +350,18 @@ export interface ProjectSpec {
   /** Extra `metadata` keys, merged over the built ones (e.g. the auto-render marks). */
   metadata?: Partial<MockProject['metadata']>;
   costState?: 'reserved' | 'charged' | 'refunded';
-  prompt?: { text: string; status: 'applied' | 'failed' };
+  /** `nothingIgnored`: an applied prompt whose `ignored` list is empty (the plan, the price and the form left nothing out). */
+  prompt?: { text: string; status: 'applied' | 'failed'; nothingIgnored?: boolean };
   /** "Renderizar sin revisar" could not be paid: the project waits in the review. */
   autoRenderSkipped?: 'insufficient_funds' | 'plan_limit';
   noSpeech?: boolean;
+  /** The processing is retrying after a transient error: "Reintentando (2 de 4)…". */
+  retry?: { attempt: number; maxAttempts: number; inSeconds: number };
+}
+
+/** The backend's estimate without history: 9 s fixed plus 0.07 s per second of video (estimate.py). */
+export function mockReviewEta(durationSeconds: number): number {
+  return Math.max(1, Math.round(9 + 0.07 * durationSeconds));
 }
 
 const USER_NAMES: Record<string, string> = {
@@ -400,10 +408,12 @@ export function buildProject(spec: ProjectSpec, now: number, brandKitId: string 
       ? {
           status: 'applied' as const,
           applied: { render_layout: 'blurred', max_clips: 5, selection_criteria: 'las partes más graciosas', subtitle_color: '#FFFF00' },
-          ignored: [
-            { field: 'render_resolution', reason: 'plan' },
-            { field: 'aspect_ratio', reason: 'explicit' },
-          ],
+          ignored: spec.prompt.nothingIgnored
+            ? []
+            : [
+                { field: 'render_resolution', reason: 'plan' },
+                { field: 'aspect_ratio', reason: 'explicit' },
+              ],
         }
       : { status: 'failed' as const, applied: {}, ignored: [], error_code: 'CapacityTimeoutError' }
     : undefined;
@@ -478,7 +488,9 @@ export function buildProject(spec: ProjectSpec, now: number, brandKitId: string 
     duration_seconds: spec.durationSeconds,
     cost: { amount, state: costState, transaction_id: mid(KIND.transaction, spec.index * 10 + 1) },
     stage_timings: timings,
-    eta_seconds: spec.status === 'ingesting' || spec.status === 'uploaded' ? Math.max(60, Math.round(spec.durationSeconds / 8)) : null,
+    // As the backend: the estimate, plus the wait until the next attempt while it retries.
+    eta_seconds: spec.status === 'ingesting' || spec.status === 'uploaded' ? mockReviewEta(spec.durationSeconds) + (spec.retry?.inSeconds ?? 0) : null,
+    retry: spec.retry ? { attempt: spec.retry.attempt, max_attempts: spec.retry.maxAttempts, next_attempt_at: iso(now + spec.retry.inSeconds * 1000) } : null,
     _transcriptSeed: transcribed ? spec.index * 101 + 7 : null,
     _reservations: [mid(KIND.transaction, spec.index * 10 + 1)],
     ...spec.overrides,
@@ -687,7 +699,12 @@ function allStateProjects(discountRate: number): ProjectSpec[] {
   const autoRender: ProjectSpec[] = [
     { index: next(), title: 'Sin revisar: render reservado', status: 'rendering', stage: 'render_dispatched', durationSeconds: 1400, uploadedBy: USER_IDS.lucia, ageMs: 16 * MIN, clips: { count: 5, statuses: ['completed', 'completed', 'rendering'] }, discountRate: d, overrides: { auto_render_bypass: true }, metadata: { auto_render_reservation_id: mid(KIND.transaction, 9100), auto_render_seconds: 172 } },
   ];
-  return [...base, ...extra, ...failures, ...autoRender];
+  // Rehearsal 8: a retry that is shown, and a prompt whose `ignored` list is empty. Last, so no id above moves.
+  const rehearsal: ProjectSpec[] = [
+    { index: next(), title: 'Paso 4: reintentando la selección', status: 'ingesting', stage: 'moderated', durationSeconds: 129, uploadedBy: USER_IDS.carla, ageMs: 3 * MIN, discountRate: d, retry: { attempt: 2, maxAttempts: 4, inSeconds: 40 } },
+    { index: next(), title: 'Prompt aplicado sin nada afuera', status: 'awaiting_approval', stage: 'clips_selected', durationSeconds: 1600, uploadedBy: USER_IDS.martin, ageMs: 4 * HOUR, clips: { count: 4, statuses: ['draft'] }, discountRate: d, prompt: { text: 'Sacá 5 clips de las partes más graciosas, formato cuadrado, subtítulos amarillos con fondo borroso', status: 'applied', nothingIgnored: true } },
+  ];
+  return [...base, ...extra, ...failures, ...autoRender, ...rehearsal];
 }
 
 function manyProjects(discountRate: number): ProjectSpec[] {

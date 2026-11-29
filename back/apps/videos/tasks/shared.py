@@ -193,7 +193,18 @@ class PostConfigurationError(Exception):
 # failed stage and never repeats paid AI calls. No DB transaction is ever open
 # while calling R2, FFmpeg, MoviePy, Groq or the LLM.
 
-PIPELINE_MAX_RETRIES = 5
+# Retries of the INGESTION after a transient error (a provider 429/5xx/timeout,
+# R2, the database, the broker). The person is watching the project screen, so
+# they are few and close together: 3 retries waiting 15, 30 and 60 s at most
+# (under 2 min of waiting in all), then the project fails and its reservation
+# is returned. Before rehearsal 8 they were 5, waiting up to 30..480 s: a
+# project sat 11 min on one step before it failed. Each retry is shown on the
+# project screen (``metadata['pipeline_retry']``, the API's ``retry``).
+PIPELINE_MAX_RETRIES = int(getattr(settings, 'PIPELINE_MAX_RETRIES', 3))
+INGESTION_RETRY_BASE_SECONDS = float(getattr(settings, 'PIPELINE_INGESTION_RETRY_BASE_SECONDS', 15))
+INGESTION_RETRY_CAP_SECONDS = float(getattr(settings, 'PIPELINE_INGESTION_RETRY_CAP_SECONDS', 120))
+# Backoff of the tasks nobody waits on in front of a screen (a clip render, a
+# post text): 30, 60, 120... up to 600 s.
 PIPELINE_RETRY_BASE_SECONDS = 30
 PIPELINE_RETRY_CAP_SECONDS = 600
 # A redelivered task that finds the project lock held either collided with a live
@@ -381,10 +392,15 @@ def _is_transient_storage_connection_error(exc):
     return isinstance(exc, (BotoConnectionError, HTTPClientError))
 
 
-def _retry_countdown(retries):
+def _retry_countdown(retries, base=PIPELINE_RETRY_BASE_SECONDS, cap=PIPELINE_RETRY_CAP_SECONDS):
     """Exponential backoff (30s, 60s, 120s... capped) with equal jitter to avoid retry storms."""
-    ceiling = min(PIPELINE_RETRY_BASE_SECONDS * (2 ** retries), PIPELINE_RETRY_CAP_SECONDS)
+    ceiling = min(base * (2 ** retries), cap)
     return ceiling / 2 + random.uniform(0, ceiling / 2)
+
+
+def _ingestion_retry_countdown(retries):
+    """``_retry_countdown`` with the short backoff of the ingestion (15, 30, 60 s... capped)."""
+    return _retry_countdown(retries, INGESTION_RETRY_BASE_SECONDS, INGESTION_RETRY_CAP_SECONDS)
 
 
 # Keys that describe the source/transcript: once written they are authoritative

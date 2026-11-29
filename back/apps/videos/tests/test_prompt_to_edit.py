@@ -386,15 +386,16 @@ class TransientParserIngestionTests(IngestionHarness, TestCase):
         from apps.videos.tests.test_ingestion_pipeline import selection_result
 
         project = self.make_project(metadata={"pte_prompt": PROMPT})
-        self.mock_select.side_effect = [AIServerError("down")] * 4 + [selection_result()]
+        # As many failures as the stages may retry (PIPELINE_MAX_RETRIES = 3): one more would fail it.
+        self.mock_select.side_effect = [AIServerError("down")] * 3 + [selection_result()]
         with patch(PARSER) as parser_cls:
             parser_cls.return_value.parse.side_effect = AIServerError("down")
             self.run_task(project)
 
         project.refresh_from_db()
         self.assertEqual(project.status, VideoProject.Status.AWAITING_APPROVAL)
-        self.assertEqual(self.mock_select.call_count, 5)
-        self.assertEqual(project.pipeline_attempts, 4)  # only the selection failures count
+        self.assertEqual(self.mock_select.call_count, 4)
+        self.assertEqual(project.pipeline_attempts, 3)  # only the selection failures count
 
 
 class ParserCapacityTests(CapacityHarness, TestCase):

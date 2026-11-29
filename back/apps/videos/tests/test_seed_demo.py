@@ -559,19 +559,19 @@ class TestExampleProjects:
         from apps.payments.services import estimate
 
         cache.clear()
-        assert estimate.review_eta_seconds(600) is None
+        # Without history the estimate is the measured default (9 s + 0.07 s per second of video).
+        assert estimate.review_eta_seconds(600) == 51
         with patch(FFMPEG, side_effect=fake_ffmpeg):
-            # Seeding forgets the "no history" the cache just kept.
             run('--with-projects')
 
-        spent = sum(seconds for stage, seconds in seed_demo.FIXTURE_STAGE_SECONDS if stage in estimate.REVIEW_STAGES)
-        assert estimate.review_seconds_per_second() == pytest.approx(spent / seed_demo.SOURCE_SECONDS)
-        assert estimate.review_eta_seconds(600) == round(600 * spent / seed_demo.SOURCE_SECONDS)
+        # The example projects carry example stage times (0.7 s per second): they are not history.
+        assert estimate._review_samples() == []
+        assert estimate.review_eta_seconds(600) == 51
         client = APIClient()
         client.force_authenticate(demo_user())
         answer = client.post('/api/v1/pricing/estimate/', {'source': 'file', 'duration_seconds': 600}, format='json')
         assert answer.status_code == 200
-        assert answer.data['eta_seconds'] == round(600 * spent / seed_demo.SOURCE_SECONDS)
+        assert answer.data['eta_seconds'] == 51
 
     def test_reruns_keep_the_times_and_reset_writes_them_again(self):
         def times():

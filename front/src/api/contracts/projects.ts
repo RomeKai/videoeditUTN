@@ -275,6 +275,18 @@ export const StageTiming = z.object({
 });
 export type StageTiming = z.infer<typeof StageTiming>;
 
+/**
+ * The retry the processing scheduled after a transient error (a provider that did not answer, storage, the
+ * queue). `attempt` is the attempt that comes next (2 for the first retry) and `max_attempts` the first try
+ * plus its retries: "Reintentando (2 de 4)…". `next_attempt_at` is when it starts; null if unknown.
+ */
+export const ProjectRetry = z.object({
+  attempt: z.number().int().positive(),
+  max_attempts: z.number().int().positive(),
+  next_attempt_at: IsoDateTime.nullable(),
+});
+export type ProjectRetry = z.infer<typeof ProjectRetry>;
+
 /** VideoProjectSerializer: every model field, `clips`, `brand_kit_name`, `proxy_url`, plus the proposed extras (all optional). */
 export const Project = z.object({
   id: Id,
@@ -344,9 +356,15 @@ export const Project = z.object({
   stage_timings: z.record(z.string(), StageTiming).optional(),
   /**
    * While it is processing: seconds until "Listo para revisar" (the estimate of Nuevo proyecto for its duration,
-   * minus what its finished stages took). Null otherwise and for a whole-video edit. Optional for older backends.
+   * minus what its finished stages took, plus the wait until the next attempt while it retries). Null otherwise
+   * and for a whole-video edit. Optional for older backends.
    */
   eta_seconds: z.number().int().nonnegative().nullable().optional(),
+  /**
+   * While the processing retries after a transient error (`metadata.pipeline_retry`, while the project is
+   * still at the stage that failed). Null when it is not retrying. Optional for older backends.
+   */
+  retry: ProjectRetry.nullable().optional(),
   /** Proposed, not sent yet: source duration in seconds, whatever the origin (today it is spread over metadata). */
   duration_seconds: z.number().nullable().optional(),
 });
@@ -677,7 +695,7 @@ export const getProject = defineEndpoint({
   backend: {
     status: 'partial',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.retrieve + VideoProjectSerializer',
-    note: 'Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas). Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura.',
+    note: 'Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas, más la espera hasta el próximo intento si está reintentando). `retry` mientras reintenta después de un error transitorio (`{attempt, max_attempts, next_attempt_at}`: «Reintentando (2 de 4)…»), `null` si no. Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura.',
   },
   screens: ['D1', 'D1e', 'D1f', 'D3', 'D4', 'D5'],
 });

@@ -242,6 +242,7 @@ function failProject(db: MockDb, project: MockProject, code: string, now: number
   project.pipeline_error_at = iso(now);
   project.pipeline_stage_status = stageStatusFor(project.pipeline_stage, 'failed');
   project.eta_seconds = null;
+  project.retry = null;
   // The stage it stopped at keeps its start and gets when it stopped (stage_timings of a failed project).
   project.stage_timings = Object.fromEntries(
     Object.entries(project.stage_timings ?? {}).map(([name, timing]) => [name, timing.duration_s === null && timing.started_at ? { ...timing, finished_at: iso(now) } : timing]),

@@ -255,6 +255,7 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
     cost: { amount: cost, state: 'reserved', transaction_id: transaction.id },
     stage_timings: {},
     eta_seconds: 30,
+    retry: null,
     _transcriptSeed: null,
     _reservations: [transaction.id],
     _sim: simFor(`${title} ${upload?.name ?? url}`, now),

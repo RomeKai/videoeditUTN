@@ -225,6 +225,46 @@ describe('línea de tiempo del proceso', () => {
   });
 });
 
+describe('reintentos del procesamiento (ensayo 8)', () => {
+  const retrying = () => byTitle('Paso 4: reintentando la selección');
+
+  it('la cabecera dice que está reintentando, con el estimado que ya cuenta la espera', () => {
+    const project = retrying();
+    const view = describeProjectStatus(project);
+    expect(view).toMatchObject({ key: 'selecting', label: 'Eligiendo los mejores momentos' });
+    expect(project.retry).toMatchObject({ attempt: 2, max_attempts: 4 });
+    // 9 + 0.07 × 129 = 18 s of work, plus the 40 s until the next attempt.
+    expect(project.eta_seconds).toBe(58);
+    expect(headerStatusText(project, view, NOW)).toBe('Paso 4 de 4 · Reintentando (2 de 4)… · faltan ≈ 58 s para revisar');
+    // Without an estimate it still says it is retrying.
+    expect(headerStatusText({ ...project, eta_seconds: null }, view, NOW)).toBe('Paso 4 de 4 · Reintentando (2 de 4)…');
+    // In the queue too.
+    const queued = { ...byTitle('En cola: recién subido'), retry: { attempt: 3, max_attempts: 4, next_attempt_at: null }, eta_seconds: null };
+    expect(headerStatusText(queued, describeProjectStatus(queued), NOW)).toBe('Tu video está en la fila para procesarse · Reintentando (3 de 4)…');
+  });
+
+  it('el paso que se reintenta lo dice en la línea de tiempo, y solo ese', () => {
+    const steps = buildProcessSteps(retrying(), NOW);
+    const select = steps.find((step) => step.key === 'select');
+    expect(select).toMatchObject({ state: 'run', stateLabel: 'Reintentando', description: 'Tuvimos un problema y lo estamos intentando de nuevo: intento 2 de 4.' });
+    expect(steps.filter((step) => step.stateLabel === 'Reintentando')).toHaveLength(1);
+    // The same project without a retry: "En curso", as before.
+    expect(buildProcessSteps({ ...retrying(), retry: null }, NOW).find((step) => step.key === 'select')?.stateLabel).toBe('En curso');
+  });
+
+  it('sin reintento, en espera o fuera de los cuatro pasos no dice nada', () => {
+    const plain = byTitle('Paso 4: eligiendo los mejores momentos');
+    expect(plain.retry).toBeNull();
+    expect(headerStatusText(plain, describeProjectStatus(plain), NOW)).not.toContain('Reintentando');
+    const retry = { attempt: 2, max_attempts: 4, next_attempt_at: null };
+    for (const title of ['En espera en la transcripción', 'Falló: CapacityTimeoutError', 'Vlog Mendoza']) {
+      const project = { ...byTitle(title), retry };
+      expect(headerStatusText(project, describeProjectStatus(project), NOW)).not.toContain('Reintentando');
+      expect(buildProcessSteps(project, NOW).some((step) => step.stateLabel === 'Reintentando')).toBe(false);
+    }
+  });
+});
+
 describe('cabecera y pestañas', () => {
   it('arma el texto de estado con el estimado, la espera o cuándo falló', () => {
     const processing = byTitle('Clase 3');

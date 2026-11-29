@@ -257,6 +257,21 @@ describe('D1 · Proyecto', () => {
     expect(screen.getByText('Ver pasos')).toBeInTheDocument();
   });
 
+  it('prompt sin nada descartado: no dice que aplicó todo lo pedido (ensayo 8)', async () => {
+    open('Prompt aplicado sin nada afuera', '');
+    expect(await screen.findByText('Lo que no pudimos aplicar')).toBeInTheDocument();
+    // The model had dropped «formato cuadrado» and the screen said «Aplicamos todo lo que pediste.»
+    expect(screen.queryByText(/Aplicamos todo lo que pediste/)).toBeNull();
+    expect(screen.getByText(/No dejamos afuera nada de lo que entendimos\. Si algo de tu pedido no está en «Lo que aplicamos», no lo llegamos a interpretar/)).toBeInTheDocument();
+  });
+
+  it('reintentando: la cabecera y el paso lo dicen (ensayo 8)', async () => {
+    open('Paso 4: reintentando la selección', '');
+    expect(await screen.findByText(/Paso 4 de 4 · Reintentando \(2 de 4\)… · faltan ≈ \d+ s para revisar/)).toBeInTheDocument();
+    expect(screen.getByText('Reintentando')).toBeInTheDocument();
+    expect(screen.getByText('Tuvimos un problema y lo estamos intentando de nuevo: intento 2 de 4.')).toBeInTheDocument();
+  });
+
   it('renombrar desde el lápiz guarda el título nuevo', async () => {
     const { user } = open('Vlog Mendoza', '');
     await user.click(await screen.findByRole('button', { name: 'Renombrar el proyecto' }));

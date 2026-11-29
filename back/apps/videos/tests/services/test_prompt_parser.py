@@ -151,7 +151,8 @@ class CallPathTests(SimpleTestCase):
         call = fake.calls[0]
         self.assertEqual(call["api_key"], "gemini-key")
         self.assertEqual(fake.api_key, "GLOBAL-UNTOUCHED")
-        self.assertEqual(call["timeout"], 30.0)
+        # The primary's first-attempt timeout (AI_LLM_PRIMARY_TIMEOUT_SECONDS), below the 30 s.
+        self.assertEqual(call["timeout"], 20.0)
         self.assertEqual(call["num_retries"], 0)
         schema = call["response_format"]["response_schema"]
         self.assertEqual(set(schema["properties"]), set(ProjectConfig.model_fields))

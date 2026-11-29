@@ -207,7 +207,7 @@ El estado visible se arma con tres campos de `VideoProject`:
 | `failed` | Error | rojo | El mensaje que corresponde según la [sección 4](#4-errores-qué-mensaje-ve-el-usuario) y, si hubo devolución, "Te devolvimos X tokens". | **Crear de nuevo** (abre Nuevo proyecto con la misma configuración) |
 
 - La etapa `clips_selected` (despachando el render) se muestra como "Renderizando".
-- **Un proyecto que muestra "Listo para revisar" nunca vuelve atrás.** Los reintentos internos no se le muestran al usuario: si una etapa reintenta, sigue diciendo lo mismo.
+- **Un proyecto que muestra "Listo para revisar" nunca vuelve atrás.** Si una etapa reintenta después de un error transitorio, la etiqueta sigue siendo la misma y el texto lo dice: «Paso 4 de 4 · Reintentando (2 de 4)… · faltan ≈ 45 s para revisar» en la cabecera del proyecto, «Reintentando» en el paso de la línea de tiempo y «Reintentando (2 de 4)…» en la fila de la lista (`retry` de la API). El estimado ya cuenta la espera hasta el próximo intento.
 
 ---
 

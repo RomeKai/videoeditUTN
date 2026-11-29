@@ -340,7 +340,11 @@ Todos los settings de IA de [settings/base.py](../../back/backend/settings/base.
 | `MODERATION_NON_BLOCKING_CATEGORIES` | `harassment, violence, self-harm, illicit` | Categorías que se miden pero no bloquean |
 | `AI_DEFAULT_LLM_MODEL` | `gemini/gemini-3.8-flash` | Primario de selección, Prompt-to-Edit y SEO. También el modelo del selector legacy |
 | `AI_FALLBACK_LLM_MODEL` | `gemini/gemini-3.5-flash-lite` | Un intento de fallback, solo si su proveedor tiene key y es distinto del primario |
-| `AI_LLM_TIMEOUT_SECONDS` | `60.0` | Timeout por llamada al LLM |
+| `AI_LLM_TIMEOUT_SECONDS` | `60.0` | Timeout por llamada al LLM (el fallback, y el primario si no hay fallback) |
+| `AI_LLM_PRIMARY_TIMEOUT_SECONDS` | `20.0` | Timeout del intento del modelo primario cuando hay un fallback que puede contestar: un primario colgado ya no hace esperar los 60 s en cada paso con IA. Nunca supera `AI_LLM_TIMEOUT_SECONDS`; `0` lo apaga. Una llamada cortada puede haberse cobrado |
+| `AI_TRANSCRIPTION_LANGUAGE` | `''` | Idioma (ISO-639-1) de todas las transcripciones. Vacío: Whisper lo detecta por video. Forzar uno hace que traduzca lo dicho en otro idioma |
+| `PIPELINE_MAX_RETRIES` | `3` | Reintentos de la ingesta después de un error transitorio. Se lee al importar el módulo de tareas |
+| `PIPELINE_INGESTION_RETRY_BASE_SECONDS`, `PIPELINE_INGESTION_RETRY_CAP_SECONDS` | `15`, `120` | Backoff de esos reintentos: 15, 30, 60 s... hasta el tope, con jitter ([02](02-pipeline-de-ingesta.md)) |
 | `AI_LLM_REASONING_EFFORT` | `''` | `minimal`, `low`, `medium` o `high`. Vacío = default del proveedor. Solo se envía a modelos que razonan |
 | `AI_LLM_MAX_TRANSCRIPT_CHARS` | `400000` | Tope en caracteres del transcript con timestamps que se envía a la selección |
 | `AI_CLIP_MIN_SECONDS` / `AI_CLIP_MAX_SECONDS` | `15.0` / `60.0` | Duración de un clip anclado a palabras |

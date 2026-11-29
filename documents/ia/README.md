@@ -72,11 +72,12 @@ Rutas relativas a `back/apps/videos/` salvo indicación.
 | [services/ai/groq_transcription.py](../../back/apps/videos/services/ai/groq_transcription.py) | `GroqTranscriptionProvider`: chunks, corrección de offset y deduplicación del solapamiento |
 | [services/ai/litellm_selection.py](../../back/apps/videos/services/ai/litellm_selection.py) | `LiteLLMSelectionProvider`: selección con salida estructurada, primario y un fallback |
 | [services/ai/llm_credentials.py](../../back/apps/videos/services/ai/llm_credentials.py) | `provider_for_model` y `resolve_api_key`: key por llamada según el prefijo del modelo |
-| [services/ai/llm_options.py](../../back/apps/videos/services/ai/llm_options.py) | `reasoning_effort_setting` y `reasoning_kwargs` (`AI_LLM_REASONING_EFFORT`) |
+| [services/ai/llm_options.py](../../back/apps/videos/services/ai/llm_options.py) | `reasoning_effort_setting` y `reasoning_kwargs` (`AI_LLM_REASONING_EFFORT`), `temperature_kwargs` (sin temperatura para Gemini 3) y `primary_timeout_seconds` (`AI_LLM_PRIMARY_TIMEOUT_SECONDS`) |
 | [services/ai/pipeline_state.py](../../back/apps/videos/services/ai/pipeline_state.py) | Máquina de etapas con compare-and-set: `advance`, `set_stage_status`, `mark_failed`, `reopen` |
 | [services/ai/pricing.py](../../back/apps/videos/services/ai/pricing.py) | Tabla de precios versionada (`PRICING_VERSION`), `estimate_llm_cost`, `estimate_asr_cost` |
 | [services/ai/project_lock.py](../../back/apps/videos/services/ai/project_lock.py) | `project_lock`: lock por proyecto con dueño, TTL y heartbeat |
 | [services/ai/prompt_parser.py](../../back/apps/videos/services/ai/prompt_parser.py) | `PromptParser`: prompt del usuario a `ProjectConfig` (PTE-01a) |
+| [services/ai/prompt_hints.py](../../back/apps/videos/services/ai/prompt_hints.py) | `recognised_options`: las opciones que un pedido nombra con palabras fijas (formato, «sin subtítulos», color y tamaño), para completar lo que el modelo dejó afuera |
 | [services/ai/prompt_validator.py](../../back/apps/videos/services/ai/prompt_validator.py) | `apply_prompt_to_project` y `ConfigValidator`: valida contra el plan y aplica (PTE-01b) |
 | [services/ai/rollout.py](../../back/apps/videos/services/ai/rollout.py) | `v2_enabled_for`: switch maestro y allowlist |
 | [services/ai/selection_criteria.py](../../back/apps/videos/services/ai/selection_criteria.py) | `normalize_selection_criteria`: preferencia libre del usuario para la selección (PTE-02) |
@@ -158,7 +159,7 @@ Resumen. Cada documento tiene su tabla completa.
 |-----------|----------|-------|
 | El broker no toma la ingesta al crear | 503 al cliente, proyecto `failed` con `IngestionNotQueued` y la reserva de tokens devuelta | [01](01-creacion-de-proyecto.md) |
 | Una ingesta no avanza (su mensaje se perdió o su worker murió) | `recover_stuck_renders` la re-encola con una cadena nueva; si tampoco así avanza, `failed` con `IngestionStuck` y la reserva devuelta. Una copia vieja del mensaje no corre nada | [02](02-pipeline-de-ingesta.md#flujo-ingestas-que-no-avanzan) |
-| Error reintentable de proveedor o infraestructura | Backoff exponencial con jitter, hasta `PIPELINE_MAX_RETRIES` (5) | [02](02-pipeline-de-ingesta.md) |
+| Error reintentable de proveedor o infraestructura | Backoff exponencial con jitter, hasta `PIPELINE_MAX_RETRIES` (3); cada reintento se muestra en la pantalla del proyecto | [02](02-pipeline-de-ingesta.md) |
 | Error no reintentable o reintentos agotados | Proyecto `failed` con `pipeline_error_code`. Si no tiene clips, se devuelve la reserva de tokens | [02](02-pipeline-de-ingesta.md) |
 | Moderación bloquea el contenido | `UnsafeContentError`, proyecto `failed` y reembolso. Un `ModerationOverride` lo libera | [03](03-transcripcion-moderacion-seleccion.md) |
 | No hay capacidad en un bucket | Etapa en `pending_capacity` y la tarea se re-encola. Pasado `AI_CAPACITY_MAX_WAIT_SECONDS`, `CapacityTimeoutError` | [07](07-capacidad-costos-y-operacion.md) |

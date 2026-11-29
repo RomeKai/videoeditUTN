@@ -1,0 +1,56 @@
+[
+  {
+    "name": "ensayo 8 · p05: se cayó «formato cuadrado»",
+    "prompt": "Sacá 1 clip corto sobre los tres pasos, formato cuadrado, subtítulos chicos blancos arriba, 2 palabras por línea, sin seguimiento de caras",
+    "video_duration": 15.0,
+    "llm": {
+      "use_facetracking": false,
+      "subtitle_color": "#FFFFFF",
+      "subtitle_size": "small",
+      "subtitle_position": "top",
+      "subtitle_words_per_segment": 2,
+      "max_clips": 1,
+      "selection_criteria": "los tres pasos"
+    },
+    "dropped": {
+      "aspect_ratio": "1:1"
+    }
+  },
+  {
+    "name": "ensayo 8 · p06: se cayeron «Formato horizontal» y «medianos en celeste»",
+    "prompt": "Quiero 2 clips de la parte donde habla de ahorrar plata y de la panadería. Formato horizontal, subtítulos medianos en celeste.",
+    "video_duration": 129.44,
+    "llm": {
+      "max_clips": 2,
+      "selection_criteria": "la parte donde habla de ahorrar plata y de la panadería"
+    },
+    "dropped": {
+      "aspect_ratio": "16:9",
+      "subtitle_color": "#00BFFF",
+      "subtitle_size": "medium"
+    }
+  },
+  {
+    "name": "ensayo 8 · sonda: se cayó «sin subtítulos»",
+    "prompt": "formato horizontal, 3 clips de humor, sin subtítulos",
+    "video_duration": 15.0,
+    "llm": {
+      "aspect_ratio": "16:9",
+      "max_clips": 1,
+      "selection_criteria": "humor"
+    },
+    "dropped": {
+      "add_subtitles": false
+    }
+  },
+  {
+    "name": "sonda: «formato cuadrado» y «en celeste» juntos, sin nada del modelo",
+    "prompt": "Formato cuadrado y subtítulos en celeste",
+    "video_duration": 60.0,
+    "llm": {},
+    "dropped": {
+      "aspect_ratio": "1:1",
+      "subtitle_color": "#00BFFF"
+    }
+  }
+]

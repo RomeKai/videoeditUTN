@@ -187,6 +187,13 @@ function ConfigGroups({ groups, wide, swatches, kitAction }: { groups: ConfigGro
   );
 }
 
+/**
+ * `ignored` only lists what the AI understood and the plan, the price or a setting chosen by hand left out.
+ * An ask the AI did not understand is in neither list, so the empty column never says "we applied everything".
+ */
+export const PTE_NOTHING_IGNORED =
+  'No dejamos afuera nada de lo que entendimos. Si algo de tu pedido no está en «Lo que aplicamos», no lo llegamos a interpretar: revisalo en «Ver toda la configuración».';
+
 function PteList({ lines, applied }: { lines: PteLine[]; applied: boolean }) {
   return (
     <ul className={applied ? styles.pteList : `${styles.pteList} ${styles.pteListOne}`}>
@@ -251,7 +258,7 @@ function ConfigCard({ project, wide }: { project: Project; wide: boolean }) {
             </div>
             <div className={styles.pteCol}>
               <h3 className="t-label subtle">Lo que no pudimos aplicar</h3>
-              {ignored.length > 0 ? <PteList lines={ignored} applied={false} /> : <p className="t-small muted">Aplicamos todo lo que pediste.</p>}
+              {ignored.length > 0 ? <PteList lines={ignored} applied={false} /> : <p className="t-small muted">{PTE_NOTHING_IGNORED}</p>}
             </div>
           </div>
         )}
