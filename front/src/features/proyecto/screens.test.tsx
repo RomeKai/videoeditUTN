@@ -7,7 +7,18 @@ import { getProject } from '@/api/contracts/projects';
 import type { MockDb, MockProject } from '@/api/mocks/db';
 import { server } from '@/api/mocks/server';
 import { loadDb, saveDb } from '@/api/mocks/state';
-import { BRAND_KIT_FREE, BRAND_KIT_NOT_APPLIED, BRAND_KIT_RERENDER_NOTE } from '@/lib/brand-kit';
+import { serializeProject } from '@/api/mocks/serialize';
+import { renderStyle } from '@/api/mocks/style';
+import {
+  BRAND_KIT_APPLIES,
+  BRAND_KIT_FREE,
+  BRAND_KIT_LOGO_UNUSABLE,
+  BRAND_KIT_PENDING,
+  BRAND_KIT_RERENDER_NOTE,
+  BRAND_KIT_RERENDER_NOTE_PARTIAL,
+  BRAND_KIT_WAITS_RENDER,
+  RERENDER_APPLIES_SAVED,
+} from '@/lib/brand-kit';
 import { formatTime } from '@/lib/format';
 import { ActivityScreen } from './ActivityScreen';
 import { ClipsScreen } from './ClipsScreen';
@@ -1009,7 +1020,7 @@ describe('D5 · Resultado del video completo', () => {
   });
 });
 
-describe('Brand kit del proyecto: se guarda, todavía no se aplica, y cambiarlo es gratis', () => {
+describe('Brand kit del proyecto: el render lo aplica, guardarlo es gratis y los clips lo toman al renderizar de nuevo', () => {
   /** Every request the screen sends from now on, as `METHOD path`. */
   function recordRequests() {
     const sent: string[] = [];
@@ -1020,10 +1031,10 @@ describe('Brand kit del proyecto: se guarda, todavía no se aplica, y cambiarlo 
   }
   const balanceOf = () => loadDb().wallets.map((wallet) => [wallet.available_balance, wallet.reserved_balance]);
 
-  it('D5: los detalles avisan que no se aplica y cambiarlo se guarda sin diálogo de costo ni render', async () => {
+  it('D5: los detalles dicen qué aplica el kit; cambiarlo se guarda sin diálogo de costo ni render y avisa que falta renderizar', async () => {
     const { user, id } = open('Tutorial de Notion', 'resultado', 'estudio-norte');
     const details = await screen.findByRole('region', { name: 'Detalles' });
-    expect(within(details).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    expect(within(details).getByText(BRAND_KIT_APPLIES)).toBeInTheDocument();
     const movements = loadDb().transactions.length;
     const balances = balanceOf();
     const sent = recordRequests();
@@ -1031,11 +1042,11 @@ describe('Brand kit del proyecto: se guarda, todavía no se aplica, y cambiarlo 
     await user.click(within(details).getByRole('button', { name: 'Cambiar el brand kit' }));
     const dialog = await screen.findByRole('dialog', { name: 'Cambiar el brand kit' });
     expect(within(dialog).getByText(BRAND_KIT_FREE)).toBeInTheDocument();
-    expect(within(dialog).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    expect(within(dialog).getByText(BRAND_KIT_APPLIES)).toBeInTheDocument();
     await user.selectOptions(within(dialog).getByLabelText('Brand kit'), await within(dialog).findByRole('option', { name: 'Gaming nocturno' }));
     await user.click(within(dialog).getByRole('button', { name: 'Guardar' }));
 
-    expect(await screen.findByText('Brand kit guardado. No se cobró nada.')).toBeInTheDocument();
+    expect(await screen.findByText('Brand kit guardado. No se cobró nada: los clips lo toman cuando los volvés a renderizar.')).toBeInTheDocument();
     expect(await within(details).findByRole('link', { name: 'Gaming nocturno' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByText('Total')).toBeNull();
@@ -1043,13 +1054,15 @@ describe('Brand kit del proyecto: se guarda, todavía no se aplica, y cambiarlo 
     expect(loadDb().transactions).toHaveLength(movements);
     expect(balanceOf()).toEqual(balances);
     expect(screen.queryByText('Estamos editando tu video…')).toBeNull();
+    // «Gaming nocturno» draws other colors and no logo: the video it has is not the saved style any more.
+    expect(await within(details).findByText(`${BRAND_KIT_APPLIES} ${BRAND_KIT_PENDING}`)).toBeInTheDocument();
   });
 
-  it('D1: la configuración aplicada avisa que el brand kit no se aplica y se puede quitar gratis', async () => {
+  it('D1: la configuración aplicada dice qué aplica el brand kit y se puede quitar gratis', async () => {
     const { user, id } = open('Vlog Mendoza', '', 'estudio-norte');
     const config = await screen.findByRole('region', { name: 'Configuración aplicada' });
     expect(within(config).getByText('Estudio Norte')).toBeInTheDocument();
-    expect(within(config).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    expect(within(config).getByText(BRAND_KIT_APPLIES)).toBeInTheDocument();
     const movements = loadDb().transactions.length;
     const sent = recordRequests();
 
@@ -1058,7 +1071,7 @@ describe('Brand kit del proyecto: se guarda, todavía no se aplica, y cambiarlo 
     await user.selectOptions(within(dialog).getByLabelText('Brand kit'), 'Sin brand kit');
     await user.click(within(dialog).getByRole('button', { name: 'Guardar' }));
 
-    expect(await screen.findByText('El proyecto quedó sin brand kit.')).toBeInTheDocument();
+    expect(await screen.findByText('El proyecto quedó sin brand kit. Los clips lo pierden cuando los volvés a renderizar.')).toBeInTheDocument();
     expect(await within(config).findByText('Sin brand kit')).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(sent.filter((line) => !line.startsWith('GET '))).toEqual([`PATCH /api/v1/projects/${id}/`]);
@@ -1066,7 +1079,7 @@ describe('Brand kit del proyecto: se guarda, todavía no se aplica, y cambiarlo 
     expect(loadDb().projects.find((item) => item.id === id)?.brand_kit).toBeNull();
   });
 
-  it('volver a renderizar con otro estilo dice que el brand kit no cambia el video', async () => {
+  it('volver a renderizar con otro estilo dice que ese render aplica el brand kit del proyecto', async () => {
     const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte');
     await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
     const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
@@ -1074,10 +1087,79 @@ describe('Brand kit del proyecto: se guarda, todavía no se aplica, y cambiarlo 
     expect(within(style).queryByLabelText('Brand kit')).toBeNull();
   });
 
+  it('sin cambiar nada, sobre clips que no tienen el estilo guardado, no dice que saldría el mismo video', async () => {
+    // Its clip was rendered without the kit the project has now: the same style is another video.
+    const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte', 'lucia', (project) => {
+      for (const clip of project.clips) if (clip.s3_object_key) clip._renderedStyle = { kit_logo: '', kit_font: '', kit_primary_color: '', kit_secondary_color: '' };
+    });
+    await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
+    const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
+    expect(within(style).getByText(RERENDER_APPLIES_SAVED)).toBeInTheDocument();
+    expect(within(style).queryByText(/saldría el mismo video/)).toBeNull();
+  });
+
+  it('con los clips al día y sin cambiar nada, sí dice que saldría el mismo video', async () => {
+    const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte');
+    await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
+    const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
+    expect(within(style).getByText('Todavía no cambiaste nada: saldría el mismo video.')).toBeInTheDocument();
+  });
+
+  /** Its kit has a logo no render can draw (too large to decode): the render marked it. */
+  const logoUnusable = (project: MockProject, db: MockDb) => {
+    for (const kit of db.brandKits) if (kit.id === project.brand_kit) kit.logo_unusable = true;
+    // Rendered since, without the logo: the style its file has is the one the project reads.
+    for (const clip of project.clips) if (clip.s3_object_key) clip._renderedStyle = renderStyle(project, db.brandKits);
+  };
+
+  it('un logo que no se puede dibujar: el proyecto lo dice junto al kit, y volver a renderizar no promete aplicarlo', async () => {
+    const { user, id } = open('Tutorial de Notion', 'resultado', 'estudio-norte', 'lucia', logoUnusable);
+    const details = await screen.findByRole('region', { name: 'Detalles' });
+    expect(await within(details).findByText(BRAND_KIT_LOGO_UNUSABLE)).toBeInTheDocument();
+    // The clip is not outdated for a logo no render can give it.
+    expect(within(details).queryByText(new RegExp(BRAND_KIT_PENDING.slice(0, 40)))).toBeNull();
+    expect(serializeProject(loadDb(), loadDb().projects.find((item) => item.id === id) as MockProject, { full: false }).render_outdated).toBe(false);
+
+    await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
+    const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
+    expect(await within(style).findByText(BRAND_KIT_LOGO_UNUSABLE)).toBeInTheDocument();
+    expect(within(style).getByText(BRAND_KIT_RERENDER_NOTE_PARTIAL)).toBeInTheDocument();
+    expect(within(style).queryByText(BRAND_KIT_RERENDER_NOTE)).toBeNull();
+    expect(within(style).queryByText(RERENDER_APPLIES_SAVED)).toBeNull();
+    expect(within(style).getByText('Todavía no cambiaste nada: saldría el mismo video.')).toBeInTheDocument();
+  });
+
+  it('D1: el logo que no se puede dibujar también se dice en la configuración aplicada', async () => {
+    open('Vlog Mendoza', '', 'estudio-norte', 'lucia', logoUnusable);
+    const config = await screen.findByRole('region', { name: 'Configuración aplicada' });
+    expect(await within(config).findByText(BRAND_KIT_LOGO_UNUSABLE)).toBeInTheDocument();
+  });
+
+  const rendering = (project: MockProject) => {
+    project.status = 'rendering';
+  };
+
+  it('D5: mientras el video renderiza, «Cambiar» el brand kit espera y dice por qué', async () => {
+    const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte', 'lucia', rendering);
+    const details = await screen.findByRole('region', { name: 'Detalles' });
+    const change = within(details).getByRole('button', { name: 'Cambiar el brand kit' });
+    expect(change).toHaveAttribute('aria-disabled', 'true');
+    await user.hover(change);
+    expect(await screen.findByText(BRAND_KIT_WAITS_RENDER)).toBeInTheDocument();
+    await user.click(change);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('D1: mientras el proyecto renderiza, «Cambiar» el brand kit espera', async () => {
+    open('Vlog Mendoza', '', 'estudio-norte', 'lucia', rendering);
+    const config = await screen.findByRole('region', { name: 'Configuración aplicada' });
+    expect(within(config).getByRole('button', { name: 'Cambiar el brand kit' })).toHaveAttribute('aria-disabled', 'true');
+  });
+
   it('un Lector ve el aviso pero no puede cambiarlo', async () => {
     open('Tutorial de Notion', 'resultado', 'rol-lector', 'diego');
     const details = await screen.findByRole('region', { name: 'Detalles' });
-    expect(within(details).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
+    expect(within(details).getByText(BRAND_KIT_APPLIES)).toBeInTheDocument();
     expect(within(details).getByRole('button', { name: 'Cambiar el brand kit' })).toHaveAttribute('aria-disabled', 'true');
   });
 });

@@ -25,6 +25,13 @@ export const BrandKit = z.object({
   created_at: IsoDateTime,
   /** Proposed (map F2, "con posición de muestra"): corner of the frame where the watermark goes. Absent today: the UI assumes bottom right. */
   watermark_position: WatermarkPosition.optional(),
+  /**
+   * True when a render could not draw the stored font / logo (PIL cannot read it, the logo is too large to
+   * decode, the file is gone): it is not applied to the clips, and no clip is outdated for lacking it, until it
+   * is uploaded again (or removed). Read-only; optional for backends from before they existed.
+   */
+  font_unusable: z.boolean().optional(),
+  logo_unusable: z.boolean().optional(),
 });
 export type BrandKit = z.infer<typeof BrandKit>;
 
@@ -53,6 +60,11 @@ export const BrandKitInput = z.object({
 });
 export type BrandKitInput = z.infer<typeof BrandKitInput>;
 
+/** The render reads the kit (font, subtitle colors, logo): it waits for the renders of the projects that use it. */
+const kitRenderingError = {
+  status: 409,
+  when: '`{ detail, error, code: "brand_kit_rendering" }`: un proyecto que usa el kit se está renderizando y el pedido cambia algo que el render dibuja (fuente principal, color de texto o de fondo, logo) o lo borra. El nombre, la descripción, el acento, la intro, el outro y el default cambian igual.',
+};
 const roleError = { status: 403, when: 'El rol no puede crear ni editar brand kits (Lector).' };
 /**
  * Each file has its cap (back/apps/core/upload_limits.py · BRAND_KIT_FILE_MAX_BYTES, the same as features/brand-kits/kit.ts):
@@ -73,7 +85,7 @@ export const listBrandKits = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · BrandKitViewSet.list + BrandKitSerializer',
-    note: 'Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. Ningún render, layout ni subtítulo lee el kit de un proyecto todavía: se guarda con el proyecto, elegirlo o cambiarlo es gratis (`projects.update`) y cada pantalla que lo elige o lo muestra lo avisa (`lib/brand-kit.ts`).',
+    note: 'Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. El render aplica la fuente principal, los colores de texto y de fondo y el logo del kit del proyecto; guardarlo en un proyecto es gratis (`projects.update`) y cada pantalla que lo elige o lo muestra dice qué aplica (`lib/brand-kit.ts`). `font_unusable` y `logo_unusable` dicen que el archivo guardado no se puede dibujar: la pantalla pide subirlo de nuevo.',
   },
   screens: ['F1', 'C1', 'B2', 'D5'],
 });
@@ -89,7 +101,7 @@ export const createBrandKit = defineEndpoint({
   bodyType: 'multipart',
   response: BrandKit,
   successStatus: 201,
-  errors: [{ status: 400, when: 'Validación por campo (nombre vacío, color que no es hex, archivo inválido, archivo más pesado que su tope).' }, uploadTooLargeError, roleError],
+  errors: [{ status: 400, when: 'Validación por campo (nombre vacío, color que no es `#RRGGBB`, fuente que no se puede leer, logo que no es una imagen o de más de 4096 px de lado o 16 MP, archivo más pesado que su tope).' }, uploadTooLargeError, roleError],
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · BrandKitViewSet.create/perform_create',
@@ -119,7 +131,7 @@ export const updateBrandKit = defineEndpoint({
   request: BrandKitInput.partial(),
   bodyType: 'multipart',
   response: BrandKit,
-  errors: [{ status: 400, when: 'Validación por campo, también un archivo más pesado que su tope.' }, uploadTooLargeError, roleError, { status: 404, when: 'No existe o es de otro workspace.' }],
+  errors: [{ status: 400, when: 'Validación por campo, como al crear.' }, uploadTooLargeError, roleError, { status: 404, when: 'No existe o es de otro workspace.' }, kitRenderingError],
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · BrandKitViewSet.perform_update/_save_one_default + brand_kit_service',
@@ -135,7 +147,7 @@ export const deleteBrandKit = defineEndpoint({
   summary: 'Borra un brand kit. Los proyectos que lo usaban quedan sin kit (SET_NULL).',
   response: NoContent,
   successStatus: 204,
-  errors: [roleError],
+  errors: [roleError, kitRenderingError],
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · BrandKitViewSet.destroy',
