@@ -387,6 +387,9 @@ export const socialHandlers = [
       post._cleared = { ...post._cleared, hashtags: cleared };
       post.hashtags = hashtags.length > 0 || cleared ? hashtags : (post.generated_hashtags ?? []);
     }
+    // Nothing of the person's is left while the first text is on its way: no part is theirs, also one marked
+    // before, and the post keeps waiting for the AI text instead of going out empty (reviews of #218 and #223).
+    if (awaited && !post.caption && post.hashtags.length === 0 && !post.generated_caption && !post.generated_hashtags?.length) delete post._cleared;
     if ((body.caption !== undefined || body.hashtags !== undefined) && post._sim) {
       // The user's text wins over a "Regenerar" asked for before it (`text_edited_at`): the request stays on
       // (and keeps counting), and the AI text that arrives does not replace this one.

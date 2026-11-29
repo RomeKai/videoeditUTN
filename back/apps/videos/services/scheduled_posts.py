@@ -951,6 +951,13 @@ def update_post(workspace, post_id, data):
             over_ai_text = replaces and (bool(post.generated_hashtags) or on_its_way)
             post.hashtags_cleared = not post.hashtags and (over_ai_text or post.hashtags_cleared)
             fields += ['hashtags', 'hashtags_cleared']
+        if on_its_way and not (post.caption or post.hashtags or post.generated_caption or post.generated_hashtags):
+            # Nothing of the person's is left while the first text is on its way (typed and erased
+            # before it landed, in one PATCH or in two): no part is theirs, also one marked before.
+            # The post keeps waiting for the AI text (waits_for_ai_text) instead of going out empty
+            # without `allow_empty_text` (reviews of #218 and #223).
+            post.caption_cleared = post.hashtags_cleared = False
+            fields += ['caption_cleared', 'hashtags_cleared']
         edited = 'caption' in data or 'hashtags' in data
         if edited:
             # The user's text wins over a "Regenerar" asked for before it: the task keeps it
