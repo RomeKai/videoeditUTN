@@ -16,6 +16,9 @@ Resumen and Actividad), read from what the backend already keeps:
   revisar": the estimate for its duration (the same one Nuevo proyecto shows,
   apps.payments.services.estimate) minus what its finished stages took, plus
   the wait until the next attempt while it retries.
+- ``rerender``: what ``POST projects/{id}/rerender/`` would render now (the
+  ids of its clips and their seconds), by the same rule the view applies
+  (``rerender_clips``): the web prices the rerender with it before asking.
 - ``retry``: the retry the ingestion scheduled after a transient error
   (``metadata['pipeline_retry']``), while the project is still at the stage
   that failed: which attempt, out of how many, and when it starts.
@@ -312,3 +315,56 @@ def eta_seconds(project, context=None):
     spent = sum(durations[stage] for stage in REVIEW_STAGES if _seconds(durations.get(stage)))
     # A retry waits before it runs: that wait is part of what is left.
     return max(0, int(round(total - spent))) + int(round(_retry_wait_seconds(project)))
+
+
+def rerender_clips(project, clips):
+    """
+    Of ``clips`` (the project's), the ones a rerender renders, in their order:
+    every clip of a whole video; in a clips project, the delivered and the
+    failed ones and the drafts a render paid for and never delivered, never a
+    suggestion of a review. The one rule of ProjectRerenderView and of the
+    ``rerender`` field of the project: the web estimates what the view reserves.
+    """
+    from ..models import VideoClip
+    from ..tasks.ingestion import _is_whole_video, _paid_clip_renders, _pays_for
+
+    clips = list(clips)
+    if _is_whole_video(project):
+        return clips
+    metadata = project.metadata or {}
+    paid_renders = _paid_clip_renders(metadata)
+    return [
+        clip for clip in clips
+        if clip.status != VideoClip.Status.DRAFT
+        or any(_pays_for(metadata, paid, clip.pk) for paid in paid_renders)
+    ]
+
+
+def render_seconds(clips) -> float:
+    """The seconds a paid render of ``clips`` prices (``_start_paid_render``)."""
+    return round(sum(max(0.0, float(clip.end_time) - float(clip.start_time)) for clip in clips), 3)
+
+
+def rerender_scope(project, clips) -> dict:
+    """
+    ``{clip_ids, seconds}`` of a rerender of the project asked for now (read
+    without a lock: an estimate). ``clips``: the project's, as rows or as the
+    serializer already wrote them (dicts), so the response reads them once.
+    """
+    from types import SimpleNamespace
+
+    rows = [
+        SimpleNamespace(
+            pk=clip['id'], status=clip['status'], start_time=clip['start_time'], end_time=clip['end_time'],
+            created_at=clip.get('created_at') or '',
+        ) if isinstance(clip, dict) else clip
+        for clip in clips
+    ]
+    rows.sort(key=lambda clip: (float(clip.start_time), str(clip.created_at)))
+    if not isinstance(project.metadata, (dict, type(None))):
+        # Metadata that is not an object pays for nothing: what was rendered or failed.
+        from ..models import VideoClip
+        picked = [clip for clip in rows if clip.status != VideoClip.Status.DRAFT]
+    else:
+        picked = rerender_clips(project, rows)
+    return {'clip_ids': [str(clip.pk) for clip in picked], 'seconds': render_seconds(picked)}

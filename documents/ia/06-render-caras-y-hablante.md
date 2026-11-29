@@ -133,6 +133,8 @@ Con el proyecto terminado, el usuario puede pedir otro render. Lo paga aparte, c
 | `POST projects/:id/rerender/` | `ProjectRerenderView` | Todos los clips con otro estilo: en un proyecto de clips, los entregados, los fallidos y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión); en un video completo, su único clip (D5). El brand kit solo no es un estilo: 400 ([brand kit](#el-brand-kit-no-se-renderiza)) | `project.review` |
 | `POST projects/:id/render/stop/` | `ProjectRenderStopView` | Nada: detiene el render en curso ([Detener un render](#detener-un-render)) | `project.review` |
 
+Qué clips toma un `rerender` lo decide una sola función, `rerender_clips` ([project_summary.py](../../back/apps/videos/services/project_summary.py)). La usan `ProjectRerenderView` y el campo `rerender` del detalle del proyecto (`{ clip_ids, seconds }`, `VideoProjectSerializer.get_rerender`; no viene en la lista). La web estima el costo con ese campo antes de pedir el render, así que su número es el que la vista reserva: un `draft` que un render pagó y no entregó cuenta aunque su `render_queued` ya sea `false`. Con un post `SCHEDULED`, `QUEUED` o `PROCESSING` sobre un clip con archivo, el `rerender` responde 409 `posts_pending` con la frase del proyecto («Hay clips con publicaciones programadas o en curso: cancelalas o esperá a que se publiquen antes de renderizar todo de nuevo.»); el render de un clip conserva «Este clip tiene…».
+
 Los tres pasan por `_start_paid_render`, en una transacción con la fila del proyecto bloqueada:
 
 1. **Liquidación pendiente.** Antes del lock corre `finalize_project_render`: liquida un fan-out que cerró y cuya liquidación no llegó a correr (un worker que murió en el medio).

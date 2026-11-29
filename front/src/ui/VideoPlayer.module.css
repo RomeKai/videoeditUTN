@@ -15,20 +15,61 @@
   width: 100%;
 }
 .r16x9 {
+  --ar: 16 / 9;
   aspect-ratio: 16 / 9;
 }
 /* Vertical and square frames carry their own size: 70 % of the viewport tall at most, and never wider than the
    parent. The width is a length, not `auto` or a percentage, so the frame keeps its size wherever it is placed:
    a parent that does not stretch it (a centered column, a shrink-to-fit box) used to collapse it to zero. */
 .r9x16 {
+  --ar: 9 / 16;
   aspect-ratio: 9 / 16;
   width: calc(70vh * 9 / 16);
   max-width: 100%;
 }
 .r1x1 {
+  --ar: 1;
   aspect-ratio: 1 / 1;
   width: 70vh;
   max-width: 100%;
+}
+/* Large: as big as the window allows for the ratio. The height is 80 % of the window at most, less what the
+   dialog around it takes (`--player-chrome`: title, controls, footer and paddings); the width is 90 % of the
+   window at most. A vertical video ends up limited by the height and a horizontal one by the width. */
+.stage.large {
+  width: max(160px, min(calc(90vw - var(--player-gutter, 48px)), calc(min(80vh, 100vh - var(--player-chrome, 250px)) * var(--ar))));
+  max-width: 100%;
+}
+@media (max-width: 639px) {
+  /* On a phone the dialog is the whole screen: the frame takes what is left of it. */
+  .stage.large {
+    width: max(160px, min(calc(100vw - 40px), calc((100dvh - var(--player-chrome, 250px)) * var(--ar))));
+  }
+}
+/* Full screen: the picture takes everything but the controls, letterboxed by `object-fit: contain`. */
+.player.expanded {
+  width: 100%;
+  height: 100%;
+  padding: 12px 16px;
+  background: var(--bg);
+}
+.expanded .stage,
+.expanded .stage.large {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: none;
+  aspect-ratio: auto;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* Browsers without the Fullscreen API for elements: the player covers the window. */
+.player.covering {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  width: auto;
+  height: auto;
 }
 .video {
   position: absolute;
@@ -83,4 +124,13 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
+}
+/* The placeholder frame (no real media) keeps its ratio in full screen, as a real video does. */
+.player.expanded .placeholder {
+  left: 50%;
+  right: auto;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: var(--ar);
+  transform: translateX(-50%);
 }
