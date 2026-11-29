@@ -151,6 +151,36 @@ export const ClipPostRef = z.object({
 });
 export type ClipPostRef = z.infer<typeof ClipPostRef>;
 
+/** How long the clips of a project should be (back/apps/videos/services/ai/clip_length.py): `auto` is 15–60 s, `short` 15–30 s, `medium` 30–60 s and `long` 60–90 s. */
+export const ClipLength = z.enum(['auto', 'short', 'medium', 'long']);
+export type ClipLength = z.infer<typeof ClipLength>;
+
+/** One criterion of the selection rubric: 0 (absent) to 3 (excellent) and why, in one line. */
+export const RubricCriterion = z.object({ score: z.number().int().min(0).max(3), reason: z.string() });
+export type RubricCriterion = z.infer<typeof RubricCriterion>;
+
+/**
+ * How selection v2 scored a clip (VideoClip.selection_rubric, back/apps/videos/services/ai/selection_v2.py):
+ * five criteria of 0–3 with a reason in Spanish, their `total` out of `max` (15), what the clip is about and the
+ * score the first pass had given it. Only with the setting AI_SELECTION_V2_ENABLED.
+ */
+export const ClipRubric = z.object({
+  version: z.number().int(),
+  total: z.number().int(),
+  max: z.number().int().positive(),
+  criteria: z.object({
+    hook: RubricCriterion,
+    context: RubricCriterion,
+    payoff: RubricCriterion,
+    emotion: RubricCriterion,
+    shareability: RubricCriterion,
+  }),
+  topic: z.string().optional(),
+  matches_preference: z.boolean().optional(),
+  model_score: z.number().optional(),
+});
+export type ClipRubric = z.infer<typeof ClipRubric>;
+
 /** VideoClipSerializer (fields = '__all__' + layers, preview_url, thumbnail_url, render_queued and posts) plus the proposed extras. */
 export const Clip = z.object({
   id: Id,
@@ -164,6 +194,11 @@ export const Clip = z.object({
   /** 0–100 */
   virality_score: z.number().int(),
   ai_reasoning: z.string(),
+  /**
+   * The rubric of selection v2 (VideoClip.selection_rubric), which the review shows under «Por qué». Null for a
+   * clip selected without it (the default) or that it could not score; optional for backends from before it existed.
+   */
+  selection_rubric: ClipRubric.nullable().optional(),
   status: ClipStatus,
   created_at: IsoDateTime,
   layers: z.array(ClipLayer),
@@ -220,6 +255,7 @@ export const PteResult = z.object({
    * What the prompt asked and was not applied. `reason`: `explicit`, `plan`, `cost`, or `unsupported` (no setting
    * covers it). With `unsupported`, `field` is a known ask (`background_music`, `brand_logo`, `transitions`,
    * `effects`, `voiceover`, `translation`, `clip_duration`) or `other`, which carries `text`: the user's own words.
+   * With AI_SELECTION_V2_ENABLED a clip length the prompt names is applied as `clip_length` instead of `clip_duration`.
    */
   ignored: z.array(z.object({ field: z.string(), reason: z.string(), text: z.string().optional() })).default([]),
   error_code: z.string().optional(),
@@ -231,6 +267,8 @@ export const ProjectMetadata = z
   .object({
     max_clips: z.number().int().optional(),
     selection_criteria: z.string().optional(),
+    /** The clip length chosen at creation or read from the prompt (only with AI_SELECTION_V2_ENABLED). */
+    clip_length: ClipLength.optional(),
     render_resolution: RenderResolution.optional(),
     use_seo: z.boolean().optional(),
     /** What the upload validation measured (CORE-05). */
@@ -467,6 +505,12 @@ const CreateProjectFields = z.object({
   /** 1–20, stored in metadata.max_clips. */
   max_clips: z.number().int().min(1).max(20).optional(),
   selection_criteria: z.string().optional(),
+  /**
+   * «Duración de los clips», stored in metadata.clip_length. The backend reads it only with the setting
+   * AI_SELECTION_V2_ENABLED (`Pricing.clip_length_enabled`); otherwise it ignores the field, so the web app
+   * sends it only then. It does not change the price of the creation: the render is charged by the clips' seconds.
+   */
+  clip_length: ClipLength.optional(),
   /** Paid add-on (+5 tokens), plan permitting. */
   use_seo: z.boolean().optional(),
   /** Priced at creation; 720p when absent. Links only accept 720p. */

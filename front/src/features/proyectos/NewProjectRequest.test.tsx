@@ -6,6 +6,7 @@ import { toFormData } from '@/api/client';
 import { API_URL } from '@/api/config';
 import * as contract from '@/api/contracts/projects';
 import { ApiError, NetworkError } from '@/api/errors';
+import { MOCK_SETTINGS } from '@/api/mocks/seed';
 import { server } from '@/api/mocks/server';
 import { NewProjectScreen } from './NewProjectScreen';
 import { allowSlowScreens, renderScreen, startScenario } from '@/testing';
@@ -37,6 +38,7 @@ allowSlowScreens();
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => {
   server.resetHandlers();
+  MOCK_SETTINGS.clipLengthEnabled = false;
   fake.calls.length = 0;
   fake.options.length = 0;
   fake.pending = false;
@@ -157,6 +159,59 @@ describe('C1 · el pedido que se manda', () => {
     expect(contract.CreateFromPromptRequest.parse({ video_url: LINK, prompt: 'sin subtítulos' })).not.toHaveProperty('add_subtitles');
     expect(contract.CreateFromPromptRequest.parse({ video_url: LINK, prompt: 'x', add_subtitles: false })).toHaveProperty('add_subtitles', false);
     expect(contract.CreateFromPromptRequest.safeParse({ prompt: 'x' }).success).toBe(false);
+  });
+});
+
+describe('C1 · duración de los clips', () => {
+  const lengths = () => screen.queryByRole('group', { name: 'Duración de los clips' });
+
+  it('sin el setting del backend no se ofrece y el pedido no la lleva', async () => {
+    const user = await open();
+    await pickFile(user);
+    expect(lengths()).not.toBeInTheDocument();
+    await user.click(create());
+    expect(wire(fake.calls[0])).not.toHaveProperty('clip_length');
+  });
+
+  it('con el setting: cuatro opciones, «Automática» elegida, y el pedido de siempre mientras no se cambie', async () => {
+    MOCK_SETTINGS.clipLengthEnabled = true;
+    const user = await open();
+    await pickFile(user);
+    const group = await screen.findByRole('group', { name: 'Duración de los clips' });
+    expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['Automática', 'Cortos 15–30 s', 'Medios 30–60 s', 'Largos 60–90 s']);
+    expect(within(group).getByRole('button', { name: 'Automática' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(create());
+    expect(wire(fake.calls[0])).not.toHaveProperty('clip_length');
+  });
+
+  it('con el setting: «Largos» viaja como `long` y el costo del render se dice con sus segundos', async () => {
+    MOCK_SETTINGS.clipLengthEnabled = true;
+    const user = await open();
+    await pickFile(user);
+    const group = await screen.findByRole('group', { name: 'Duración de los clips' });
+    const field = group.parentElement as HTMLElement;
+    // Automática: 8 clips de hasta 60 s a 0,45 tokens por segundo (720p con el 10 % del plan Pro).
+    expect(field).toHaveTextContent('Cada clip va a durar entre 15 y 60 s.');
+    expect(field).toHaveTextContent('como mucho 216 tokens por 8 clips de 60 s en 720p');
+
+    await user.click(within(group).getByRole('button', { name: 'Largos 60–90 s' }));
+    expect(field).toHaveTextContent('Cada clip va a durar entre 60 y 90 s.');
+    expect(field).toHaveTextContent('como mucho 324 tokens por 8 clips de 90 s en 720p');
+    expect(field).toHaveTextContent('En la revisión ves el precio exacto antes de renderizar.');
+
+    await user.click(create());
+    expect(wire(fake.calls[0])).toMatchObject({ clip_length: 'long', max_clips: '8' });
+  });
+
+  it('con el setting: el video completo no tiene duración de clips', async () => {
+    MOCK_SETTINGS.clipLengthEnabled = true;
+    const user = await open();
+    await pickFile(user);
+    await screen.findByRole('group', { name: 'Duración de los clips' });
+    await user.click(screen.getByRole('radio', { name: /Editar el video completo/ }));
+    expect(lengths()).not.toBeInTheDocument();
+    await user.click(create());
+    expect(wire(fake.calls[0])).not.toHaveProperty('clip_length');
   });
 });
 

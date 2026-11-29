@@ -1,7 +1,17 @@
 import type { Plan } from '../contracts/billing';
 import type { BrandKit } from '../contracts/brandkits';
 import type { MemberRole, Platform, RenderResolution } from '../contracts/common';
-import { KNOWN_PIPELINE_ERROR_CODES, type PipelineStage, type PostStatus, type ProjectStatus, type StageStatus, type TranscriptItem } from '../contracts/projects';
+import {
+  KNOWN_PIPELINE_ERROR_CODES,
+  type ClipLength,
+  type ClipRubric,
+  type PipelineStage,
+  type PostStatus,
+  type ProjectStatus,
+  type StageStatus,
+  type TranscriptItem,
+} from '../contracts/projects';
+import { CLIP_LENGTH_SECONDS } from '@/lib/clip-length';
 import {
   DB_VERSION,
   KIND,
@@ -103,6 +113,12 @@ export function seedPlans(): Plan[] {
     },
   ];
 }
+
+/** Backend settings the mock imitates. A test turns one on and puts it back. */
+export const MOCK_SETTINGS = {
+  /** AI_SELECTION_V2_ENABLED: off by default, as in the backend. On, the creation reads `clip_length` and the selection scores its clips with the rubric. */
+  clipLengthEnabled: false,
+};
 
 /** Values of PricingEngine and of the upload limits (see contracts/billing.ts · Pricing). */
 export const PRICING = {
@@ -297,6 +313,40 @@ export interface ClipSpec {
   count: number;
   /** Status of each clip, in order; the last value repeats. */
   statuses: Array<MockClip['status']>;
+}
+
+const RUBRIC_KEYS = ['hook', 'context', 'payoff', 'emotion', 'shareability'] as const;
+const RUBRIC_REASONS: Record<(typeof RUBRIC_KEYS)[number], readonly [string, string, string, string]> = {
+  hook: ['Abre con una muletilla.', 'Tarda en llegar al punto.', 'Abre con una afirmación clara.', 'Abre con una pregunta que engancha.'],
+  context: ['No se entiende sin lo anterior.', 'Le falta algo de contexto.', 'Se entiende casi sin ayuda.', 'Se entiende sin ver el resto.'],
+  payoff: ['Se corta antes de cerrar la idea.', 'El cierre queda flojo.', 'Cierra la idea.', 'Termina con una conclusión fuerte.'],
+  emotion: ['Tono plano.', 'Algo de energía.', 'Tiene humor o tensión.', 'Sorprende o emociona.'],
+  shareability: ['Difícil que se comparta.', 'Sirve a pocos.', 'Da para guardarlo.', 'Dan ganas de mandárselo a alguien.'],
+};
+
+/**
+ * What selection v2 adds to the clips the mock suggests (AI_SELECTION_V2_ENABLED): each clip as long as the
+ * project's `clip_length` asks, without overlapping the next one, and scored with the rubric.
+ */
+export function withSelectionV2(clips: MockClip[], clipLength: ClipLength, durationSeconds: number): MockClip[] {
+  const { min, max } = CLIP_LENGTH_SECONDS[clipLength];
+  const ordered = [...clips].sort((a, b) => a.start_time - b.start_time);
+  return ordered.map((clip, index) => {
+    const limit = Math.min(durationSeconds, ordered[index + 1]?.start_time ?? durationSeconds);
+    const length = Math.min(max, Math.max(min, clip.end_time - clip.start_time));
+    const end = round2(Math.min(limit, clip.start_time + length));
+    const total = Math.round((clip.virality_score / 100) * 15);
+    const scores = RUBRIC_KEYS.map((_, position) => Math.min(3, Math.floor(total / 5) + (position < total % 5 ? 1 : 0)));
+    const criteria = Object.fromEntries(
+      RUBRIC_KEYS.map((key, position) => [key, { score: scores[position] ?? 0, reason: RUBRIC_REASONS[key][scores[position] ?? 0] ?? '' }]),
+    ) as ClipRubric['criteria'];
+    return {
+      ...clip,
+      end_time: end > clip.start_time ? end : clip.end_time,
+      virality_score: Math.round((total / 15) * 100),
+      selection_rubric: { version: 1, total, max: 15, criteria, model_score: clip.virality_score },
+    };
+  });
 }
 
 export function buildClips(projectId: string, projectIndex: number, durationSeconds: number, spec: ClipSpec, createdAt: number): MockClip[] {

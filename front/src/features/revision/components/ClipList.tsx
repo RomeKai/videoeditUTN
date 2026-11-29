@@ -5,6 +5,7 @@ import { cx } from '@/lib/cx';
 import { formatDuration, formatTimecode } from '@/lib/format';
 import { NO_ACCESS_REASON } from '@/lib/permissions';
 import { Badge, Button, Icon, IconButton, Input, Score, VideoThumb } from '@/ui';
+import type { ClipRubric } from '@/api/contracts/projects';
 import type { DraftClip } from '../lib/draft';
 import { explainReasoning } from '../lib/reasoning';
 import { formatEdge } from '../lib/time';
@@ -35,7 +36,45 @@ function ScoreLine({ clip }: { clip: DraftClip }) {
   return <Score value={clip.score} className={styles.score} />;
 }
 
-function Why({ reasoning }: { reasoning: string }) {
+/** The criteria of the selection rubric, in the order the backend scores them (selection_v2.RUBRIC_CRITERIA). */
+const RUBRIC_CRITERIA: ReadonlyArray<{ key: keyof ClipRubric['criteria']; label: string }> = [
+  { key: 'hook', label: 'Gancho' },
+  { key: 'context', label: 'Se entiende solo' },
+  { key: 'payoff', label: 'Cierre' },
+  { key: 'emotion', label: 'Emoción o novedad' },
+  { key: 'shareability', label: 'Para compartir' },
+];
+const RUBRIC_MAX_SCORE = 3;
+
+/** How the AI scored the clip: each criterion from 0 to 3 with its reason, and the total. */
+function Rubric({ rubric }: { rubric: ClipRubric }) {
+  return (
+    <div className={styles.rubric}>
+      <p className={styles.rubricHead}>
+        <span className="t-over">Puntaje por criterio</span>
+        <span className="num" aria-label={`${rubric.total} de ${rubric.max} puntos`}>
+          {rubric.total} / {rubric.max}
+        </span>
+      </p>
+      <ul className={styles.rubricList}>
+        {RUBRIC_CRITERIA.map(({ key, label }) => {
+          const { score, reason } = rubric.criteria[key];
+          return (
+            <li key={key} className={styles.rubricItem}>
+              <span className={styles.rubricLabel}>{label}</span>
+              <span className={cx('num', styles.rubricScore)} aria-label={`${score} de ${RUBRIC_MAX_SCORE}`}>
+                {score}/{RUBRIC_MAX_SCORE}
+              </span>
+              {reason ? <span className={styles.rubricReason}>{reason}</span> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function Why({ reasoning, rubric }: { reasoning: string; rubric: ClipRubric | null }) {
   const { chips, sentence } = explainReasoning(reasoning);
   return (
     <div className={styles.whyBox}>
@@ -51,7 +90,8 @@ function Why({ reasoning }: { reasoning: string }) {
           ))}
         </ul>
       ) : null}
-      <p className={styles.whyText}>{sentence}</p>
+      {sentence ? <p className={styles.whyText}>{sentence}</p> : null}
+      {rubric ? <Rubric rubric={rubric} /> : null}
     </div>
   );
 }
@@ -100,6 +140,7 @@ export function ClipList({ clips, selectedKey, canEdit, captionColor, onSelect, 
                       <span className={styles.whyLead}>Por qué lo eligió la IA.</span> {explainReasoning(clip.reasoning).sentence}
                     </p>
                   ) : null}
+                  {clip.rubric ? <Rubric rubric={clip.rubric} /> : null}
                   <div className={styles.mButtons}>
                     <Button className={styles.mBtn} aria-expanded={panel === 'trim'} disabledReason={canEdit ? undefined : NO_ACCESS_REASON} onClick={() => setPanel(panel === 'trim' ? null : 'trim')}>
                       Ajustar bordes
@@ -175,13 +216,13 @@ export function ClipList({ clips, selectedKey, canEdit, captionColor, onSelect, 
                   {formatTimecode(clip.start)}–{formatTimecode(clip.end)}
                 </span>
                 <span className={cx('num', styles.dur)}>{formatDuration(clip.end - clip.start)}</span>
-                {clip.reasoning ? (
+                {clip.reasoning || clip.rubric ? (
                   <button type="button" className={styles.why} aria-expanded={expanded} onClick={() => setOpen({ ...open, [clip.key]: !expanded })}>
                     Por qué <Icon name={expanded ? 'chevron-up' : 'chevron-down'} size={14} />
                   </button>
                 ) : null}
               </div>
-              {expanded && clip.reasoning ? <Why reasoning={clip.reasoning} /> : null}
+              {expanded && (clip.reasoning || clip.rubric) ? <Why reasoning={clip.reasoning} rubric={clip.rubric} /> : null}
             </div>
           </li>
         );

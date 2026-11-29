@@ -7,6 +7,7 @@ import type { BrandKit } from '@/api/contracts/brandkits';
 import type { RenderResolution } from '@/api/contracts/common';
 import type { AspectRatio, EditingStyle, Layout, PipCorner, Position, ProjectType, SubtitlePosition, SubtitleSize } from '@/api/contracts/projects';
 import { BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
+import { CLIP_LENGTH_SECONDS, CLIP_LENGTHS, clipLengthOption } from '@/lib/clip-length';
 import { formatMinutes, formatNumber, formatTokens, normalizeHex } from '@/lib/format';
 import { estimateCost, firstPlanWith, planAllowsResolution } from '@/lib/pricing';
 import { LABELS } from '@/lib/project-status';
@@ -256,7 +257,47 @@ export function FormatSection({
 
 /* ── Clips ──────────────────────────────────────────────────────────────── */
 
-export function ClipsSection({ config, set, maxCriteria, error }: { config: ProjectConfig; set: SetConfig; maxCriteria: number; error?: string | null }) {
+export interface ClipLengthProps {
+  /** Tokens one second of rendered clip costs here (resolution and plan discount in); null while the prices load. */
+  renderRate: number | null;
+  resolution: string;
+}
+
+/** «Duración de los clips»: what the render of the longest clips this choice allows can cost, with the real seconds. */
+function ClipLengthHint({ config, renderRate, resolution }: { config: ProjectConfig } & ClipLengthProps) {
+  const { min, max } = CLIP_LENGTH_SECONDS[config.clip_length];
+  const ceiling = renderRate === null ? null : config.max_clips * max * renderRate;
+  return (
+    <>
+      Cada clip va a durar entre <span className="num">{min}</span> y <span className="num">{max} s</span>. El render se cobra por segundo de clip
+      {ceiling === null ? (
+        '.'
+      ) : (
+        <>
+          : como mucho <span className="num">{formatNumber(Math.round(ceiling * 100) / 100)}</span> tokens por{' '}
+          <span className="num">{config.max_clips}</span> {config.max_clips === 1 ? 'clip' : 'clips'} de <span className="num">{max} s</span> en{' '}
+          <span className="num">{resolution}</span>.
+        </>
+      )}{' '}
+      En la revisión ves el precio exacto antes de renderizar.
+    </>
+  );
+}
+
+export function ClipsSection({
+  config,
+  set,
+  maxCriteria,
+  error,
+  clipLength,
+}: {
+  config: ProjectConfig;
+  set: SetConfig;
+  maxCriteria: number;
+  error?: string | null;
+  /** Only when the backend reads `clip_length` (`Pricing.clip_length_enabled`): without it the choice is not shown. */
+  clipLength?: ClipLengthProps;
+}) {
   const criteriaId = useId();
   const maxId = useId();
   return (
@@ -292,6 +333,18 @@ export function ClipsSection({ config, set, maxCriteria, error }: { config: Proj
             />
           )}
         </Labeled>
+        {clipLength ? (
+          <Labeled label="Duración de los clips" hint={<ClipLengthHint config={config} {...clipLength} />}>
+            {(
+              <SegmentedControl
+                ariaLabel="Duración de los clips"
+                value={config.clip_length}
+                onChange={(value) => set({ clip_length: value })}
+                options={CLIP_LENGTHS.map((value) => ({ value, label: clipLengthOption(value) }))}
+              />
+            )}
+          </Labeled>
+        ) : null}
         <div className={cx(styles.field, styles.grow)}>
           <label className={styles.fieldLabel} htmlFor={criteriaId}>
             ¿Qué buscás? <span className={styles.optional}>(opcional)</span>

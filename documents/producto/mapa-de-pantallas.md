@@ -350,6 +350,7 @@ Otras respuestas:
      - Resolución: 720p por defecto, 1080p y 4K según el plan.
   4. **Clips** (solo en "Sacar clips"):
      - Cantidad máxima: 1–20, por defecto 8.
+     - "Duración de los clips": Automática (15–60 s, por defecto) / Cortos 15–30 s / Medios 30–60 s / Largos 60–90 s. Solo se muestra si `GET /api/v1/pricing/` trae `clip_length_enabled: true` (setting `AI_SELECTION_V2_ENABLED` del backend, apagado por defecto); si no, tampoco se manda `clip_length`. Debajo dice entre cuántos segundos va a durar cada clip y cuánto puede costar como mucho el render (cantidad máxima × segundos máximos × tokens por segundo de clip), y que el precio exacto se ve en la revisión. No cambia el costo estimado de la creación.
      - "¿Qué buscás?": criterio opcional, hasta el máximo de caracteres.
      - Nivel de IA: Rápido o Inteligente.
   5. **Estilo:**
@@ -432,6 +433,7 @@ Otras respuestas:
     - Puntaje de viralidad (0–100) con una barra.
     - Inicio–fin y duración.
     - Por qué lo eligió la IA (`ai_reasoning`, desplegable).
+    - Si el clip trae `selection_rubric` (selección v2 del backend), el mismo desplegable suma "Puntaje por criterio": Gancho, Se entiende solo, Cierre, Emoción o novedad y Para compartir, cada uno de 0 a 3 con su motivo, y el total sobre 15. Sin rúbrica no cambia nada.
     - Un tilde para incluirlo.
   - **Centro: reproductor** del video original (proxy). Muestra el clip seleccionado con su recorte en el formato elegido y una línea de tiempo con todos los clips marcados.
   - **Derecha: transcripción** sincronizada.

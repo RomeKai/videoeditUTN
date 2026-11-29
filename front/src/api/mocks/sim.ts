@@ -3,7 +3,7 @@ import type { Role } from '../contracts/common';
 import type { PipelineStage } from '../contracts/projects';
 import { KIND, mid, newId, type MockActivity, type MockClip, type MockDb, type MockProject, type MockTransaction, type MockWallet, type PaidRender } from './db';
 import { failPublish, postFailedNotification } from './publish-errors';
-import { buildClips, PLAN_IDS, priceOf, stageStatusFor } from './seed';
+import { buildClips, MOCK_SETTINGS, PLAN_IDS, priceOf, stageStatusFor, withSelectionV2 } from './seed';
 import { renderStyle } from './style';
 
 /** Pace of the simulated pipeline: slow enough to see each step with the 5 s polling, fast enough to click through. */
@@ -414,6 +414,8 @@ function tickIngest(db: MockDb, project: MockProject, now: number): void {
   const count = Math.min(20, Math.max(1, project.metadata.max_clips ?? 8));
   const seedIndex = Math.floor(sim.startedAt % 9_000) + 500;
   project.clips = buildClips(project.id, seedIndex, duration, { count, statuses: ['draft'] }, now).map((clip) => ({ ...clip, id: newId() }));
+  // AI_SELECTION_V2_ENABLED: clips as long as the project asked, each with its rubric.
+  if (MOCK_SETTINGS.clipLengthEnabled) project.clips = withSelectionV2(project.clips, project.metadata.clip_length ?? 'auto', duration);
   project.ai_rationale_log = { suggestions_count: project.clips.length };
   if (project.auto_render_bypass) {
     // "Renderizar sin revisar": the render of the chosen clips is reserved like an approval.
