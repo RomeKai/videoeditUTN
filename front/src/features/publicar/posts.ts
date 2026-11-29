@@ -1,6 +1,6 @@
 import type { Platform } from '@/api/contracts/common';
 import type { PostStatus } from '@/api/contracts/projects';
-import type { ScheduledPost, SocialAccount, TikTokPrivacy } from '@/api/contracts/social';
+import type { ScheduledPost, SocialAccount, TikTokOptions, TikTokPrivacy } from '@/api/contracts/social';
 import { formatDate, formatTime, formatTimeZone } from '@/lib/format';
 
 export const PLATFORMS: Platform[] = ['TIKTOK', 'INSTAGRAM_REELS', 'YOUTUBE_SHORTS'];
@@ -15,6 +15,17 @@ export const PRIVACY_LABEL: Record<TikTokPrivacy, string> = {
   FOLLOWER_OF_CREATOR: 'Seguidores',
   SELF_ONLY: 'Solo yo',
 };
+
+/** What the post says about TikTok's options, in the words of the panel (E1.4), for the detail of a publication. */
+export function tiktokSummary(options: TikTokOptions): { privacy: string; allowed: string; commercial: string | null } {
+  const allowed = [options.allow_comment ? 'Comentarios' : null, options.allow_duet ? 'Dúos' : null, options.allow_stitch ? 'Stitch' : null].filter((item): item is string => Boolean(item));
+  const commercial = [options.brand_organic ? 'Tu marca' : null, options.branded_content ? 'Contenido de marca' : null].filter((item): item is string => Boolean(item));
+  return {
+    privacy: PRIVACY_LABEL[options.privacy_level],
+    allowed: allowed.length > 0 ? allowed.join(' · ') : 'Nada',
+    commercial: commercial.length > 0 ? commercial.join(' · ') : null,
+  };
+}
 
 const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'] as const;
 const MONTHS_LONG = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'] as const;
@@ -288,12 +299,15 @@ export function groupPosts(posts: ScheduledPost[]): PostGroup[] {
   return [...groups.values()].sort((a, b) => a.at.getTime() - b.at.getTime() || a.title.localeCompare(b.title));
 }
 
-export type GroupKind = 'fail' | 'done' | 'sched' | 'send' | 'draft';
+export type GroupKind = 'fail' | 'unsure' | 'done' | 'sched' | 'send' | 'draft';
 
-/** How a calendar card is drawn: an error wins, then what is going out, then what is scheduled. */
+/**
+ * How a calendar card is drawn: an error wins, then what is going out, then what is scheduled.
+ * A card whose only failures may be out («Sin confirmar») is a warning, not an error.
+ */
 export function groupKind(group: PostGroup): GroupKind {
   const statuses = group.posts.map((post) => post.status);
-  if (statuses.includes('FAILED')) return 'fail';
+  if (statuses.includes('FAILED')) return group.posts.every((post) => post.status !== 'FAILED' || mayBeOut(post)) ? 'unsure' : 'fail';
   if (statuses.some((status) => status === 'QUEUED' || status === 'PROCESSING')) return 'send';
   if (statuses.includes('SCHEDULED')) return 'sched';
   if (statuses.includes('DRAFT')) return 'draft';

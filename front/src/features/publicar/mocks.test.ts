@@ -151,6 +151,39 @@ describe('contrato de publicar: borradores y texto con IA', () => {
     expect([tagged.caption, tagged.hashtags]).toEqual(['', ['mio', 'otro']]);
   });
 
+  it('`replaces_ai_text` con el texto todavía en camino: la parte que va vacía queda vacía cuando el texto llega; sin eso, la IA suma sus hashtags (revisión de #222)', async () => {
+    const tiktok = { privacy_level: 'SELF_ONLY', allow_comment: false, allow_duet: false, allow_stitch: false, brand_organic: false, branded_content: false } as const;
+    const at = new Date(Date.now() + 86_400_000).toISOString();
+    const send = async (flag: boolean) => {
+      signIn('estudio-norte');
+      const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'TIKTOK', draft: true } });
+      expect(draft.seo_status).toBe('pending');
+      const mine = await apiCall(social.updatePost, { params: { id: draft.id }, body: { publish_at: at, caption: 'Mi texto', hashtags: [], tiktok, ...(flag ? { replaces_ai_text: true } : {}) } });
+      expect([mine.status, mine.caption, mine.hashtags]).toEqual(['SCHEDULED', 'Mi texto', []]);
+      advance(3000);
+      return apiCall(social.getPost, { params: { id: draft.id } });
+    };
+    const kept = await send(true);
+    expect([kept.caption, kept.hashtags]).toEqual(['Mi texto', []]);
+    const filled = await send(false);
+    expect(filled.caption).toBe('Mi texto');
+    expect(filled.hashtags.length).toBeGreaterThan(0);
+  });
+
+  it('el texto con IA no toca una publicación en cola, publicándose o publicada: el pedido termina sin guardar nada (revisión de #222)', async () => {
+    const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'TIKTOK', draft: true } });
+    expect(draft.seo_status).toBe('pending');
+    const db = loadDb();
+    const post = db.posts.find((item) => item.id === draft.id);
+    if (!post) throw new Error('falta el borrador');
+    Object.assign(post, { status: 'PROCESSING', caption: 'El que salió' });
+    saveDb(db);
+    advance(3000);
+    const after = loadDb().posts.find((item) => item.id === draft.id);
+    expect([after?.generated_caption ?? null, after?.hashtags, after?.caption]).toEqual([null, [], 'El que salió']);
+    expect(after?.seo_status).not.toBe('pending');
+  });
+
   it('no regenera lo que ya salió', async () => {
     const published = loadDb().posts.find((post) => post.status === 'PUBLISHED');
     expect((await fail(apiCall(social.regeneratePostSeo, { params: { id: published?.id ?? '' } }))).status).toBe(409);

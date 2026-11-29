@@ -212,6 +212,8 @@ export const listSocialAccounts = defineEndpoint({
 export const connectSocialAccount = defineEndpoint({
   id: 'social.connect',
   method: 'POST',
+  // The first time it creates the workspace's profile at the provider; asking again only hands out a URL.
+  safeToRepeat: true,
   path: '/api/v1/social-accounts/connect/',
   summary: 'Devuelve la URL de la red (vía Ayrshare) para autorizar la cuenta en una ventana aparte.',
   request: z.object({ platform: Platform, return_url: z.string().url().optional() }),
@@ -424,7 +426,7 @@ export const regeneratePostSeo = defineEndpoint({
     source: 'back/apps/videos/views_social.py · ScheduledPostViewSet.regenerate_seo + services/scheduled_posts.py · regenerate_seo',
     note: 'Encola `process_video_seo` con `regenerate`. Mientras tanto el post responde `seo_status: "pending"` con el texto anterior; cuando llega el nuevo reemplaza también el que escribió el usuario. Si la generación falla, el texto anterior queda y `seo_status` vuelve a `ready`. Una publicación `FAILED` al publicar (por ejemplo `outcome_unknown`) conserva ese error aunque falle el texto: es el aviso de que puede haber salido. Un pedido mientras otro está en camino no encola nada (el doble clic no paga dos veces). No gasta tokens de la billetera: el SEO se cobra una vez, al crear el proyecto; los límites por usuario (30 por hora) y por espacio (120 textos por hora, también los que piden las publicaciones nuevas) acotan lo que se gasta en el proveedor y en la capacidad que comparte la ingesta.',
   },
-  screens: ['E1'],
+  screens: ['E1', 'E2'],
 });
 
 export const socialEndpoints = [

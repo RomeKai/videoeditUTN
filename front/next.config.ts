@@ -37,6 +37,8 @@ export default function config(phase: string): NextConfig {
     env: {
       NEXT_PUBLIC_API_MODE: mode,
       NEXT_PUBLIC_API_REAL: process.env.NEXT_PUBLIC_API_REAL ?? '',
+      // `false` hides the floating dev panel in a build with mocks (src/api/config.ts · DEV_PANEL).
+      NEXT_PUBLIC_DEV_PANEL: process.env.NEXT_PUBLIC_DEV_PANEL ?? '',
     },
   };
 }

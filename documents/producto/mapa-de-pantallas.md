@@ -530,7 +530,7 @@ Otras respuestas:
   2. **Texto por red:**
      - Caption y hashtags, con contador de caracteres según el límite de cada red.
      - Si el proyecto pidió SEO, vienen precargados (`generated_caption` y `generated_hashtags`), marcados como "Sugerido por IA", y son editables.
-     - Mientras se genera el SEO: esqueleto con "Generando texto…".
+     - Mientras se genera el SEO: el aviso "Generando texto…", con el caption y los hashtags ya editables. Lo que la persona escribe queda aunque el texto de la IA llegue después (puede tardar un minuto), y sale como la pantalla lo muestra: una parte que dejó vacía no se completa con la de la IA (`replaces_ai_text`). Si no escribe nada, o escribe y lo borra, el texto se completa solo.
   3. **Cuándo:**
      - **Ahora** o **Programar** (fecha y hora). Programar requiere `allow_scheduling`.
      - Se muestra la zona horaria.
@@ -563,13 +563,16 @@ Otras respuestas:
   - **Lista**, con filtros por estado (Borrador, Programado, En cola, Publicando, Publicado, Error) y por red.
 - **Detalle (panel lateral):**
   - Clip, red, texto, fecha y estado.
+  - En una publicación de TikTok, lo que se eligió en el panel, con las mismas palabras: "Quién puede verlo" (Todos, Amigos, Seguidores o Solo yo), "Otros pueden" (Comentarios, Dúos, Stitch o "Nada") y, si se divulgó, "Contenido comercial".
   - Si falló, el error legible.
-  - Si salió, el link al post.
+  - Si salió, el link al post. Mientras no lo hay, y durante las 48 h en que el backend lo busca: "El link aparece cuando la red lo confirma." (después no dice nada); en un video de TikTok con privacidad "Solo yo", "TikTok no da el link de un video privado: buscalo en tu perfil, en los videos privados."
   - Acciones: Editar y Reprogramar (solo antes de `QUEUED`), Cancelar, Reintentar (si falló).
+  - El formulario de Editar tiene **Regenerar** si el proyecto pidió el texto con IA y el plan lo incluye: como en el panel, el texto nuevo reemplaza lo que había en el formulario. Si hay algo escrito sin guardar, pregunta antes ("¿Regenerar el texto?"), y si el pedido se rechaza lo escrito queda. Un texto que llega con el formulario abierto entra en lo que la persona no tocó.
+- **Clips del proyecto (D3):** un clip publicado en una red y programado en otra muestra las dos marcas ("Publicado" y "Programado", cada una con su red y su hora) y cuenta en los dos filtros. Si la segunda ya está saliendo (en cola o publicándose), la marca dice "Publicando" y no muestra una hora.
 - **Arrastrar en el calendario** para reprogramar.
 - **Una falla que pudo haber salido** (la red no respondió a tiempo, `outcome_unknown`, o dice que ya tiene una publicación igual, `duplicate_content`):
   - El aviso de arriba dice "«Clip»: no sabemos si salió en TikTok", no "no salió".
-  - En la lista, el detalle y el calendario su estado es **Sin confirmar**, no "Error".
+  - En la lista, el detalle y el calendario su estado es **Sin confirmar**, no "Error": en el calendario la ficha y su ícono van en el color de aviso, no en rojo.
   - **Reintentar** pregunta antes, en el aviso, en la fila y en el detalle: "¿Reintentar esta publicación?" con "Puede que ya haya salido. Revisá TikTok antes: reintentar la publica de nuevo." y los botones **Volver** y **Reintentar igual**. Lo mismo para una publicación trabada en "Publicando".
   - **Cancelar** no dice que "no va a salir": dice "No sabemos si «Clip» salió en TikTok. Cancelarla la saca de OneCreator, pero no la borra de la red: fijate allá y, si salió, borrala desde TikTok."
 - **Estados:** vacío ("Todavía no programaste nada" con el botón **Ir a mis clips**). Una página de la lista que ya no existe (`?pagina=` pasada del final) vuelve a la anterior, o a la primera si no se sabe cuántas hay.

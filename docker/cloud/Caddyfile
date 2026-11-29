@@ -24,10 +24,28 @@
 	#   /api/*                 la web manda `Authorization: Bearer <jwt>` en cada pedido, y esa
 	#                          cabecera tapa la del usuario y contraseña: Caddy respondería 401.
 	#                          En su lugar pide la cookie que deja el usuario y contraseña (abajo).
-	#   /media/*               los videos y miniaturas; un proveedor de redes baja los clips de acá.
+	#   /media/*               los videos y miniaturas. Piden la misma cookie que la API (abajo),
+	#                          menos los clips renderizados, que un proveedor de redes baja de acá.
 	#   /static/*, /admin/*    el admin de Django, con su propio login.
 	#   /mockServiceWorker.js  el service worker de los mocks: el navegador lo vuelve a pedir solo,
 	#                          sin la página; es un archivo público de MSW.
+	#
+	# Caddy compara esas rutas ya limpias (sin `..` ni `//`) y sin mirar mayúsculas; el nginx y
+	# Django, no. Sin las dos reglas de abajo, `/api/../admin/x` pasaba como `/admin/x` (sin la
+	# cookie) y `/Admin/x` o `/MEDIA/x` pasaban como abiertas y las respondía la web, sin usuario ni
+	# contraseña. Se rechazan antes de todo, mirando la ruta tal como llegó (ya decodificada: un
+	# `%2e%2e` también cuenta):
+	#   - cualquier ruta con un tramo `..`;
+	#   - una ruta que Caddy toma por abierta pero que no empieza, letra por letra, con uno de esos
+	#     prefijos (`/Admin/x`, `//admin/x`, `/./media/x`).
+	@con_puntos vars_regexp {http.request.uri.path} (^|/)\.\.(/|$)
+	respond @con_puntos 400
+	@abierta_torcida {
+		path /api/* /media/* /static/* /admin/* /mockServiceWorker.js
+		not vars_regexp {http.request.uri.path} ^(/(api|media|static|admin)/|/mockServiceWorker\.js$)
+	}
+	respond @abierta_torcida 404
+
 	@protegido not path /api/* /media/* /static/* /admin/* /mockServiceWorker.js
 	route @protegido {
 		basic_auth {
@@ -45,6 +63,28 @@
 		not header Cookie *oc_demo_pase={$BASIC_AUTH_COOKIE_TOKEN}*
 	}
 	respond @api_sin_pase "Entrá primero a la web, con el usuario y la contraseña de la demo." 401
+
+	# /media/ también pide la cookie: ahí está el video ORIGINAL que subió cada persona, con el
+	# nombre de su archivo (/media/videos/raw/<año>/<mes>/<nombre>.mp4), los brand kits, las
+	# miniaturas y los zips. El navegador la manda sola en el <video>, las imágenes y las descargas
+	# (mismo origen), también en los pedidos por rango.
+	# Sin cookie pasa solo lo que baja el proveedor de redes al publicar (provider_media_url en
+	# back/apps/videos/services/storage_service.py: la URL del archivo del clip), que no tiene cómo
+	# mandarla:
+	#   /media/videos/<usuario>/<proyecto>/<archivo>.mp4   un clip renderizado: tres UUID, el último
+	#                                                      al azar en cada render (no se adivina).
+	#                                                      <usuario> es `system` si el proyecto
+	#                                                      quedó sin quien lo subió;
+	#   /media/demo/clips/clip-<n>.mp4                     los clips de ejemplo de seed_demo (un
+	#                                                      patrón de colores).
+	# Si cambia dónde guarda el render sus clips (CloudflareR2Manager.upload_video con USE_R2=False),
+	# cambia acá: si no, publicar falla porque el proveedor recibe 401.
+	@media_sin_pase {
+		path /media/*
+		not path_regexp ^/media/(videos/([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|system)/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.mp4|demo/clips/clip-[0-9]+\.mp4)$
+		not header Cookie *oc_demo_pase={$BASIC_AUTH_COOKIE_TOKEN}*
+	}
+	respond @media_sin_pase "Entrá primero a la web, con el usuario y la contraseña de la demo." 401
 
 	# Caddy no pone tope al cuerpo del pedido ni corta por tiempo la subida ni la respuesta: los
 	# topes y los 300 s los pone el nginx de la demo (2049m en las subidas de video), igual que
