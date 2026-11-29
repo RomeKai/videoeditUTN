@@ -7,7 +7,7 @@ import type { BrandKit } from '@/api/contracts/brandkits';
 import type { RenderResolution } from '@/api/contracts/common';
 import type { AspectRatio, EditingStyle, Layout, PipCorner, Position, ProjectType, SubtitlePosition, SubtitleSize } from '@/api/contracts/projects';
 import { BRAND_KIT_APPLIES, BRAND_KIT_COLOR_RULE } from '@/lib/brand-kit';
-import { CLIP_LENGTH_SECONDS, CLIP_LENGTHS, clipLengthOption } from '@/lib/clip-length';
+import { CLIP_LENGTH_APPROXIMATE, CLIP_LENGTH_SECONDS, CLIP_LENGTHS, clipLengthOption } from '@/lib/clip-length';
 import { formatMinutes, formatNumber, formatTokens, normalizeHex } from '@/lib/format';
 import { estimateCost, firstPlanWith, planAllowsResolution } from '@/lib/pricing';
 import { LABELS } from '@/lib/project-status';
@@ -267,14 +267,17 @@ export interface ClipLengthProps {
 function ClipLengthHint({ config, renderRate, resolution }: { config: ProjectConfig } & ClipLengthProps) {
   const { min, max } = CLIP_LENGTH_SECONDS[config.clip_length];
   const ceiling = renderRate === null ? null : config.max_clips * max * renderRate;
+  // «Automática» is the backend's own range (its settings): these seconds are its defaults, so they are approximate.
+  const approximate = CLIP_LENGTH_APPROXIMATE.has(config.clip_length);
   return (
     <>
-      Cada clip va a durar entre <span className="num">{min}</span> y <span className="num">{max} s</span>. El render se cobra por segundo de clip
+      Cada clip va a durar {approximate ? 'aprox. ' : ''}entre <span className="num">{min}</span> y <span className="num">{max} s</span>. El render se cobra por segundo de clip
       {ceiling === null ? (
         '.'
       ) : (
         <>
-          : como mucho <span className="num">{formatNumber(Math.round(ceiling * 100) / 100)}</span> tokens por{' '}
+          : {approximate ? 'aprox. ' : 'como mucho '}
+          <span className="num">{formatNumber(Math.round(ceiling * 100) / 100)}</span> tokens por{' '}
           <span className="num">{config.max_clips}</span> {config.max_clips === 1 ? 'clip' : 'clips'} de <span className="num">{max} s</span> en{' '}
           <span className="num">{resolution}</span>.
         </>

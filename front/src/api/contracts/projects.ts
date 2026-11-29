@@ -197,8 +197,10 @@ export const Clip = z.object({
   /**
    * The rubric of selection v2 (VideoClip.selection_rubric), which the review shows under «Por qué». Null for a
    * clip selected without it (the default) or that it could not score; optional for backends from before it existed.
+   * A rubric of a shape this contract does not know (a later version of the backend) reads as null: the clip
+   * shows without its rubric instead of the whole clips response failing to parse.
    */
-  selection_rubric: ClipRubric.nullable().optional(),
+  selection_rubric: ClipRubric.nullable().optional().catch(null),
   status: ClipStatus,
   created_at: IsoDateTime,
   layers: z.array(ClipLayer),

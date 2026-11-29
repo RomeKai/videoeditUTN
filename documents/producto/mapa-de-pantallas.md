@@ -350,7 +350,7 @@ Otras respuestas:
      - Resolución: 720p por defecto, 1080p y 4K según el plan.
   4. **Clips** (solo en "Sacar clips"):
      - Cantidad máxima: 1–20, por defecto 8.
-     - "Duración de los clips": Automática (15–60 s, por defecto) / Cortos 15–30 s / Medios 30–60 s / Largos 60–90 s. Solo se muestra si `GET /api/v1/pricing/` trae `clip_length_enabled: true` (setting `AI_SELECTION_V2_ENABLED` del backend, apagado por defecto); si no, tampoco se manda `clip_length`. Debajo dice entre cuántos segundos va a durar cada clip y cuánto puede costar como mucho el render (cantidad máxima × segundos máximos × tokens por segundo de clip), y que el precio exacto se ve en la revisión. No cambia el costo estimado de la creación.
+     - "Duración de los clips": Automática (aprox. 15–60 s: es el rango propio del backend, y la web lo dice con «aprox.»; por defecto) / Cortos 15–30 s / Medios 30–60 s / Largos 60–90 s. Solo se muestra si `GET /api/v1/pricing/` trae `clip_length_enabled: true` (setting `AI_SELECTION_V2_ENABLED` del backend, apagado por defecto); si no, tampoco se manda `clip_length`. Debajo dice entre cuántos segundos va a durar cada clip y cuánto puede costar como mucho el render (cantidad máxima × segundos máximos × tokens por segundo de clip), y que el precio exacto se ve en la revisión. No cambia el costo estimado de la creación.
      - "¿Qué buscás?": criterio opcional, hasta el máximo de caracteres.
      - Nivel de IA: Rápido o Inteligente.
   5. **Estilo:**

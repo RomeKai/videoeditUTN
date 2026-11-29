@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { ClipRubric, type Clip } from '@/api/contracts/projects';
+import { Clip, ClipRubric } from '@/api/contracts/projects';
 import { initialDraft, type DraftClip } from '../lib/draft';
 import { ClipList } from './ClipList';
 
@@ -99,6 +99,32 @@ describe('D2 · rúbrica de la selección en «Por qué»', () => {
       }) as Clip;
     const { clips } = initialDraft([clip('a', { selection_rubric: RUBRIC }), clip('b', { selection_rubric: null }), clip('c')]);
     expect(clips.map((item) => item.rubric?.total ?? null)).toEqual([13, null, null]);
+  });
+
+  it('una rúbrica con una forma que el contrato no conoce se lee como «sin rúbrica», y el clip no se pierde', () => {
+    const body = {
+      id: '0b6f0d3e-6f0a-4f0e-9d51-2f1f3b0c9a11',
+      project: '0b6f0d3e-6f0a-4f0e-9d51-2f1f3b0c9a12',
+      title: 'Clip',
+      s3_object_key: null,
+      start_time: 0,
+      end_time: 30,
+      virality_score: 80,
+      ai_reasoning: '',
+      status: 'draft',
+      created_at: '2026-11-29T12:00:00Z',
+      layers: [],
+    };
+    for (const future of [{ version: 2, puntos: [3, 2] }, 'texto', 42, { ...RUBRIC, criteria: { hook: { score: 9, reason: '' } } }]) {
+      const parsed = Clip.safeParse({ ...body, selection_rubric: future });
+      expect(parsed.success).toBe(true);
+      expect(parsed.success && parsed.data.selection_rubric).toBeNull();
+    }
+    expect(Clip.parse({ ...body, selection_rubric: RUBRIC }).selection_rubric?.total).toBe(13);
+    expect(Clip.parse({ ...body, selection_rubric: null }).selection_rubric).toBeNull();
+    expect(Clip.safeParse(body).success).toBe(true);
+    // The rest of the clip is still checked: only the rubric degrades.
+    expect(Clip.safeParse({ ...body, start_time: 'cero', selection_rubric: RUBRIC }).success).toBe(false);
   });
 
   it('el contrato acepta la rúbrica del backend y rechaza un puntaje fuera de 0–3', () => {

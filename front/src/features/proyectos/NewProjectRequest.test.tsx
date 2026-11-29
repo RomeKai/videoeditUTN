@@ -191,11 +191,14 @@ describe('C1 · duración de los clips', () => {
     const group = await screen.findByRole('group', { name: 'Duración de los clips' });
     const field = group.parentElement as HTMLElement;
     // Automática: 8 clips de hasta 60 s a 0,45 tokens por segundo (720p con el 10 % del plan Pro).
-    expect(field).toHaveTextContent('Cada clip va a durar entre 15 y 60 s.');
-    expect(field).toHaveTextContent('como mucho 216 tokens por 8 clips de 60 s en 720p');
+    // «Automática» is the backend's own range (its settings): the web says «aprox.», never an exact promise.
+    expect(field).toHaveTextContent('Cada clip va a durar aprox. entre 15 y 60 s.');
+    expect(field).toHaveTextContent('aprox. 216 tokens por 8 clips de 60 s en 720p');
+    expect(field).not.toHaveTextContent('como mucho');
 
     await user.click(within(group).getByRole('button', { name: 'Largos 60–90 s' }));
     expect(field).toHaveTextContent('Cada clip va a durar entre 60 y 90 s.');
+    expect(field).not.toHaveTextContent('aprox.');
     expect(field).toHaveTextContent('como mucho 324 tokens por 8 clips de 90 s en 720p');
     expect(field).toHaveTextContent('En la revisión ves el precio exacto antes de renderizar.');
 
