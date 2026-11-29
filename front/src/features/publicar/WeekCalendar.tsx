@@ -10,6 +10,7 @@ import { WEEK_DOW, addDays, dayKey, groupKind, groupPosts, isDraggable, sameDay,
 
 export const KIND_CLASS: Record<GroupKind, string | undefined> = {
   fail: styles.isFail,
+  unsure: styles.isUnsure,
   done: styles.isDone,
   sched: styles.isSched,
   send: undefined,

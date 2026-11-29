@@ -18,16 +18,23 @@
 #   BASIC_AUTH_COOKIE_TOKEN=...               al azar (`openssl rand -hex 24`): la cookie que deja
 #                                             el usuario y contraseña, y que pide la API
 #   POSTGRES_PASSWORD=...                     antes del primer `up`: la base se crea con ella
+#   DEMO_API_REAL=...                         opcional: qué va al backend real. Sin ella, la lista de
+#                                             docker-compose.demo.yml (Redes y Publicar en mocks). El
+#                                             instalador (docker/cloud/instalar.sh) la escribe con esa
+#                                             lista más `social` cuando le das una AYRSHARE_API_KEY:
+#                                             ahí Redes y Publicar son reales y PUBLICAN DE VERDAD
 #
 # Qué agrega a la demo:
 #   - caddy: HTTPS en los puertos 80 y 443 (el certificado sale y se renueva solo) y usuario y
 #     contraseña en la web (docker/cloud/Caddyfile). La API no puede pedirlos (la web manda su
-#     propio Authorization): pide la cookie que deja haberlos pasado. Le pasa todo a proxy (el
+#     propio Authorization): pide la cookie que deja haberlos pasado, y /media también, menos
+#     los clips renderizados, que baja el proveedor de redes al publicar. Le pasa todo a proxy (el
 #     nginx de la demo), cuyo puerto sigue solo en 127.0.0.1, igual que la API (8001);
 #   - TRUST_X_FORWARDED_PROTO=True en web, worker y beat: detrás de Caddy, las URLs de /media
 #     salen con https:// (con http:// el navegador las bloquea en una página https);
 #   - NUM_PROXIES=2: entre el navegador y Django hay dos proxies, Caddy y nginx;
 #   - restart: unless-stopped en todo: si la máquina se reinicia, la demo vuelve sola;
+#   - la web se construye sin el botón del matraz (NEXT_PUBLIC_DEV_PANEL=false);
 #   - sin DEMO_PUBLIC_URL, CLOUD_DOMAIN, ACME_EMAIL, BASIC_AUTH_* o POSTGRES_PASSWORD no arranca.
 #
 # Sigue sin ser producción: runserver, DEBUG=True y una cuenta de contraseña conocida. Por eso el
@@ -74,6 +81,9 @@ services:
       args:
         # Queda fija en el build: cambiar el dominio pide `demo up -d --build`.
         NEXT_PUBLIC_API_URL: ${DEMO_PUBLIC_URL:?Falta DEMO_PUBLIC_URL=https://<dominio> en el .env de la raíz}
+        # Sin el botón del matraz (el panel que dice qué es real y qué es mock): acá mira gente de
+        # afuera del equipo. La demo local lo sigue mostrando.
+        NEXT_PUBLIC_DEV_PANEL: "false"
 
   proxy:
     restart: unless-stopped

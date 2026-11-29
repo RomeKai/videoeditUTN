@@ -504,12 +504,16 @@ function tickRender(db: MockDb, project: MockProject, now: number): void {
   const renders = settled.filter((item) => item.render);
   const nothing = renders.length > 0 && renders.every((item) => item.charged === 0 && item.returned > 0);
   const back = renders.reduce((sum, item) => sum + item.returned, 0);
-  addActivity(db, project, 'render_finished', nothing ? `No se pudo renderizar: no se generó ningún clip. Te devolvimos ${formatTokens(round2(back))}.` : renderFinishedText(project), now);
+  const nothingText = `No se pudo renderizar: no se generó ningún clip. Te devolvimos ${formatTokens(round2(back))}.`;
+  addActivity(db, project, 'render_finished', nothing ? nothingText : renderFinishedText(project), now);
   for (const item of settled) {
     if (item.charged > 0) addActivity(db, project, 'tokens_charged', item.render ? renderChargeLabel(item.description) : processingChargeLabel(db, item.id), now, { amount: -item.charged, transactionId: item.id });
   }
   const ready = project.clips.length - failed;
-  notify(db, project.workspace, { type: 'render_finished', title: `${project.title}: terminó el render`, body: renderFinishedBody(ready, failed > 0, returned), project_id: project.id }, now);
+  // A render that delivered nothing does not say it «terminó» (notifications/services.py · `render_failed_message`):
+  // the bell says what the activity says, word for word.
+  if (nothing) notify(db, project.workspace, { type: 'render_finished', title: `${project.title}: no se pudo renderizar`, body: nothingText, project_id: project.id }, now);
+  else notify(db, project.workspace, { type: 'render_finished', title: `${project.title}: terminó el render`, body: renderFinishedBody(ready, failed > 0, returned), project_id: project.id }, now);
 }
 
 const CLIP_RENDER_PREFIXES = [
@@ -645,12 +649,15 @@ function finishPaidRender(db: MockDb, project: MockProject, paid: PaidRender, no
   notify(
     db,
     project.workspace,
-    {
-      type: 'render_finished',
-      title: `${project.title}: terminó el render`,
-      body: renderFinishedBody(project.clips.length - failed, failed > 0, returned),
-      project_id: project.id,
-    },
+    // Returned whole: it did not «terminar» (notifications/services.py · `render_failed_message`), and the body is the activity's.
+    nothing
+      ? { type: 'render_finished', title: `${project.title}: no se pudo renderizar`, body: finished, project_id: project.id }
+      : {
+          type: 'render_finished',
+          title: `${project.title}: terminó el render`,
+          body: renderFinishedBody(project.clips.length - failed, failed > 0, returned),
+          project_id: project.id,
+        },
     now,
   );
 }
@@ -675,6 +682,10 @@ function tickPosts(db: MockDb, now: number): void {
     }
     if (!post._sim) continue;
     const elapsed = now - post._sim.startedAt;
+    if (post.seo_status === 'pending' && elapsed > 2_000 && (post.status === 'QUEUED' || post.status === 'PROCESSING' || post.status === 'PUBLISHED')) {
+      // The AI never touches a post that is queued, publishing or out (`_SEO_FROZEN_STATUSES`): the request just ends.
+      post.seo_status = post.generated_caption ? 'ready' : 'none';
+    }
     if (post.seo_status === 'pending' && elapsed > 2_000) {
       post.seo_status = 'ready';
       const regen = post._sim.regen ?? 0;

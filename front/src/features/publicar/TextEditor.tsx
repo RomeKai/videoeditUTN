@@ -4,7 +4,7 @@ import { useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from
 import type { Platform } from '@/api/contracts/common';
 import type { SocialAccount } from '@/api/contracts/social';
 import { formatNumber } from '@/lib/format';
-import { Banner, Button, Field, Icon, Num, Skeleton, Spinner, Textarea, cx } from '@/ui';
+import { Banner, Button, Field, Icon, Num, Spinner, Textarea, cx } from '@/ui';
 import styles from './Publish.module.css';
 import { NETWORK_NOUN, parseHashtags, textLength } from './posts';
 import type { TextValue } from './publish';
@@ -143,57 +143,53 @@ export function TextEditor({ platform, account, value, onChange, origin, generat
           {onRegenerate ? 'O pedilo de nuevo con «Regenerar». ' : ''}Si lo dejás vacío, antes de que salga te preguntamos si va sin texto.
         </Banner>
       ) : null}
-      <Field label={label} labelAside={aside} htmlFor={captionId}>
-        {generating ? (
-          <div className={styles.gen} aria-busy="true" aria-label="Generando texto">
-            <Skeleton width="92%" height={8} />
-            <Skeleton width="64%" height={8} />
-            <span className={styles.hint}>Si publicás ahora, el texto se completa solo apenas esté listo.</span>
-          </div>
-        ) : (
-          <Textarea
-            id={captionId}
-            className={cx(styles.cap, over > 0 && styles.capLong)}
-            value={value.caption}
-            invalid={over > 0}
-            disabled={disabled}
-            placeholder="Escribí el texto de la publicación"
-            aria-describedby={over > 0 ? errorId : undefined}
-            onChange={(event) => onChange({ ...value, caption: event.target.value })}
-          />
-        )}
+      {/* The box is there while the AI text is on its way (it can take a minute): what the person types is theirs. */}
+      <Field
+        label={label}
+        labelAside={aside}
+        htmlFor={captionId}
+        hint={generating ? 'Podés escribir el tuyo ahora: si escribís, queda el tuyo. Si no, el texto se completa solo apenas esté listo.' : undefined}
+      >
+        <Textarea
+          id={captionId}
+          className={cx(styles.cap, over > 0 && styles.capLong)}
+          value={value.caption}
+          invalid={over > 0}
+          disabled={disabled}
+          placeholder={generating ? 'La IA está escribiendo el texto. Si querés, escribí el tuyo.' : 'Escribí el texto de la publicación'}
+          aria-describedby={over > 0 ? errorId : undefined}
+          onChange={(event) => onChange({ ...value, caption: event.target.value })}
+        />
       </Field>
-      {generating ? null : (
-        <div className={styles.textBlock} style={{ gap: 6 }}>
-          <span className={styles.label} id={tagsLabelId}>
-            Hashtags
+      <div className={styles.textBlock} style={{ gap: 6 }}>
+        <span className={styles.label} id={tagsLabelId}>
+          Hashtags
+        </span>
+        <HashtagInput value={value.hashtags} onChange={(hashtags) => onChange({ ...value, hashtags })} labelledBy={tagsLabelId} invalid={tooManyTags} disabled={disabled} />
+        <div className={styles.countRow}>
+          <span className={cx(tooManyTags && styles.countErr)}>
+            <Num>{value.hashtags.length}</Num> de <Num>{maxTags}</Num> hashtags. Cuentan para el límite de caracteres.
           </span>
-          <HashtagInput value={value.hashtags} onChange={(hashtags) => onChange({ ...value, hashtags })} labelledBy={tagsLabelId} invalid={tooManyTags} disabled={disabled} />
-          <div className={styles.countRow}>
-            <span className={cx(tooManyTags && styles.countErr)}>
-              <Num>{value.hashtags.length}</Num> de <Num>{maxTags}</Num> hashtags. Cuentan para el límite de caracteres.
-            </span>
-            <span className={cx('num', over > 0 && styles.countErr)} aria-label={`${formatNumber(length)} de ${formatNumber(limit)} caracteres${over > 0 ? `: sobran ${formatNumber(over)}` : ''}`}>
-              {formatNumber(length)} / {formatNumber(limit)}
-            </span>
-          </div>
-          {over > 0 ? (
-            <>
-              <div className={styles.meter} aria-hidden="true">
-                <span style={{ width: `${(limit / length) * 100}%` }} />
-                <span className={styles.meterOver} />
-              </div>
-              <p className={styles.fieldError} id={errorId} role="alert">
-                <Icon name="error" size={14} />
-                <span>
-                  {over === 1 ? 'Sobra' : 'Sobran'} <Num>{formatNumber(over)}</Num> {over === 1 ? 'carácter' : 'caracteres'}. {noun} no acepta textos de más de <Num>{formatNumber(limit)}</Num>, contando los hashtags.{' '}
-                  {onRegenerate ? 'Acortá el texto o usá «Regenerar» para volver a una versión corta.' : 'Acortá el texto.'}
-                </span>
-              </p>
-            </>
-          ) : null}
+          <span className={cx('num', over > 0 && styles.countErr)} aria-label={`${formatNumber(length)} de ${formatNumber(limit)} caracteres${over > 0 ? `: sobran ${formatNumber(over)}` : ''}`}>
+            {formatNumber(length)} / {formatNumber(limit)}
+          </span>
         </div>
-      )}
+        {over > 0 ? (
+          <>
+            <div className={styles.meter} aria-hidden="true">
+              <span style={{ width: `${(limit / length) * 100}%` }} />
+              <span className={styles.meterOver} />
+            </div>
+            <p className={styles.fieldError} id={errorId} role="alert">
+              <Icon name="error" size={14} />
+              <span>
+                {over === 1 ? 'Sobra' : 'Sobran'} <Num>{formatNumber(over)}</Num> {over === 1 ? 'carácter' : 'caracteres'}. {noun} no acepta textos de más de <Num>{formatNumber(limit)}</Num>, contando los hashtags.{' '}
+                {onRegenerate ? 'Acortá el texto o usá «Regenerar» para volver a una versión corta.' : 'Acortá el texto.'}
+              </span>
+            </p>
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }

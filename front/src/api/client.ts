@@ -443,7 +443,7 @@ export async function apiCall<E extends AnyEndpoint>(endpoint: E, ...args: Args<
     } catch (cause) {
       // Cancelled by the caller: not an error of the network. (A timeout is, and comes as RequestTimeoutError.)
       if (cause instanceof DOMException && cause.name === 'AbortError') throw cause;
-      throw new NetworkError(endpoint.id, cause, endpoint.method);
+      throw new NetworkError(endpoint.id, cause, endpoint.method, endpoint.safeToRepeat === true);
     }
   };
 
@@ -503,7 +503,7 @@ export async function apiCall<E extends AnyEndpoint>(endpoint: E, ...args: Args<
   notifyMaintenance(await isMaintenance(response));
 
   if (!response.ok) {
-    throw new ApiError(response.status, endpoint.id, await readBody(response, 'json'), endpoint.method);
+    throw new ApiError(response.status, endpoint.id, await readBody(response, 'json'), endpoint.method, endpoint.safeToRepeat === true);
   }
 
   const data = await readBody(response, endpoint.responseType ?? 'json');

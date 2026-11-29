@@ -5,7 +5,7 @@
 > **Qué levanta:** la [demo híbrida](demo.md) entera (Postgres, Valkey, Django, worker, beat, la web y el nginx) en una sola máquina de AWS, con **Caddy** adelante: HTTPS con un certificado de verdad y un usuario y una contraseña para entrar. Queda en **https://&lt;tu dominio&gt;**, y entra cualquiera que tenga el link y esa contraseña.
 > **Cuánto tarda:** una hora la primera vez, con la consola de AWS. El build de las imágenes tarda unos 10 minutos.
 
-Es la misma demo de [demo.md](demo.md): lo que es real y lo que es mock, el recorrido y los consejos para presentar valen igual. Este runbook solo cambia **dónde corre**. Por qué hace falta HTTPS: los mocks de la web son un service worker, y el navegador solo los arranca en `localhost` o con HTTPS.
+Es la misma demo de [demo.md](demo.md): lo que es real y lo que es mock, el recorrido y los consejos para presentar valen igual. Este runbook solo cambia **dónde corre**, con tres diferencias: Redes y Publicar pueden ser **reales** si le das al instalador una key de Ayrshare ([Redes y Publicar de verdad](#redes-y-publicar-de-verdad)), la cuenta puede quedar sin los datos de ejemplo ([Una cuenta sin ejemplos](#una-cuenta-sin-ejemplos)), y la web no muestra el botón del matraz. Por qué hace falta HTTPS: los mocks de la web son un service worker, y el navegador solo los arranca en `localhost` o con HTTPS.
 
 **Sigue sin ser producción.** Corre con `runserver`, `DEBUG=True` y una cuenta cuyo email y contraseña están en el repo, que es público. Por eso Caddy pide un usuario y una contraseña antes de abrir la web, la API solo atiende a un navegador que ya los pasó, y **la máquina se apaga después de la demo** ([sección 10](#10-después-de-la-demo-apagar-y-qué-cuesta)).
 
@@ -96,6 +96,10 @@ El script de Docker deja el servicio prendido al arrancar: si la máquina se rei
 > ```
 >
 > Pide las tres keys de IA de a una (o las toma de un `keys.env` subido con `scp`), limpia lo que algunas terminales agregan al pegar, prueba cada key contra su proveedor, inventa la contraseña de la web y la muestra al final (queda en `~/demo-clave-web.txt`), levanta todo, siembra la demo y comprueba el HTTPS. Correrlo de nuevo actualiza a la última versión de `dev` y conserva las keys y las contraseñas.
+>
+> También pregunta por una `AYRSHARE_API_KEY`, que es opcional: con ella Redes y Publicar son reales (Enter solo la saltea). Opciones: `--sin-redes`, `--sin-ejemplos` y `--con-ejemplos`. Están en [Redes y Publicar de verdad](#redes-y-publicar-de-verdad) y [Una cuenta sin ejemplos](#una-cuenta-sin-ejemplos).
+>
+> **Bajalo de nuevo cada vez** (el `curl` de arriba): el instalador actualiza el repo, pero el que corre es la copia de `~/instalar.sh`, y una copia vieja no conoce las opciones nuevas.
 
 
 ```bash
@@ -129,6 +133,8 @@ set_env SECRET_KEY "$(python3 -c 'import secrets; print(secrets.token_urlsafe(50
 set_env AI_CORE_V2_ENABLED True
 set_env TRANSCRIPTION_BACKEND groq
 set_env AI_DEFAULT_LLM_MODEL gemini/gemini-3.5-flash-lite
+set_env AI_FALLBACK_LLM_MODEL gemini/gemini-3.1-flash-lite
+set_env AI_TRANSCRIPTION_LANGUAGE es
 set_env USE_R2 False
 set_env MAINTENANCE_MODE False
 for k in GEMINI_API_KEY GROQ_API_KEY OPENAI_API_KEY; do read -rsp "$k: " v; echo; set_env "$k" "$v"; done
@@ -140,7 +146,7 @@ Después, el segundo: deja el archivo solo para tu usuario y comprueba que las t
 cd ~/videoeditUTN
 chmod 600 back/.env
 for k in GEMINI_API_KEY GROQ_API_KEY OPENAI_API_KEY; do grep -qE "^$k=(your-|gsk-your|sk-your|$)" back/.env && echo "$k: FALTA" || echo "$k: ok"; done
-grep -E '^(AI_CORE_V2_ENABLED|TRANSCRIPTION_BACKEND|AI_DEFAULT_LLM_MODEL|USE_R2|MAINTENANCE_MODE)=' back/.env
+grep -E '^(AI_CORE_V2_ENABLED|TRANSCRIPTION_BACKEND|AI_DEFAULT_LLM_MODEL|AI_FALLBACK_LLM_MODEL|AI_TRANSCRIPTION_LANGUAGE|USE_R2|MAINTENANCE_MODE)=' back/.env
 ```
 
 Las tres tienen que decir `ok`. Si alguna dice `FALTA`, volvé a pegar el primer bloque.
@@ -151,10 +157,12 @@ Qué queda y por qué:
 |---|---|---|
 | `SECRET_KEY` | Una nueva, al azar | La del ejemplo es pública y firma las sesiones |
 | `AI_CORE_V2_ENABLED` y `TRANSCRIPTION_BACKEND` | `True` y `groq` | Transcribe Groq, en segundos, y el worker no carga Whisper local (ni ocupa su memoria). Whisper local en 2 vCPU sería más lento que en la demo local, donde ya tarda 5 a 7 minutos por cada 10 de video |
-| `AI_DEFAULT_LLM_MODEL` | `gemini/gemini-3.5-flash-lite` | `gemini-3.8-flash` estaba saturado en el ensayo del 2026-11-28. El fallback (`AI_FALLBACK_LLM_MODEL`) es el mismo modelo, así que queda sin usar: está bien así |
+| `AI_DEFAULT_LLM_MODEL` | `gemini/gemini-3.5-flash-lite` | El único Gemini que respondió siempre en la prueba de modelos del 2026-11-29 (18 de 18, 2 a 4 s para 23 min de video). `gemini-3.8-flash` estaba saturado o sin cupo |
+| `AI_FALLBACK_LLM_MODEL` | `gemini/gemini-3.1-flash-lite` | Otro cupo de Gemini, misma calidad, títulos en castellano. Responde si el principal da 429 (sin cupo) o 503. **Con la key en el plan gratis de AI Studio cada modelo tiene unos 20 pedidos por día** (selección, «Describir con IA» y cada texto de publicación son un pedido cada uno): activá la facturación del proyecto (Tier 1) antes de la demo |
+| `AI_TRANSCRIPTION_LANGUAGE` | `es` | La demo fija el castellano; vacío = detecta el idioma. El instalador lo escribe siempre |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY` | Las tuyas | Elegir los clips, transcribir y moderar. Sin la de OpenAI todo proyecto nuevo termina en error (la moderación falla cerrado) |
 | `USE_R2` | `False` | Los archivos quedan en el disco de la máquina y los sirve el nginx |
-| `AYRSHARE_*` y el resto | Como vienen | Redes y publicaciones son mocks en la demo híbrida |
+| `AYRSHARE_*` y el resto | Como vienen | Redes y publicaciones son mocks en la demo híbrida. Para que sean reales, usá el instalador: [Redes y Publicar de verdad](#redes-y-publicar-de-verdad) |
 
 ### `.env` de la raíz
 
@@ -227,7 +235,7 @@ En Chrome, en una ventana nueva:
 2. Chrome pide usuario y contraseña: `demo` y la contraseña del paso 5.
 3. Iniciá sesión con `demo@onecreator.local` y `OneCreator-Demo-2026`. Entra a **Proyectos**, con los dos `[DEMO]`.
 4. Abrí el proyecto con clips listos → **Clips** → reproducí uno. Se tiene que ver.
-5. Abrí **Publicaciones** (barra superior). Carga la lista (es un mock): los mocks andan.
+5. Abrí **Publicaciones** (barra superior). Carga la lista (es un mock): los mocks andan. Con redes reales la lista sale del backend y empieza vacía: está bien.
 
 Si las cinco cosas andan, la máquina está lista. Seguí con [antes de la presentación](demo.md#5-antes-de-la-presentación) de demo.md, en esta máquina: procesar de verdad el video de prueba, conectar una red en el Chrome de la presentación y hacer el recorrido una vez.
 
@@ -239,8 +247,10 @@ Si las cinco cosas andan, la máquina está lista. Seguí con [antes de la prese
 | El certificado y los pedidos que rechaza Caddy | `demo logs caddy --tail 50` |
 | Django (errores, migraciones) | `demo logs web --tail 50` |
 | El worker (procesar, render, los emails de la consola) | `demo logs worker --tail 50` |
-| Actualizar después de un cambio en `dev` | `git pull && demo up -d --build` |
+| Actualizar después de un cambio en `dev` | Mejor, el instalador de nuevo. A mano: `git pull && demo up -d --build && demo up -d --force-recreate --no-deps caddy proxy`. El último paso hace falta: Caddy y el nginx leen su configuración una sola vez, al arrancar, y `up` no los vuelve a crear solo |
 | Resembrar (por ejemplo, después de aprobar el proyecto de ejemplo) | `demo exec web python manage.py seed_demo --reset-projects` |
+| Sacar los proyectos `[DEMO]` y las notificaciones de ejemplo | `demo exec web python manage.py seed_demo --clear-examples` |
+| Una publicación que no sale (con redes reales) | `demo logs worker --tail 50` y Publicaciones, que muestra el motivo |
 | Memoria y CPU de cada servicio | `docker stats --no-stream` |
 
 Si la máquina se reinicia (o la apagás y la prendés), todo vuelve solo en uno o dos minutos: cada servicio tiene `restart: unless-stopped`. Comprobalo con `demo ps`.
@@ -260,7 +270,64 @@ El worker corre 2 procesos, así un render no espera a que termine el análisis 
 | `demo config` avisa `The "..." variable is not set` | A `BASIC_AUTH_HASH` le faltan las comillas simples | Volvé a generar el `.env` de la raíz (paso 5) |
 | `web` no llega a «healthy» y `demo logs web` dice `password authentication failed` | Cambiaste `POSTGRES_PASSWORD` después del primer `up`: la base sigue con la primera | Volvé a poner la anterior, o `demo down -v` (borra la base) y `demo up -d` y `seed_demo` de nuevo |
 | `no space left on device` | Se llenó el disco de 30 GB (las imágenes y lo que guarda el build ocupan unos 16) | `df -h /`. `docker builder prune -af` libera lo que guardó el build (el próximo `--build` tarda como el primero) |
+| Con redes reales, `/ajustes/redes` dice «No pudimos leer las redes conectadas» o conectar falla | Ayrshare rechazó la key o no responde | `demo logs web --tail 50` (busca `social.request_failed`). Con una key mala: corré el instalador de nuevo y pegá la buena, o `--sin-redes` para volver a los mocks |
+| Conectar una red responde que no queda lugar para más perfiles | Ya hay 2 perfiles creados desde esta máquina (`SOCIAL_MAX_PROFILES=2`), o tu plan de Ayrshare no tiene más lugares | Borrá el perfil que sobra en el admin de Django (Integrations › Perfiles de redes) y en el panel de Ayrshare |
+| Una ruta con `..`, o con mayúsculas en `/api`, `/media`, `/static` o `/admin`, responde 400 o 404 | Caddy la rechaza a propósito: esas variantes esquivaban el usuario y la contraseña | Usá la ruta tal cual, en minúsculas |
 | Un proyecto queda en error, no sale de «Procesando», o falla el pago | Igual que en la demo local | [demo.md, si algo falla](demo.md#6-si-algo-falla) |
+
+## Redes y Publicar de verdad
+
+Por defecto, Redes y Publicar son mocks, como en la demo local. El instalador los puede dejar **reales**: la web manda al backend todo lo de redes y publicaciones, el backend habla con Ayrshare con tu key, y **lo que se publique sale a la red**.
+
+**Prenderlo.** Bajá el instalador de nuevo (cambió) y corrélo. Hay dos formas de darle la key:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/RomeKai/videoeditUTN/dev/docker/cloud/instalar.sh -o ~/instalar.sh
+bash ~/instalar.sh <tu dominio> <tu email>
+```
+
+- Cuando pregunta por `AYRSHARE_API_KEY`, pegala y Enter (no se ve). Enter solo la saltea y todo queda en mocks.
+- O subila antes en un archivo: en `~/keys.env`, una línea `AYRSHARE_API_KEY=...`. El instalador la toma y borra el archivo.
+
+Qué hace con la key:
+
+| Dónde | Qué deja | Por qué |
+|---|---|---|
+| `back/.env` | `AYRSHARE_API_KEY` y `SOCIAL_PROVIDER=ayrshare` | El backend y el worker hablan con Ayrshare |
+| `back/.env` | `SOCIAL_PROFILE_TITLE_PREFIX=onecreator-nube` | Los perfiles en Ayrshare se llaman `<prefijo>-<id del workspace>`: con un prefijo propio no chocan con los de otro entorno que use la misma cuenta. Si ya había otro prefijo puesto a mano, lo conserva |
+| `back/.env` | `SOCIAL_MAX_PROFILES=2` | Cada perfil es un lugar pago de tu cuenta de Ayrshare. En la demo, cualquiera que entre puede crear un workspace y pasarlo a un plan pago sin pagar (el checkout es de prueba) y conectar una red: con este tope, a lo sumo se crean 2 perfiles. Si ya había otro tope puesto a mano, lo conserva |
+| `back/.env` | `SOCIAL_TIKTOK_PRIVACY_LEVELS=SELF_ONLY` | Las privacidades de TikTok que el backend ofrece y acepta (separadas por comas; vacío = todas). En la demo, solo «Solo yo»: no se puede publicar en público en TikTok por error. `--sin-redes` la saca |
+| `back/.env` | Saca `AYRSHARE_BASE_URL` si estaba | Si quedó de un ensayo, apuntaría a un doble de Ayrshare |
+| `.env` de la raíz | `DEMO_API_REAL` = la lista por defecto de `docker-compose.demo.yml` + `social` | La web manda Redes y Publicar al backend. Reconstruye la web (`up -d --build`) |
+
+Antes de escribirla, prueba la key contra Ayrshare (`GET /user`: solo lee la cuenta, no crea perfiles ni publica). Si Ayrshare la rechaza, te la vuelve a pedir; Enter solo deja todo en mocks. Una key que ya estaba guardada y hoy no se pudo probar (Ayrshare no respondió, o respondió algo que no es un rechazo) se conserva, con un aviso: solo un 401 o un 403 la sacan. Una key con un signo `$` no se acepta: no lo llevan, y Docker Compose lo leería como una variable. En `keys.env` las líneas pueden ser `NOMBRE=valor`, con o sin `export` y comillas.
+
+La key queda en `back/.env`: **las corridas siguientes del instalador siguen con redes reales**, sin volver a pedirla. Al final el instalador dice en qué quedó: «REDES Y PUBLICAR SON REALES» o «Redes y Publicar son mocks».
+
+**Apagarlo.** `bash ~/instalar.sh <tu dominio> <tu email> --sin-redes`: saca la key de `back/.env`, saca `DEMO_API_REAL` y reconstruye la web. Redes y Publicar vuelven a los mocks. Las redes que conectaste siguen conectadas en Ayrshare: desconectalas antes en `/ajustes/redes`, o después en el panel de Ayrshare.
+
+**El riesgo: publica de verdad.**
+
+- Conectá una **cuenta de prueba**, no la de un cliente ni la tuya personal. Todos los que entran a la demo usan la misma cuenta de OneCreator y pueden publicar en la red que dejaste conectada.
+- **TikTok: solo en privado.** El instalador deja `SOCIAL_TIKTOK_PRIVACY_LEVELS=SELF_ONLY`: en «Quién puede ver este video» el panel ofrece nada más que «Solo yo», y el backend rechaza cualquier otra. Hay que elegirla igual (TikTok exige que la elija la persona; el panel no trae ninguna elegida). Con «Solo yo» no se puede marcar contenido de marca. Si el panel muestra más opciones, el backend de esa versión todavía no lee la variable: elegí «Solo yo».
+- Instagram y YouTube no tienen esa opción en el panel: lo que publiques ahí queda público.
+- «Programar» también publica de verdad, a la hora elegida, aunque nadie esté mirando. Antes de apagar la máquina, mirá en Publicaciones que no quede nada programado.
+- Conectar la primera red crea un perfil en tu cuenta de Ayrshare (`onecreator-nube-<id>`), que ocupa uno de los lugares de tu plan. Si borrás la base (`demo down -v`) o terminás la máquina, ese perfil queda en Ayrshare: borralo en su panel.
+
+**Qué tiene que andar para que salga una publicación.**
+
+- La cuenta de la demo puede conectar: Pro de cortesía incluye conectar redes, y `seed_demo` deja su email verificado.
+- Ayrshare baja el clip de `https://<tu dominio>/media/videos/<usuario>/<proyecto>/<archivo>.mp4` (o `/media/demo/clips/clip-<n>.mp4` para los de ejemplo). Son las únicas rutas de `/media/` que no piden nada: Caddy las deja pasar y el nginx sirve el archivo. El resto de `/media/` pide la cookie de la web ([el riesgo](#10-después-de-la-demo-apagar-y-qué-cuesta)). La dirección sale de `DEMO_PUBLIC_URL`: tiene que ser el dominio público, con `https://`. Si una publicación falla porque el proveedor no pudo bajar el video, probá esa dirección con `curl -I` desde otra máquina: tiene que dar 200.
+- El worker y el beat tienen que estar arriba (`demo ps`): «Publicar ahora» sale en segundos; si el pedido se pierde, el beat lo encola dentro de los 5 minutos.
+- El clip tiene que estar renderizado. Los dos clips `[DEMO]` sirven para probar: son un patrón de colores de 20 segundos.
+
+**Probalo el día anterior**, una vez: conectá TikTok, publicá un clip con «Solo yo» y esperá a que Publicaciones diga «Publicado». TikTok puede tardar unos minutos en procesarlo. Si falla, Publicaciones muestra el motivo; el detalle está en `demo logs worker --tail 50` y en el [runbook de redes](redes-sociales-prueba.md).
+
+## Una cuenta sin ejemplos
+
+`bash ~/instalar.sh <tu dominio> <tu email> --sin-ejemplos` deja la cuenta de la demo sin los dos proyectos `[DEMO]` ni las notificaciones de ejemplo (corre `seed_demo --clear-examples`). Tus proyectos reales y sus avisos no se tocan. Un `[DEMO]` que alguien aprobó y sigue con tokens reservados, que se está procesando o que tiene una publicación saliendo no se borra: el instalador lo avisa, y se borra desde la web cuando termine (o corriendo esto de nuevo). Las corridas siguientes del instalador la dejan así; `--con-ejemplos` vuelve a crearlos. Sin los ejemplos, Nuevo proyecto no da un tiempo estimado hasta que un proyecto real llegue a la revisión. Las opciones se pueden combinar, por ejemplo `--sin-ejemplos` con la key de Ayrshare.
+
+Sin el instalador: `demo exec web python manage.py seed_demo --clear-examples`.
 
 ## 10. Después de la demo: apagar y qué cuesta
 
@@ -276,7 +343,9 @@ Precios de us-east-1, aproximados (en sa-east-1, más). Con el plan gratuito nue
 - **Terminar (Terminate), cuando ya no la necesites:** **Instance state** → **Terminate (delete) instance**. Borra la máquina y su disco, con la base, los videos y tus keys. Después **liberá la IP**: Elastic IPs → seleccionala → **Actions** → **Release Elastic IP addresses**. Sin ese paso la IP se sigue cobrando.
 - El dominio: borrá el registro A, o el subdominio en DuckDNS.
 
-**Riesgo, y por qué apagarla el lunes.** La demo corre con `DEBUG=True` y `runserver`, y la cuenta de la demo tiene una contraseña que está en el repo. Lo que la protege es el usuario y la contraseña de Caddy, y que la API solo atiende a un navegador que los pasó. **No los saques.** Quedan sin contraseña, a propósito: `/media/` (los videos y miniaturas; lo que subas queda con nombres que no se adivinan, y los de ejemplo son un patrón de colores) y `/admin/` (el admin de Django, con su propio login; el usuario de la demo no entra). Las keys de IA quedan en `back/.env`, en el disco de la máquina: terminala, o rotá las keys, cuando termine la demo.
+**Riesgo, y por qué apagarla el lunes.** La demo corre con `DEBUG=True` y `runserver`, y la cuenta de la demo tiene una contraseña que está en el repo. Lo que la protege es el usuario y la contraseña de Caddy, y que la API solo atiende a un navegador que los pasó. **No los saques.** `/media/` pide la misma cookie que la API: ahí está el video original que subió cada persona, con el nombre de su archivo (`/media/videos/raw/<año>/<mes>/<nombre>.mp4`), además de las miniaturas, los brand kits y los zips. El navegador que entró a la web la manda sola, también al reproducir y al descargar. Quedan sin contraseña, a propósito: los clips renderizados (`/media/videos/<usuario>/<proyecto>/<archivo>.mp4`, tres identificadores que no se adivinan, el último al azar en cada render) y los clips de ejemplo (`/media/demo/clips/clip-<n>.mp4`, un patrón de colores), porque de ahí los baja el proveedor de redes al publicar; y `/admin/` (el admin de Django, con su propio login; el usuario de la demo no entra). Un video traído por link y su versión liviana pueden quedar guardados con esa misma forma de tres identificadores: tampoco se adivinan. Las keys de IA (y la de Ayrshare, si prendiste las redes) quedan en `back/.env`, en el disco de la máquina: terminala, o rotá las keys, cuando termine la demo. Con redes reales, además: desconectá las redes y borrá el perfil `onecreator-nube-…` en el panel de Ayrshare.
+
+Caddy rechaza las rutas con un tramo `..` (400) y las variantes con mayúsculas o barras de más de las rutas abiertas, como `/Admin/x` o `//admin/x` (404). Caddy compara las rutas sin mirar mayúsculas y ya limpias; el nginx y Django, no: sin esas dos reglas, `/api/../admin/x` llegaba a Django sin la cookie, y `/MEDIA/x` llegaba a la web sin usuario ni contraseña.
 
 ## Qué se verificó y qué no
 
@@ -294,7 +363,20 @@ Verificado:
 - Un reinicio de Docker (lo que pasa al reiniciar la máquina): todo volvió solo, `web` healthy en 12 s, y las comprobaciones en Chromium pasaron igual.
 - Los tests de Django de `TRUST_X_FORWARDED_PROTO`: apagado, la cabecera no cambia nada; prendido, las URLs de `/media` y el `next` salen con `https://`; en `settings.prod` también es opt-in.
 
+Sumado el 2026-11-29 (redes reales, cuenta sin ejemplos, matraz y rutas torcidas), sin Docker ni AWS:
+
+- **El instalador**, con dobles de `docker`, `curl` y `git` (ninguna llamada de red): sin key (todo como antes, `DEMO_API_REAL` ausente), con la key en `keys.env` y pegada en la pregunta (con lo que agrega la terminal), una corrida siguiente sin nada (sigue real, no pregunta), `--sin-redes`, una key que Ayrshare rechaza (una vez y Enter: mocks; tres veces: sigue con aviso; en `keys.env` y sin terminal: mocks), `--sin-ejemplos` y `--con-ejemplos` (se conservan entre corridas) y una opción desconocida (corta sin tocar nada). En cada caso, `docker compose config` de verdad sobre los tres archivos: sin avisos, con la lista esperada en el build de la web y `NEXT_PUBLIC_DEV_PANEL=false`.
+- **Caddy** (el binario 2.11, `caddy validate` y pedidos con `curl --path-as-is` contra un Caddy local delante de un doble): `/api/../admin/x` y `/api/%2e%2e/admin/x`, 400; `/Admin/x`, `/MEDIA/x`, `/Static/x`, `/API/v1/x`, `/MockServiceWorker.js`, `//admin/x` y `/./admin/x`, 404; antes, todas menos `/API/v1/x` pasaban sin usuario, contraseña ni cookie. Lo de siempre sigue igual: `/` pide usuario y contraseña, `/api/` pide la cookie, y `/static/`, `/admin/login/` y `/mockServiceWorker.js` pasan.
+- **`/media/` con la cookie** (mismo Caddy local): sin cookie, un clip renderizado (`/media/videos/<uuid>/<uuid>/<uuid>.mp4`) y `/media/demo/clips/clip-1.mp4` responden 200, también con `Range` (206) y con `HEAD`; el original (`/media/videos/raw/…`), la miniatura del clip (`.jpg`), el video final, el `source.mp4` de los ejemplos, un brand kit, un zip y una vista previa responden 401. Con la cookie, todo pasa, y un pedido por rango da 206. Con una cookie inventada, 401. No se probó en un navegador contra el nginx de verdad: que el `<video>`, las miniaturas y las descargas manden la cookie es lo que hace cualquier navegador en el mismo origen, pero **mirá un video y una miniatura después de instalar**.
+- **El instalador vuelve a crear Caddy y el nginx** después del `up` y comprueba por HTTPS que `/Admin/x` da 404 y un `/media/` sin cookie da 401 (con los dobles; contra un Caddy de verdad en Docker, no).
+- **`seed_demo`**: los tests de `--clear-examples`, de la notificación del proyecto que no existía y de las reglas para conectar una red.
+- **La web**: los tests del botón del matraz y de la lista con `social`.
+
 Sin verificar:
+
+- **Redes reales de punta a punta en esta máquina**: conectar una red y publicar con la key de verdad. Desde el entorno de desarrollo no se llama a Ayrshare. Ese mismo día salió una publicación privada de TikTok por Ayrshare desde otro entorno, con el mismo backend; lo nuevo acá es el instalador, la lista de la web y que Ayrshare baje el clip por Caddy. **Probalo el día anterior.**
+- **La prueba de la key de Ayrshare del instalador** (`GET https://api.ayrshare.com/api/user`) contra la Ayrshare de verdad: si responde otra cosa que 200 con una key buena, el instalador avisa y, al tercer intento, sigue igual con esa key.
+- **El build de la web sin el matraz dentro de Docker**: se comprobó el argumento en `docker compose config` y el componente en los tests.
 
 - **Todo lo de AWS** (la consola, el security group, la Elastic IP, los precios: confirmalos en la consola) y **DuckDNS**.
 - **Un certificado de verdad** (Let's Encrypt o ZeroSSL con un dominio real): en el ensayo Caddy usó su propia CA. La configuración es la de siempre de Caddy, pero el primer `up` en AWS es la prueba.

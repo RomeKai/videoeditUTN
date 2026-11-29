@@ -374,13 +374,16 @@ export const socialHandlers = [
     // Without it an empty part keeps the meaning it had: one already removed stays removed (a tab with the previous
     // web app sends both parts, empty as it showed them).
     const replaces = Boolean(body.replaces_ai_text);
+    // With the AI text still on its way, an empty part sent with `replaces_ai_text` is cleared too: the text that
+    // lands does not fill it (the backend's rule after the review of #222).
+    const awaited = post.seo_status === 'pending';
     if (body.caption !== undefined) {
-      const cleared = (replaces || Boolean(post._cleared?.caption)) && !body.caption && Boolean(post.generated_caption);
+      const cleared = (replaces || Boolean(post._cleared?.caption)) && !body.caption && (Boolean(post.generated_caption) || awaited);
       post._cleared = { ...post._cleared, caption: cleared };
       post.caption = body.caption || (cleared ? '' : (post.generated_caption ?? ''));
     }
     if (body.hashtags !== undefined) {
-      const cleared = (replaces || Boolean(post._cleared?.hashtags)) && hashtags.length === 0 && Boolean(post.generated_hashtags?.length);
+      const cleared = (replaces || Boolean(post._cleared?.hashtags)) && hashtags.length === 0 && (Boolean(post.generated_hashtags?.length) || awaited);
       post._cleared = { ...post._cleared, hashtags: cleared };
       post.hashtags = hashtags.length > 0 || cleared ? hashtags : (post.generated_hashtags ?? []);
     }
