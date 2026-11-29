@@ -20,8 +20,11 @@ test-results.xml
 .git
 .gitignore
 
-# Archivos locales
+# Archivos locales. Los .env.<entorno> (.env.prod, con la SECRET_KEY y las keys) tampoco
+# entran a la imagen: los settings leen el entorno del contenedor, nunca esos archivos.
 *.env
+.env.*
+!.env.example
 *.log
 docker-compose.override.yml
 media/

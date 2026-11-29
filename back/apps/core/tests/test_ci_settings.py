@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from apps.core.testing import PRODUCTION_TEST_SECRET_KEY
+
 
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
 
@@ -142,7 +144,7 @@ def test_production_settings_compose_the_base_configuration():
         "backend.settings.prod",
         environment={
             "DJANGO_SETTINGS_MODULE": "backend.settings.prod",
-            "SECRET_KEY": "ci-only-not-a-secret",
+            "SECRET_KEY": PRODUCTION_TEST_SECRET_KEY,
             "DATABASE_URL": "postgres://postgres:test@127.0.0.1:5432/onecreator_ci",
             "ALLOWED_HOSTS": "localhost",
             "CORS_ALLOWED_ORIGINS": "https://example.invalid",

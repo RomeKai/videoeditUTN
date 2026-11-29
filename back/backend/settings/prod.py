@@ -7,12 +7,42 @@ from django.core.exceptions import ImproperlyConfigured
 from .base import *  # noqa: F403
 from .base import (
     AYRSHARE_BASE_URL, MEDIA_PUBLIC_BASE_URL, PAYMENTS_ALLOW_SIMULATED, PAYMENTS_PROVIDER, REST_FRAMEWORK,
-    UPLOAD_POST_BASE_URL, env,
+    SECRET_KEY, UPLOAD_POST_BASE_URL, env,
 )
 
 # --- MODO PRODUCCIÓN ---
 # ¡CRÍTICO! Nunca True en producción, o te pueden robar las claves.
 DEBUG = False
+
+# --- SECRET_KEY ---
+# It signs the session tokens (SimpleJWT's SIGNING_KEY), the email verification
+# links and the password reset tokens: whoever knows it can sign in as any user.
+# Production refuses a missing key and any key that Django's `check --deploy`
+# calls insecure (security.W009): one with the `django-insecure` prefix of
+# startproject, shorter than 50 characters or with fewer than 5 different ones.
+# That covers the public ones: base.py's default and the placeholder of
+# back/.env.example (test_prod_settings reads it from the file).
+_key_in_environment = os.environ.get('SECRET_KEY', '')
+if _key_in_environment.startswith('$'):
+    # django-environ reads `$name` as another variable: without one by that name,
+    # SECRET_KEY quietly becomes base.py's default.
+    raise ImproperlyConfigured(
+        'SECRET_KEY starts with "$": django-environ reads that as the name of another variable, so the key '
+        'you set is not the one Django gets. Use one without "$": '
+        '`python3 -c "import secrets; print(secrets.token_urlsafe(50))"`.'
+    )
+if (
+    not _key_in_environment
+    or SECRET_KEY.startswith('django-insecure')
+    or len(SECRET_KEY) < 50
+    or len(set(SECRET_KEY)) < 5
+):
+    raise ImproperlyConfigured(
+        'SECRET_KEY is missing or unsafe for production: it signs the sessions, so it must be a secret of '
+        '50 characters or more, not the default nor the one of back/.env.example. Generate one with '
+        '`python3 -c "import secrets; print(secrets.token_urlsafe(50))"`. Avoid "$" in it: '
+        'docker compose reads `$name` in back/.env.prod as a variable unless the value is in single quotes.'
+    )
 
 # Leer hosts permitidos del .env (Ej: onecreator.app, api.onecreator.app)
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=[])
