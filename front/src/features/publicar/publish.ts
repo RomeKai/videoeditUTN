@@ -136,7 +136,9 @@ export function checkNetwork({ platform, account, clips, textOf, tiktok }: Check
     key: 'duration',
     ok: !tooLong,
     met: many ? `de ${formatDuration(Math.min(...durations))} a ${formatDuration(Math.max(...durations))}, máximo ${max}` : `${formatDuration(durations[0] ?? 0)} de ${max}`,
-    missing: tooLong ? `${many ? `«${tooLong.title}» dura` : 'el clip dura'} ${formatDuration(tooLong.duration)} y ${noun} acepta hasta ${max}` : '',
+    // Rounded up, as the backend says it (scheduled_posts._check_duration): 180.4 s over a 3:00 limit is
+    // «3:01», never «dura 3:00 y acepta hasta 3:00».
+    missing: tooLong ? `${many ? `«${tooLong.title}» dura` : 'el clip dura'} ${formatDuration(Math.ceil(tooLong.duration))} y ${noun} acepta hasta ${max}` : '',
     action: `${many && tooLong ? `«${tooLong.title}» dura` : 'El clip dura'} más de lo que acepta ${noun} (${max})`,
     severe: true,
   });

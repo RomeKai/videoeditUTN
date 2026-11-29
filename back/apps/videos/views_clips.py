@@ -539,6 +539,8 @@ class ClipDetailView(_WorkspaceScoped):
     VideoProjectSerializer.update. 400 for an end at or before the start, past
     the end of the video or longer than a render allows. A new trim deletes
     the clip's previews (rows now, files after the commit): they show the old one.
+    Its file stays the old cut (``rendered_start_time``/``rendered_end_time``), so
+    the clip is not published until it is rendered again (scheduled_posts.render_outdated).
 
     ``DELETE``: the clip with its scheduled posts, layers and previews, and its
     files after the commit. 409 while the project renders or processes (a
@@ -583,6 +585,11 @@ class ClipDetailView(_WorkspaceScoped):
                     clip.title = data['title'].strip() or clip.title
                     fields.append('title')
                 if moved:
+                    if clip.s3_object_key and clip.rendered_start_time is None:
+                        # A file rendered before VideoClip.rendered_* was recorded: it is the cut of the
+                        # trim it had until now. Kept, or this trim would pass for the render's.
+                        clip.rendered_start_time, clip.rendered_end_time = clip.start_time, clip.end_time
+                        fields += ['rendered_start_time', 'rendered_end_time']
                     clip.start_time, clip.end_time = start, end
                     fields += ['start_time', 'end_time']
                     previews = ClipPreview.objects.select_for_update().filter(clip_id=clip.pk)

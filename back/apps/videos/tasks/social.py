@@ -150,6 +150,23 @@ def _fail_post(post_id, **changes):
         posts.filter(status=failed).update(**changes)
 
 
+def _unclear_log(reason):
+    """`error_log` of a failure after an attempt with the current key that may have published."""
+    from apps.integrations.social.errors import OUTCOME_UNKNOWN
+
+    return f"{OUTCOME_UNKNOWN} ({reason})"
+
+
+def _unless_unclear(error_log, unclear_log):
+    """
+    ``error_log``, or ``unclear_log`` when the row's `publish_key_unclear` is set: for an UPDATE
+    that decides without the row loaded (the publishing lock never came, a database error).
+    """
+    return Case(
+        When(publish_key_unclear=True, then=Value(unclear_log)), default=Value(error_log), output_field=TextField(),
+    )
+
+
 def _can_fallback_to_ayrshare(profile, platform, error, *, exhausted):
     from apps.integrations.social import AccountStatus, PermanentError, RetryableError
     from apps.integrations.social.direct import same_ayrshare_account
@@ -190,8 +207,8 @@ def upload_to_social_network(self, post_id):
     from apps.integrations.social.direct import BACKOFF, DIRECT, INTERMEDIARY, direct_account_connected
     from apps.videos.services.publishing import PublishingEngine
     from apps.videos.services.scheduled_posts import (
-        LONGEST_RETRY_COUNTDOWN, SEO_REQUEST_EXPIRED_CODE, has_text, overlong_clip_duration, seo_request_expired,
-        seo_request_window, waits_for_ai_text,
+        LONGEST_RETRY_COUNTDOWN, SEO_REQUEST_EXPIRED_CODE, has_text, overlong_clip_duration, render_outdated,
+        seo_request_expired, seo_request_window, waits_for_ai_text,
     )
     from apps.videos.services.seo_engine import compose_caption
     from apps.videos.services.storage_service import provider_media_url
@@ -213,7 +230,11 @@ def upload_to_social_network(self, post_id):
             "publish.lock_unavailable post_id=%s attempt=%d error=%s", post_id, attempts, type(exc).__name__,
         )
         if self.request.retries >= self.max_retries:
-            _fail_post(post_id, error_log=f"Lock unavailable after {attempts} attempts: {type(exc).__name__}")
+            # The row is not read here: it decides in the UPDATE whether an earlier attempt may have published.
+            _fail_post(post_id, error_log=_unless_unclear(
+                f"Lock unavailable after {attempts} attempts: {type(exc).__name__}",
+                _unclear_log(f"lock unavailable after {attempts} attempts: {type(exc).__name__}"),
+            ))
             raise
         raise self.retry(exc=exc, countdown=60 * (2 ** self.request.retries))
     if not acquired:
@@ -222,8 +243,9 @@ def upload_to_social_network(self, post_id):
 
     # Whether an earlier attempt with the current key ended without a clear answer, and whether this
     # attempt is inside the provider call (an unexpected error there may come after it published).
-    # sending: inside the provider call. published: the provider answered that it went out.
-    unclear_before, sending, published = False, False, False
+    # loaded: the row was read under its lock (unclear_before is what it said). sending: inside the
+    # provider call. published: the provider answered that it went out.
+    unclear_before, loaded, sending, published = False, False, False, False
     route = ''
     try:
         with transaction.atomic():
@@ -234,6 +256,8 @@ def upload_to_social_network(self, post_id):
                 # workspace): nothing to publish, and nothing to mark as failed.
                 logger.warning("publish.post_deleted post_id=%s when=before_publishing", post_id)
                 return "Post Deleted"
+            # Before this attempt sets it (below): what the earlier attempts left.
+            unclear_before, loaded = post.publish_key_unclear, True
             if post.status == ScheduledPost.Status.PUBLISHED:
                 return "Already Published"
             if post.status not in (ScheduledPost.Status.QUEUED, ScheduledPost.Status.PROCESSING):
@@ -274,6 +298,9 @@ def upload_to_social_network(self, post_id):
                 failure = social.OutcomeUnknownError(detail='previous direct attempt may have published')
             elif route == INTERMEDIARY and profile is None:
                 failure = social.PermanentError(codes.ACCOUNT_NOT_CONNECTED, 'no profile')
+            elif render_outdated(clip):
+                # The trim was saved without rendering: the file that would go out is the old cut.
+                failure = social.PermanentError(codes.CLIP_RENDER_OUTDATED, 'saved trim differs from the render')
             elif overlong_clip_duration(clip, post.platform) is not None:
                 failure = social.PermanentError(codes.CLIP_TOO_LONG, 'clip exceeds network duration limit')
             elif post.platform == ScheduledPost.Platform.TIKTOK:
@@ -284,12 +311,16 @@ def upload_to_social_network(self, post_id):
             if failure is not None:
                 post.status = ScheduledPost.Status.FAILED
                 post.error_log = str(failure)
+                if unclear_before and failure.code != codes.OUTCOME_UNKNOWN:
+                    # An earlier attempt with this key may have published: «it may be out», never a plain
+                    # failure that «Reintentar» (a new key) would send a second time.
+                    reason = f"{failure.code}: {failure.detail}" if failure.detail else failure.code
+                    post.error_log = _unclear_log(reason)
                 # updated_at too: auto_now only reaches the database when it is listed,
                 # and the project's activity dates the failure with it.
                 post.save(update_fields=['status', 'error_log', 'updated_at'])
                 # Committed on exit of the atomic block; raised after so the task is not reported as SUCCESS.
             else:
-                unclear_before = post.publish_key_unclear
                 post.status = ScheduledPost.Status.PROCESSING
                 # Unclear until the provider answers clearly: a worker that dies in the call leaves it set.
                 post.publish_key_unclear = True
@@ -298,7 +329,7 @@ def upload_to_social_network(self, post_id):
             key = social.idempotency_key(post.pk, post.publish_key_version)
 
         if failure is not None:
-            logger.error("publish.not_sent post_id=%s code=%s", post_id, failure.code)
+            logger.error("publish.not_sent post_id=%s code=%s unclear=%s", post_id, failure.code, unclear_before)
             _notify_post_failed(post_id)  # it was QUEUED or PROCESSING under its row lock
             raise PostConfigurationError(failure.code)
 
@@ -431,7 +462,15 @@ def upload_to_social_network(self, post_id):
             # Inside the provider call the request may already have published: never "try again".
             error_log = f"{codes.OUTCOME_UNKNOWN} (critical {type(e).__name__})"
         else:
+            # Before the call: «it may be out» if an earlier attempt with this key may have published.
+            # Read under the row lock when this attempt got that far; if not (a database error before
+            # it), the row decides in the UPDATE, before this attempt could set the flag.
             error_log = f"Critical: {str(e)}"
+            unclear = _unclear_log(f"critical {type(e).__name__}")
+            if loaded:
+                error_log = unclear if unclear_before else error_log
+            else:
+                error_log = _unless_unclear(error_log, unclear)
         _fail_post(post_id, error_log=error_log)
         # Re-raised so Celery records FAILURE instead of reporting a silent SUCCESS.
         raise
@@ -522,7 +561,7 @@ def process_video_seo(
             post.refresh_from_db()
             served = post.seo_requested_at
             if post.status in _SEO_FROZEN_STATUSES:
-                # Publishing started or finished: its caption is final, and no text is on its way.
+                # Queued, publishing or out: its text is final, and no text is on its way.
                 _end_seo_request(post_id)
                 logger.info("seo.skipped post_id=%s reason=%s", post_id, post.status)
                 return "SEO Skipped"
@@ -583,8 +622,14 @@ _SEO_FAILURE_CODES = (
 )
 
 
-# Publishing started or finished: SEO never changes these posts.
-_SEO_FROZEN_STATUSES = (ScheduledPost.Status.PROCESSING, ScheduledPost.Status.PUBLISHED)
+# Publishing started or finished: SEO never changes these posts, not even their status
+# (_fail_seo_post, scheduled_posts.fail_lost_ai_texts).
+_SEO_PUBLISHING_STATUSES = (ScheduledPost.Status.PROCESSING, ScheduledPost.Status.PUBLISHED)
+# Their text is final: a QUEUED post too (the API says «su texto no cambia», and a PATCH is a 409),
+# so what goes out is what the API showed once it was queued. The SEO run never writes their caption
+# or hashtags, and its request ends (_end_seo_request). A post that waits for its text is never
+# queued (scheduled_posts.waits_for_ai_text), and the worker sends one back to SCHEDULED.
+_SEO_FROZEN_STATUSES = (ScheduledPost.Status.QUEUED, *_SEO_PUBLISHING_STATUSES)
 
 
 # _fail_seo_post without a cutoff: whatever request the post has ends.
@@ -593,8 +638,10 @@ _ANY_REQUEST = object()
 
 def _fail_seo_post(post_id, code, redispatch=True, cutoff=_ANY_REQUEST):
     """
-    FAILED with a static code, unless publishing already started or finished:
-    a post published with another caption must never turn FAILED because of SEO.
+    FAILED with a static code, unless publishing already started or finished
+    (_SEO_PUBLISHING_STATUSES): a post published with another caption must never
+    turn FAILED because of SEO. A QUEUED post is failed like a SCHEDULED one: its
+    text does not change either way, and with no text at all it would go out empty.
     A failed regeneration keeps the caption it was replacing, and the post keeps
     its status: it can still be published. A DRAFT stays a DRAFT with the code
     (the API shows `seo_status: "failed"`): it was not going out, and the user
@@ -616,7 +663,7 @@ def _fail_seo_post(post_id, code, redispatch=True, cutoff=_ANY_REQUEST):
     """
     from apps.videos.services.scheduled_posts import HAS_TEXT, dispatch_after_ai_text
 
-    posts = ScheduledPost.objects.filter(id=post_id).exclude(status__in=_SEO_FROZEN_STATUSES)
+    posts = ScheduledPost.objects.filter(id=post_id).exclude(status__in=_SEO_PUBLISHING_STATUSES)
     if cutoff is None:
         posts = posts.filter(seo_requested_at__isnull=True)
     elif cutoff is not _ANY_REQUEST:
@@ -659,8 +706,9 @@ def _fail_seo_post(post_id, code, redispatch=True, cutoff=_ANY_REQUEST):
 
 def _end_seo_request(post_id):
     """
-    No text is coming for a post that is publishing or out: its request ends, so a retry of that
-    post (back to SCHEDULED) does not wait for it (scheduled_posts.waits_for_ai_text).
+    No text is coming for a post that is queued, publishing or out (_SEO_FROZEN_STATUSES): its
+    request ends, so the API stops showing it `pending` and a retry of that post (back to SCHEDULED)
+    does not wait for it (scheduled_posts.waits_for_ai_text).
     """
     ScheduledPost.objects.filter(id=post_id, status__in=_SEO_FROZEN_STATUSES).update(seo_requested_at=None)
 
@@ -849,7 +897,7 @@ def _generate_post_metadata(task, post, capacity_waited_s, regenerate=False):
         status__in=_SEO_FROZEN_STATUSES,
     ).update(**fields)
     if not stored:
-        # Publishing started while this run generated: its caption is final.
+        # Queued or publishing since this run read it: its text is final (_SEO_FROZEN_STATUSES).
         _seo_pending_clear(post.id)
         _end_seo_request(post.id)
         logger.info("seo.skipped post_id=%s reason=publishing", post.id)

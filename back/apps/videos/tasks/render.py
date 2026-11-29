@@ -1055,6 +1055,8 @@ def _render_final_edit(project_id, lock, attempt):
                             title="VIDEO FINAL EDITADO",
                             start_time=0,
                             end_time=edited_clip.duration,
+                            rendered_start_time=0,
+                            rendered_end_time=edited_clip.duration,
                             s3_object_key=final_s3_key,
                             status=VideoClip.Status.COMPLETED
                         )

@@ -22,10 +22,11 @@ says; queueing never raises, and the bell is already written by then.
 """
 import logging
 import uuid
+import zlib
 from datetime import timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -454,22 +455,51 @@ def _failed_post(post_id):
     )
 
 
+# Namespace (the first key) of the advisory lock of a workspace's post_failed burst, fixed so it
+# never meets another advisory lock of the database: pg_advisory_xact_lock(namespace, workspace key).
+POST_BURST_LOCK_NAMESPACE = zlib.crc32(b'notifications.post_failed_burst') - 2 ** 31
+
+
+def _lock_post_burst(workspace):
+    """
+    Serializes the post_failed burst of a workspace (what _write_post_failed counts and writes)
+    until the transaction ends. A transaction-scoped advisory lock that nothing else takes, held
+    before any row: never the workspace's row, which nothing may lock before a project's
+    (documents/ia/07, «Orden de bloqueos del borrado»), so it is never part of a cycle of row locks.
+    Without PostgreSQL (SQLite in a local setup, one write at a time) there is nothing to take.
+    """
+    if connection.vendor != 'postgresql':
+        return
+    key = int.from_bytes(uuid.UUID(str(workspace.pk)).bytes[:4], 'big', signed=True)
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_advisory_xact_lock(%s, %s)', [POST_BURST_LOCK_NAMESPACE, key])
+
+
 def _write_post_failed(post):
+    """
+    The notification of one failed post, or the burst's one summary, or nothing. The count and the
+    write are one transaction under the workspace's burst lock: failures that land at the same time
+    in several workers decide one after the other, so the summary is written once.
+    """
     project = post.video_clip.project
     workspace = project.workspace
-    recent = Notification.objects.filter(
-        workspace=workspace, kind=Kind.POST_FAILED, created_at__gte=timezone.now() - POST_BURST_WINDOW,
-    )
-    if recent.filter(reason=SEVERAL_POSTS_FAILED).exists():
-        return  # already told that several are failing
-    if recent.exclude(post=None).values('post_id').distinct().count() >= POST_BURST_LIMIT:
-        _write(
-            workspace, recipients_of(workspace), Kind.POST_FAILED, *several_posts_failed_message(),
-            reason=SEVERAL_POSTS_FAILED,
+    with transaction.atomic():
+        _lock_post_burst(workspace)
+        recent = Notification.objects.filter(
+            workspace=workspace, kind=Kind.POST_FAILED, created_at__gte=timezone.now() - POST_BURST_WINDOW,
         )
-        return
-    title, body, reason = post_failed_message(post)
-    _write(workspace, recipients_of(workspace), Kind.POST_FAILED, title, body, project=project, post=post, reason=reason)
+        if recent.filter(reason=SEVERAL_POSTS_FAILED).exists():
+            return  # already told that several are failing
+        if recent.exclude(post=None).values('post_id').distinct().count() >= POST_BURST_LIMIT:
+            _write(
+                workspace, recipients_of(workspace), Kind.POST_FAILED, *several_posts_failed_message(),
+                reason=SEVERAL_POSTS_FAILED,
+            )
+            return
+        title, body, reason = post_failed_message(post)
+        _write(
+            workspace, recipients_of(workspace), Kind.POST_FAILED, title, body, project=project, post=post, reason=reason,
+        )
 
 
 def notify_post_failed(post_id):
