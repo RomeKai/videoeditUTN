@@ -305,7 +305,7 @@ Otras respuestas:
   3. Ir a Nuevo proyecto.
 - **Después:** hay una **lista de primeros pasos** en Proyectos, que se puede cerrar:
   - Subir tu primer video.
-  - Crear tu brand kit.
+  - Crear tu brand kit, con "Tus colores, tu tipografía y tu logo. Todavía no se aplican a los clips." (la regla de [F. Brand kits](#f-brand-kits)).
   - Conectar una red.
   - Invitar a alguien.
   - Al cerrarla o completarla se marca `tour_completed`.
@@ -584,7 +584,7 @@ Otras respuestas:
 
 - **Regla del brand kit (hoy):** el kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: los clips salen sin su logo, sus fuentes, su intro y su outro. Sus colores tampoco se aplican solos; en C1 el color de acento del kit se puede elegir como color de los subtítulos, y ese sí se usa porque es el color de los subtítulos. Por eso:
   - Elegirlo al crear y cambiarlo después es gratis, y nunca pide un render ("Renderizar todo de nuevo" no lo cobra).
-  - Donde se elige o se muestra un kit (C1, D1, D4, D5, F1 y F2) hay un aviso corto: "Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips."
+  - Donde se elige o se muestra un kit (C1, D1, D4, D5, F1, F2 y los primeros pasos de B2) hay un aviso corto: "Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips."
   - Ningún texto promete que los clips salen con la marca. Aplicarlo en el render es el hueco 23.
 
 #### F1. Brand kits — `/brand-kits`
