@@ -117,3 +117,63 @@ class ClearKeyFailuresStayPlainTests(PublisherHarness, TestCase):
 
         send.assert_not_called()
         self.assertEqual((post.status, post.error_log), (Status.FAILED, "Critical: r2 down"))
+
+
+class LateCopyOfAPostThatMovedOnTests(PublisherHarness, TestCase):
+    """
+    A redelivered copy of the message of a post that already went out (or that the user retried) and
+    cannot read the row: the publishing lock never comes, or the database fails at the read. It never
+    moves the post: a PUBLISHED post turned FAILED would be sent again by «Reintentar».
+    """
+
+    def run_late_copy(self, post, failure):
+        with failure, patch(PUBLISH) as send, self.captureOnCommitCallbacks(execute=True):
+            self.run_task(post)
+        send.assert_not_called()
+        self.assertFalse(Notification.objects.filter(post=post).exists())  # no post_failed
+
+    @staticmethod
+    def lock_down():
+        locks = MagicMock()
+        locks.add.side_effect = RedisConnectionError("down")
+        return patch("apps.videos.tasks.social.caches", {"locks": locks})
+
+    @staticmethod
+    def database_error_at_the_read():
+        return patch.object(
+            ScheduledPost.objects, "select_for_update", side_effect=OperationalError("server closed the connection"),
+        )
+
+    def published_post(self):
+        return self.make_post(
+            status=Status.PUBLISHED, post_url="https://instagram.com/p/abc", external_id="ayr-1",
+        )
+
+    def test_a_published_post_stays_published_when_the_lock_never_comes(self):
+        post = self.published_post()
+
+        self.run_late_copy(post, self.lock_down())
+
+        self.assertEqual((post.status, post.error_log, post.post_url), (Status.PUBLISHED, None, "https://instagram.com/p/abc"))
+
+    def test_a_published_post_stays_published_after_a_database_error_at_the_read(self):
+        post = self.published_post()
+
+        self.run_late_copy(post, self.database_error_at_the_read())
+
+        self.assertEqual((post.status, post.error_log, post.post_url), (Status.PUBLISHED, None, "https://instagram.com/p/abc"))
+
+    def test_a_post_the_user_retried_is_left_to_its_new_message(self):
+        post = self.make_post(status=Status.SCHEDULED)
+
+        self.run_late_copy(post, self.lock_down())
+
+        self.assertEqual((post.status, post.error_log), (Status.SCHEDULED, None))
+
+    def test_a_failed_post_that_may_be_out_keeps_its_warning(self):
+        """Its error is what the web app warns with before «Reintentar»: a copy that read nothing keeps it."""
+        post = self.make_post(status=Status.FAILED, error_log="duplicate_content (137)")
+
+        self.run_late_copy(post, self.database_error_at_the_read())
+
+        self.assertEqual((post.status, post.error_log), (Status.FAILED, "duplicate_content (137)"))

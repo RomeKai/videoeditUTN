@@ -133,20 +133,34 @@ def _notify_post_failed(post_id):
     notify_post_failed(post_id)
 
 
-def _fail_post(post_id, **changes):
+# What a delivery of upload_to_social_network can be working on. Any other status is a post that moved
+# on after the message was queued: out (PUBLISHED), retried (SCHEDULED, DRAFT) or failed already.
+_IN_FLIGHT = (ScheduledPost.Status.QUEUED, ScheduledPost.Status.PROCESSING)
+
+
+def _fail_post(post_id, *, unread=False, **changes):
     """
-    The post is FAILED with ``changes``, as one UPDATE by id wrote it before.
-    When this write is the one that failed it (it was not FAILED: the first
-    UPDATE says so by itself, with no lock), its people are told once.
+    The post is FAILED with ``changes``, by id, with no lock: only from QUEUED
+    or PROCESSING, the statuses a delivery works on. When this write is the one
+    that failed it (the first UPDATE says so by itself), its people are told
+    once. A post in any other status is left alone, and nobody is told: a late
+    copy of the message (redelivered, or a retry of a post the user retried)
+    that cannot read the row, because the publishing lock never comes or the
+    database fails at the read, must never turn a PUBLISHED post FAILED, which
+    «Reintentar» would send a second time, nor fail a post that moved on.
+
     Writing FAILED over FAILED changes the row and tells nobody; that second
     UPDATE only matches a post that is still FAILED, so a post a retry moved
-    on in between is left alone instead of failing with nobody told.
+    on in between is left alone instead of failing with nobody told. With
+    ``unread`` (the caller never read the row) it is not written either: that
+    copy knows nothing of the failure the post has, and its error is the
+    warning the web app gives before «Reintentar» (`duplicate_content`…).
     """
     posts = ScheduledPost.objects.filter(id=post_id)
     failed = ScheduledPost.Status.FAILED
-    if posts.exclude(status=failed).update(status=failed, **changes):
+    if posts.filter(status__in=_IN_FLIGHT).update(status=failed, **changes):
         _notify_post_failed(post_id)
-    else:
+    elif not unread:
         posts.filter(status=failed).update(**changes)
 
 
@@ -230,8 +244,9 @@ def upload_to_social_network(self, post_id):
             "publish.lock_unavailable post_id=%s attempt=%d error=%s", post_id, attempts, type(exc).__name__,
         )
         if self.request.retries >= self.max_retries:
-            # The row is not read here: it decides in the UPDATE whether an earlier attempt may have published.
-            _fail_post(post_id, error_log=_unless_unclear(
+            # The row is not read here: it decides in the UPDATE whether an earlier attempt may have
+            # published, and only a post still QUEUED or PROCESSING fails (_fail_post).
+            _fail_post(post_id, unread=True, error_log=_unless_unclear(
                 f"Lock unavailable after {attempts} attempts: {type(exc).__name__}",
                 _unclear_log(f"lock unavailable after {attempts} attempts: {type(exc).__name__}"),
             ))
@@ -418,7 +433,10 @@ def upload_to_social_network(self, post_id):
             _fail_post(post_id, error_log=f"{code} (after {attempts} attempts; {exc.detail})", **changes)
             raise
         # "Retry n: ..." tells the API that a retry is on its way (services/scheduled_posts.stuck_after).
-        ScheduledPost.objects.filter(id=post_id).update(error_log=f"Retry {attempts}: {exc}", **changes)
+        # Only on the post this attempt is sending (PROCESSING, under its publishing lock).
+        ScheduledPost.objects.filter(id=post_id, status=ScheduledPost.Status.PROCESSING).update(
+            error_log=f"Retry {attempts}: {exc}", **changes,
+        )
         base_delay = BACKOFF[self.request.retries] if route == DIRECT else 60 * (2 ** self.request.retries)
         # Respect a longer wait requested by the provider, up to the existing safety cap.
         countdown = max(
@@ -471,7 +489,8 @@ def upload_to_social_network(self, post_id):
                 error_log = unclear if unclear_before else error_log
             else:
                 error_log = _unless_unclear(error_log, unclear)
-        _fail_post(post_id, error_log=error_log)
+        # Not loaded: this copy may be a late one of a post that is out or moved on (_fail_post).
+        _fail_post(post_id, unread=not loaded, error_log=error_log)
         # Re-raised so Celery records FAILURE instead of reporting a silent SUCCESS.
         raise
 
