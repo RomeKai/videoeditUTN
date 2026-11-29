@@ -341,8 +341,8 @@ describe('estilo del proyecto', () => {
     expect(value(trending, 'camera')).toBeUndefined();
   });
 
-  it('el brand kit se muestra con su aviso: se guarda, todavía no se aplica a los clips', () => {
+  it('el brand kit se muestra con su aviso: qué aplica a los clips', () => {
     const row = describeStyle({ ...base, brand_kit_name: 'Estudio Norte' } as Project).find((item) => item.key === 'brand');
-    expect(row).toMatchObject({ value: 'Estudio Norte', note: 'Todavía no se aplica a los clips.' });
+    expect(row).toMatchObject({ value: 'Estudio Norte', note: 'Aplica la fuente, los colores de los subtítulos y el logo.' });
   });
 });

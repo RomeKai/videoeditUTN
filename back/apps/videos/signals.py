@@ -7,7 +7,7 @@ are known. Only for projects that asked (and paid) for SEO.
 import logging
 
 from django.db import transaction
-from django.db.models.signals import post_delete, post_save
+from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
 
 from .models import BrandKit, ScheduledPost, VideoProject
@@ -88,6 +88,17 @@ def generate_seo_for_new_post(sender, instance, created, raw=False, **kwargs):
     if not seo_requested(instance.video_clip.project):
         return
     queue_post_seo(instance.pk)
+
+
+@receiver(pre_delete, sender=BrandKit, dispatch_uid='videos.brand_kit_rendered_style')
+def keep_rendered_style_of_a_deleted_kit(sender, instance, **kwargs):
+    """
+    The render applies the kit (documents/ia/06): before a kit goes, the clips of its projects
+    keep the style their file has, so they read ``style_outdated`` once the project has no kit.
+    """
+    from .services import brand_kit_service
+
+    brand_kit_service.keep_rendered_style_of_projects(instance)
 
 
 @receiver(post_delete, sender=BrandKit)

@@ -1151,38 +1151,35 @@ class RerenderScopeTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
 
 
 class ProjectBrandKitTests(ClipActionsHarness, APITestCase):
-    """The brand kit of a project changes with its PATCH, for free: no render reads it yet."""
+    """The brand kit of a project changes with its PATCH, for free: saving it never renders."""
 
     def patch_project(self, project, body, client=None):
         return (client or self.client).patch(reverse("project-detail", args=[project.pk]), body, format="json")
 
-    def test_it_changes_for_free_also_while_the_project_renders(self):
+    def test_it_changes_for_free_and_waits_for_a_render_like_the_style(self):
         project, _clips = self.finished(statuses=(DONE,))
         kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
         movements = Transaction.objects.filter(wallet=self.wallet).count()
-        rendering, _delay = self.post(project_url(project, "rerender"), {"render_layout": "blurred"})
-        self.assertEqual(rendering.status_code, 202, rendering.content[:300])
-        reserved = self.balances()
 
         response = self.patch_project(project, {"brand_kit": str(kit.pk)})
 
         self.assertEqual(response.status_code, 200, response.content[:300])
         self.assertEqual((response.data["brand_kit"], response.data["brand_kit_name"]), (kit.pk, "Marca"))
+        self.assertEqual(Transaction.objects.filter(wallet=self.wallet).count(), movements)
+
+        rendering, _delay = self.post(project_url(project, "rerender"), {"render_layout": "blurred"})
+        self.assertEqual(rendering.status_code, 202, rendering.content[:300])
+        reserved = self.balances()
+        # The render reads the kit (its font, colors and logo): it cannot change under it.
+        for body in ({"brand_kit": None}, {"brand_kit": None, "render_layout": "fill"}):
+            refused = self.patch_project(project, body)
+            self.assertEqual(refused.status_code, 409, refused.content[:300])
         project.refresh_from_db()
-        self.assertEqual((project.brand_kit, project.status), (kit, VideoProject.Status.RENDERING))
-        # Only the reservation of the rerender: the kit moved nothing.
+        self.assertEqual((project.brand_kit, project.render_layout, project.status), (kit, "blurred", VideoProject.Status.RENDERING))
+        # The title still changes; only the reservation of the rerender moved.
+        self.assertEqual(self.patch_project(project, {"title": "Otro"}).status_code, 200)
         self.assertEqual(Transaction.objects.filter(wallet=self.wallet).count(), movements + 1)
         self.assertEqual(self.balances(), reserved)
-        # What the render reads still waits for it.
-        refused = self.patch_project(project, {"brand_kit": None, "render_layout": "fill"})
-        self.assertEqual(refused.status_code, 409, refused.content[:300])
-        project.refresh_from_db()
-        self.assertEqual((project.brand_kit, project.render_layout), (kit, "blurred"))
-
-        cleared = self.patch_project(project, {"brand_kit": None})
-        self.assertEqual(cleared.status_code, 200, cleared.content[:300])
-        project.refresh_from_db()
-        self.assertIsNone(project.brand_kit_id)
 
     def test_only_a_kit_of_its_own_workspace(self):
         project, _clips = self.finished(statuses=(DONE,))

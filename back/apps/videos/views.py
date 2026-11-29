@@ -58,6 +58,17 @@ class ActiveWorkspaceMixin:
         return context
 
 
+class KitRenderingError(exceptions.APIException):
+    """409 ``{detail, code: brand_kit_rendering}``: the kit waits for the render that reads it."""
+    status_code = 409
+    default_code = 'brand_kit_rendering'
+
+    def __init__(self):
+        from .services.brand_kit_service import KIT_RENDERING
+
+        super().__init__({'detail': KIT_RENDERING, 'error': KIT_RENDERING, 'code': self.default_code})
+
+
 class BrandKitViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
     serializer_class = BrandKitSerializer
     workspace_actions = {
@@ -121,11 +132,30 @@ class BrandKitViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
             except BrandKit.DoesNotExist:
                 raise exceptions.NotFound()  # deleted by another request meanwhile
             before = brand_kit_service.stored_files(instance)
+            if brand_kit_service.changes_what_is_drawn(instance, serializer.validated_data):
+                # One paid render never mixes two versions of the kit across its clips. The
+                # projects that use it stay locked until this commits (used_by_a_render).
+                if brand_kit_service.used_by_a_render(instance):
+                    raise KitRenderingError()
+                # The render reads the kit: the clips its projects delivered keep the style
+                # they have. Only for what is drawn: a new name leaves every clip as it was.
+                brand_kit_service.keep_rendered_style_of_projects(instance)
             self._save_one_default(serializer, instance.workspace_id)
             kept = {name for _, name in brand_kit_service.stored_files(serializer.instance)}
             brand_kit_service.delete_files_on_commit(
                 serializer.instance.pk, [(storage, name) for storage, name in before if name not in kept],
             )
+
+    def perform_destroy(self, instance):
+        """Never while a project that uses it renders: its clips would come out with and without the kit."""
+        from .services import brand_kit_service
+
+        with transaction.atomic():
+            if not BrandKit.objects.select_for_update().filter(pk=instance.pk).exists():
+                raise exceptions.NotFound()
+            if brand_kit_service.used_by_a_render(instance):
+                raise KitRenderingError()
+            instance.delete()
 
     @action(detail=True, methods=['post'])
     def duplicate(self, request, pk=None):
