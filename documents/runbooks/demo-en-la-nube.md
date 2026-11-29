@@ -89,6 +89,15 @@ El script de Docker deja el servicio prendido al arrancar: si la máquina se rei
 
 ## 4. El código
 
+> **Atajo:** los pasos 4 a 7 los hace solo [`docker/cloud/instalar.sh`](../../docker/cloud/instalar.sh). En la máquina, con Docker ya instalado:
+>
+> ```bash
+> curl -fsSL https://raw.githubusercontent.com/RomeKai/videoeditUTN/dev/docker/cloud/instalar.sh -o ~/instalar.sh && bash ~/instalar.sh <tu dominio> <tu email>
+> ```
+>
+> Pide las tres keys de IA de a una (o las toma de un `keys.env` subido con `scp`), limpia lo que algunas terminales agregan al pegar, prueba cada key contra su proveedor, inventa la contraseña de la web y la muestra al final (queda en `~/demo-clave-web.txt`), levanta todo, siembra la demo y comprueba el HTTPS. Correrlo de nuevo actualiza a la última versión de `dev` y conserva las keys y las contraseñas.
+
+
 ```bash
 git clone https://github.com/RomeKai/videoeditUTN.git
 cd videoeditUTN
