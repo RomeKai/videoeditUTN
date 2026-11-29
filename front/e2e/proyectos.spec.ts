@@ -122,6 +122,10 @@ test.describe('B2 · Proyectos', () => {
     const problems = watch(page);
     await page.goto('/proyectos');
     await settle(page);
+    // The publication of the scenario that is going out has finished: with one uploading, deleting answers 409 `post_processing`.
+    await patchDb(page, "for (const post of db.posts) if (post.status === 'PROCESSING') post.status = 'PUBLISHED';");
+    await page.reload();
+    await settle(page);
     await page.getByRole('button', { name: /Más acciones de Vlog Mendoza/ }).click();
     await page.getByRole('menuitem', { name: 'Renombrar' }).click();
     const dialog = page.getByRole('dialog', { name: 'Renombrar proyecto' });

@@ -985,6 +985,43 @@ class RerenderTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
                 delay.assert_not_called()
         self.assertFalse(Transaction.objects.filter(wallet=self.wallet, status=RESERVED).exists())
 
+    def test_the_options_of_the_layout_are_part_of_the_style(self):
+        project, _clips = self.finished(statuses=(DONE, DONE))
+
+        response, delay = self.post(project_url(project, "rerender"), {
+            "render_layout": "trending", "trending_text": "  Lo que nadie te cuenta ", "trending_color": "#00ff80",
+            "pip_corner": "top-left",
+        })
+
+        self.assertEqual(response.status_code, 202, response.content[:300])
+        project.refresh_from_db()
+        self.assertEqual(project.render_layout, "trending")
+        # What the render passes to the layout (VideoProject.layout_options).
+        self.assertEqual(project.layout_options(), {
+            "pip_corner": "top-left", "trending_color": "#00ff80", "trending_text": "Lo que nadie te cuenta",
+        })
+
+    def test_invalid_options_of_the_layout_are_a_400_on_the_field_and_reserve_nothing(self):
+        project, _clips = self.finished(statuses=(DONE,))
+
+        for body, field in (
+            ({"trending_color": "rojo"}, "trending_color"),
+            ({"trending_color": "#FFF"}, "trending_color"),
+            ({"pip_corner": "center"}, "pip_corner"),
+            ({"trending_text": "x" * 61}, "trending_text"),
+        ):
+            with self.subTest(body=body):
+                response, delay = self.post(project_url(project, "rerender"), body)
+
+                self.assertEqual(response.status_code, 400, response.content[:300])
+                self.assertIn(field, response.data)
+                delay.assert_not_called()
+        self.assertFalse(Transaction.objects.filter(wallet=self.wallet, status=RESERVED).exists())
+        project.refresh_from_db()
+        self.assertEqual(project.layout_options(), {
+            "pip_corner": "bottom-right", "trending_color": "#FF2D55", "trending_text": "",
+        })
+
     def test_a_project_without_clips_has_nothing_to_render(self):
         project, _clip = self.whole_video(clip_status=None, stage=PipelineStage.FAILED, creation=REFUNDED)
 
@@ -1335,6 +1372,40 @@ class ProjectDeleteTests(ClipActionsHarness, APITestCase):
         self.assertEqual(self.delete(project).status_code, 204)
         self.assertFalse(VideoProject.objects.filter(pk=project.pk).exists())
 
+    def test_it_waits_for_a_post_being_uploaded_as_deleting_its_clip_does(self):
+        project, (clip, _failed) = self.finished()
+        post = ScheduledPost.objects.create(
+            video_clip=clip, platform=ScheduledPost.Platform.TIKTOK, publish_at=timezone.now(),
+            status=ScheduledPost.Status.PROCESSING,
+        )
+
+        with patch(DELETE_OBJECT):
+            of_the_clip = self.client.delete(clip_url(clip))
+        of_the_project = self.delete(project)
+
+        self.assertEqual((of_the_clip.status_code, of_the_clip.data["code"]), (409, "post_processing"))
+        self.assertEqual((of_the_project.status_code, of_the_project.data["code"]), (409, "post_processing"))
+        self.assertEqual(of_the_project.data["error"], (
+            "Una publicación de un clip de este proyecto se está subiendo: esperá a que termine para borrarlo."
+        ))
+        self.assertTrue(ScheduledPost.objects.filter(pk=post.pk).exists())
+        self.assertTrue(VideoProject.objects.filter(pk=project.pk).exists())
+
+        # Published (or failed, or cancelled once stuck): the project and its posts go.
+        ScheduledPost.objects.filter(pk=post.pk).update(status=ScheduledPost.Status.PUBLISHED)
+        self.assertEqual(self.delete(project).status_code, 204)
+        self.assertFalse(ScheduledPost.objects.filter(pk=post.pk).exists())
+
+    def test_a_post_scheduled_or_queued_goes_with_the_project(self):
+        project, (clip, _failed) = self.finished()
+        for status in (ScheduledPost.Status.SCHEDULED, ScheduledPost.Status.QUEUED):
+            ScheduledPost.objects.create(
+                video_clip=clip, platform=ScheduledPost.Platform.TIKTOK, publish_at=timezone.now(), status=status,
+            )
+
+        self.assertEqual(self.delete(project).status_code, 204)
+        self.assertFalse(ScheduledPost.objects.filter(video_clip_id=clip.pk).exists())
+
 
 class StuckProjectDeleteTests(ClipActionsHarness, APITestCase):
     """
@@ -1419,6 +1490,32 @@ class StuckProjectDeleteTests(ClipActionsHarness, APITestCase):
         self.assertEqual((response.status_code, response.data["code"]), (409, "project_processing"))
         approval.refresh_from_db()
         self.assertEqual(approval.status, RESERVED)  # its delivered clip is charged by its settle
+
+    def test_a_stuck_render_is_kept_while_a_post_of_a_clip_is_being_uploaded(self):
+        project, (clip, failed) = self.finished()
+        ScheduledPost.objects.create(
+            video_clip=clip, platform=ScheduledPost.Platform.TIKTOK, publish_at=timezone.now(),
+            status=ScheduledPost.Status.PROCESSING,
+        )
+        # The render of the failed clip, lost: stuck, and it delivered nothing.
+        render = reserve_funds(self.wallet.id, Decimal("5.00"))
+        past = self.long_ago()
+        VideoClip.objects.filter(pk=failed.pk).update(status=DRAFT)
+        VideoProject.objects.filter(pk=project.pk).update(
+            status=VideoProject.Status.RENDERING, pipeline_stage=PipelineStage.RENDER_DISPATCHED, created_at=past,
+            metadata={
+                **project.metadata, "clip_render_reservation_id": str(render.id),
+                "clip_render_clip_ids": [str(failed.pk)], "clip_render_seconds": 10.0,
+            },
+        )
+        Transaction.objects.filter(pk=render.pk).update(created_at=past)
+
+        response = self.delete(project)
+
+        self.assertEqual((response.status_code, response.data["code"]), (409, "post_processing"))
+        render.refresh_from_db()
+        self.assertEqual(render.status, RESERVED)
+        self.assertTrue(VideoProject.objects.filter(pk=project.pk).exists())
 
 
 class RerenderedDraftRestoreTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):

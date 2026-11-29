@@ -190,7 +190,7 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
         <div className={styles.dclip}>
           <PostThumb clip={post.clip} duration={post.clip.duration_seconds} className={styles.dthumb} />
           <div className={styles.dmeta}>
-            <StatusBadge status={post.status} />
+            <StatusBadge status={post.status} unconfirmed={mayBeOut(post)} />
             <h3 className="t-h3">{post.clip.title}</h3>
             <Link className={`t-small muted ${styles.ulink}`} href={`/proyectos/${post.clip.project_id}/clips`}>
               {post.clip.project_title}
@@ -293,7 +293,7 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
                 {siblings.map((sibling) => (
                   <button key={sibling.id} type="button" className={styles.sibling} onClick={() => actions.open(sibling)}>
                     <NetworkChip platform={sibling.platform} size="sm" />
-                    <StatusBadge status={sibling.status} size="sm" />
+                    <StatusBadge status={sibling.status} size="sm" unconfirmed={mayBeOut(sibling)} />
                   </button>
                 ))}
               </div>

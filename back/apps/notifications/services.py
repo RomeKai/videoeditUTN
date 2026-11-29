@@ -334,15 +334,51 @@ def notify_project_ready(project_id):
     _after_commit('project_ready', build, project_id=project_id)
 
 
-def notify_render_finished(project_id, since=None):
+def render_failed_message(project, reservation):
+    """
+    (title, body) of the ``render_finished`` of a render of the project that
+    gave nothing: ``reservation`` was returned whole and no clip it was for is
+    delivered. The body is the text of the project's activity for that render,
+    as in clip_render_failed_message.
+    """
+    from apps.videos.services.project_activity import refunded_render_text
+
+    return f'{project.title[:_TITLE_ROOM]}: no se pudo renderizar', refunded_render_text(project, reservation)
+
+
+def _returned_whole(outcome):
+    """
+    The reservation of the render that closed (``outcome``, how
+    ``_close_render_fan_out`` saw it end) when it was returned whole and none
+    of its clips is delivered, not even one it gave back as it was. None
+    otherwise.
+    """
+    if not outcome or outcome.get('ready'):
+        return None
+    return Transaction.objects.filter(pk=outcome.get('reservation'), status=Transaction.Status.FAILED).first()
+
+
+def notify_render_finished(project_id, since=None, outcome=None):
     """
     The render ended: every clip delivered (``completed``) or only some
     (``partial``). ``since``: ``timezone.now()`` taken before the close
     settled its reservations, to say what it returned (None: nothing).
+    ``outcome``: how the render that closed ended (``closed['outcome']`` of
+    finalize_project_render). If it gave nothing and its reservation went
+    back whole, it says so (render_failed_message), with the reason
+    ``Notification.RENDER_FAILED``: its email does not say a render ended.
+    Call it after the settle.
     """
     def build():
         project = _project(project_id)
         if project is None or project.status not in (VideoProject.Status.COMPLETED, VideoProject.Status.PARTIAL):
+            return
+        refunded = _returned_whole(outcome)
+        if refunded is not None:
+            _to_workspace(
+                project, Kind.RENDER_FINISHED, *render_failed_message(project, refunded),
+                reason=Notification.RENDER_FAILED,
+            )
             return
         _to_workspace(project, Kind.RENDER_FINISHED, *render_finished_message(project, _returned(project, since)))
 

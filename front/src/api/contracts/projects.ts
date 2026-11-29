@@ -681,7 +681,10 @@ export const updateProject = defineEndpoint({
   request: UpdateProjectRequest,
   response: Project,
   errors: [
-    { status: 400, when: 'Título vacío.' },
+    {
+      status: 400,
+      when: 'Título vacío. O el pedido trae `source_file` o `video_url`: el video de un proyecto no se cambia (se cobró al crear), con cualquier tipo de proyecto. 400 en ese campo: «El video de un proyecto no se puede cambiar. Creá un proyecto nuevo.»',
+    },
     { status: 403, when: 'El rol no puede editar (Lector).' },
     {
       status: 409,
@@ -691,7 +694,7 @@ export const updateProject = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update',
-    note: 'El PATCH acepta más campos del serializer; el frontend solo manda `title`, así que no debería ver el 409.',
+    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title`, así que no debería ver el 409 ni ese 400.',
   },
   screens: ['B2', 'D1'],
 });
@@ -707,7 +710,7 @@ export const deleteProject = defineEndpoint({
     { status: 403, when: 'El rol no puede borrar (Lector; Editor solo los propios).' },
     {
       status: 409,
-      when: '`{ error, code }`: el proyecto puede estar procesando o renderizando (`project_processing`) o terminó con tokens reservados sin liquidar (`reservation_open`). El diálogo muestra el mensaje del servidor. Uno trabado del todo (ningún worker y nada en `RENDER_STUCK_AFTER_SECONDS`, sin nada entregado) se borra y devuelve lo reservado.',
+      when: '`{ error, code }`: el proyecto puede estar procesando o renderizando (`project_processing`), terminó con tokens reservados sin liquidar (`reservation_open`), o una publicación de uno de sus clips se está subiendo (`post_processing`, como en `clips.delete`: borrarlo ahí dejaría en la red un post que OneCreator ya no conoce). El diálogo muestra el mensaje del servidor. Uno trabado del todo (ningún worker y nada en `RENDER_STUCK_AFTER_SECONDS`, sin nada entregado) se borra y devuelve lo reservado.',
     },
   ],
   backend: {

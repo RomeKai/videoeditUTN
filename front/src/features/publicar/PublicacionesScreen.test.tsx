@@ -334,6 +334,125 @@ describe('E2 · Publicaciones · lista', () => {
     expect(within(detail).queryByText(/El clip no se publicó/)).not.toBeInTheDocument();
   });
 
+  /** The scenario's failed post, turned into a failure with `code`. */
+  const openFailedAs = async (code: string) => {
+    let title = '';
+    let id = '';
+    await openWith((data) => {
+      const failed = data.posts.find((post) => post.status === 'FAILED');
+      if (!failed) throw new Error('el escenario no tiene una publicación con error');
+      failPublish(failed, code);
+      title = failed.clip.title;
+      id = failed.id;
+    });
+    return { title, id, status: () => db().posts.find((post) => post.id === id)?.status };
+  };
+  const RETRY_WARNING = 'Puede que ya haya salido. Revisá TikTok antes: reintentar la publica de nuevo.';
+  const retryDialog = () => screen.findByRole('alertdialog', { name: '¿Reintentar esta publicación?' });
+
+  it.each(['outcome_unknown', 'duplicate_content'])('una falla `%s` no se anuncia como «no salió»: el aviso dice que no sabemos y la fila no dice solo «Error»', async (code) => {
+    const { title } = await openFailedAs(code);
+    const alert = (await screen.findByText(`«${title}»: no sabemos si salió en TikTok`)).closest('[role]') as HTMLElement;
+    expect(alert).toBeInTheDocument();
+    expect(screen.queryByText(`«${title}» no salió en TikTok`)).not.toBeInTheDocument();
+    const row = await rowOf(title, 'TikTok');
+    expect(within(row).getByText('Sin confirmar')).toBeInTheDocument();
+    expect(within(row).queryByText('Error')).not.toBeInTheDocument();
+  });
+
+  it('«Reintentar» en el aviso de una falla incierta pregunta antes: «Volver» no publica nada', async () => {
+    const { title, status } = await openFailedAs('outcome_unknown');
+    const alert = (await screen.findByText(`«${title}»: no sabemos si salió en TikTok`)).closest('[role]') as HTMLElement;
+    fireEvent.click(within(alert).getByRole('button', { name: 'Reintentar' }));
+    const dialog = await retryDialog();
+    expect(dialog).toHaveTextContent(RETRY_WARNING);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Volver' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await idle();
+    expect(status()).toBe('FAILED');
+    expect(screen.queryByText(`Reintentando «${title}» en TikTok`)).not.toBeInTheDocument();
+  });
+
+  it('«Reintentar» en la fila de una falla incierta pregunta antes, y al confirmar la reintenta', async () => {
+    const { title, status } = await openFailedAs('duplicate_content');
+    fireEvent.click(within(await rowOf(title, 'TikTok')).getByRole('button', { name: /^Reintentar/ }));
+    const dialog = await retryDialog();
+    expect(dialog).toHaveTextContent(RETRY_WARNING);
+    expect(status()).toBe('FAILED');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reintentar igual' }));
+    expect(await screen.findByText(`Reintentando «${title}» en TikTok`)).toBeInTheDocument();
+    await waitFor(() => expect(status()).toBe('QUEUED'));
+  });
+
+  it('«Reintentar» en el detalle de una falla incierta también pregunta antes', async () => {
+    const { title, status } = await openFailedAs('outcome_unknown');
+    const detail = await detailOf(title, 'TikTok');
+    fireEvent.click(await within(detail).findByRole('button', { name: 'Reintentar' }));
+    expect(await retryDialog()).toHaveTextContent(RETRY_WARNING);
+    expect(status()).toBe('FAILED');
+  });
+
+  it('una trabada «Publicando» puede haber salido: «Reintentar» pregunta antes, en la fila y en el detalle', async () => {
+    let title = '';
+    let id = '';
+    await openWith((data) => {
+      const stuck = data.posts.find((post) => post.status === 'PROCESSING');
+      if (!stuck) throw new Error('el escenario no tiene una publicación publicándose');
+      stuck.updated_at = new Date(Date.now() - 20 * 60_000).toISOString();
+      stuck.error_log = '';
+      title = stuck.clip.title;
+      id = stuck.id;
+    });
+    const network = NETWORK_NOUN[db().posts.find((post) => post.id === id)?.platform ?? 'TIKTOK'];
+    const warning = `Puede que ya haya salido. Revisá ${network} antes: reintentar la publica de nuevo.`;
+    fireEvent.click(within(await rowOf(title, network)).getByRole('button', { name: /^Reintentar/ }));
+    let dialog = await retryDialog();
+    expect(dialog).toHaveTextContent(warning);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Volver' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(db().posts.find((post) => post.id === id)?.status).toBe('PROCESSING');
+
+    const detail = await detailOf(title, network);
+    fireEvent.click(await within(detail).findByRole('button', { name: 'Reintentar' }));
+    dialog = await retryDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reintentar igual' }));
+    await waitFor(() => expect(db().posts.find((post) => post.id === id)?.status).toBe('QUEUED'));
+  });
+
+  it('cancelar una falla incierta no promete que «no va a salir»: dice que hay que mirar la red', async () => {
+    const { title } = await openFailedAs('outcome_unknown');
+    const detail = await detailOf(title, 'TikTok');
+    fireEvent.click(await within(detail).findByRole('button', { name: 'Cancelar publicación' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '¿Cancelar esta publicación?' });
+    expect(dialog).toHaveTextContent(`No sabemos si «${title}» salió en TikTok.`);
+    expect(dialog).toHaveTextContent('no la borra de la red');
+    expect(dialog).not.toHaveTextContent('no va a salir');
+  });
+
+  it('cancelar una falla común sigue diciendo que no va a salir', async () => {
+    const { title } = await openFailedAs('provider_rejected');
+    const detail = await detailOf(title, 'TikTok');
+    fireEvent.click(await within(detail).findByRole('button', { name: 'Cancelar publicación' }));
+    expect(await screen.findByRole('alertdialog', { name: '¿Cancelar esta publicación?' })).toHaveTextContent('no va a salir en TikTok');
+  });
+
+  it('una página de la lista pasada del final vuelve atrás: no dice «No encontramos lo que buscabas»', async () => {
+    const asked: string[] = [];
+    server.use(
+      http.get('*/api/v1/scheduled-posts/', ({ request }) => {
+        asked.push(new URL(request.url).searchParams.get('page') ?? '');
+        return undefined;
+      }),
+    );
+    await open('vista=lista&pagina=7');
+    expect(within(await table()).getAllByRole('row').length).toBeGreaterThan(2);
+    // Straight to the first page (nothing says how long the list is), not one request per page on the way.
+    expect(new URLSearchParams(nav.get()).get('pagina')).toBeNull();
+    expect(asked.filter((page) => page !== '' && page !== '1')).toEqual(['7']);
+    expect(screen.queryByText(/No encontramos lo que buscabas/)).not.toBeInTheDocument();
+    expect(screen.queryByText('No hay publicaciones con estos filtros.')).not.toBeInTheDocument();
+  });
+
   it('una falla común sigue diciendo que el clip no se publicó', async () => {
     let title = '';
     await openWith((data) => {

@@ -14,8 +14,9 @@ post that failed), so it never goes in an email. What does go:
 - the notification's ``body``, which the events write without user text (how
   many clips, what was returned, with the same money texts as the bell);
 - for a ``render_finished`` with the reason ``Notification.CLIP_RENDER_FAILED``
-  (one clip's render that was returned whole), its own subject and text: it
-  does not say a render ended;
+  (one clip's render that was returned whole) or ``Notification.RENDER_FAILED``
+  (a render of the project that gave nothing and was returned whole), its own
+  subject and text: it does not say a render ended;
 - for ``post_failed``, its body is the API's `error_message` of the post
   (what happened, by its code, with the network's name); its ``reason`` (the
   code) picks the subject: "it may be out" never reads as "it failed";
@@ -101,6 +102,17 @@ def _content(notification):
             [
                 f'No pudimos renderizar un clip de un proyecto de tu espacio de trabajo en OneCreator. {detail}'.strip(),
                 'Abrí el proyecto para ver el clip y volver a intentarlo cuando quieras.',
+            ],
+            'Ver clips',
+            _project_path(notification, '/clips'),
+        )
+    if kind == Kind.RENDER_FINISHED and notification.reason == Notification.RENDER_FAILED:
+        # A render of the project that gave nothing: nothing new is ready.
+        return (
+            'No pudimos renderizar tu proyecto',
+            [
+                f'No pudimos renderizar un proyecto de tu espacio de trabajo en OneCreator. {detail}'.strip(),
+                'Abrí el proyecto para ver qué pasó y volver a intentarlo cuando quieras.',
             ],
             'Ver clips',
             _project_path(notification, '/clips'),

@@ -134,8 +134,10 @@ class RefundOfThisEventTests(EventHarness):
 
         self.committed(lambda: finalize_project_render(project.id))
 
+        # The second one gave nothing: it is not told as a render that ended.
         self.assertEqual(self.bodies(), [
-            'Parte del render falló. Te devolvimos 4,50 tokens.', 'Parte del render falló. Te devolvimos 5 tokens.',
+            'Parte del render falló. Te devolvimos 4,50 tokens.',
+            'No se pudo renderizar: no se generó ningún clip. Te devolvimos 5 tokens.',
         ])
 
     def test_a_retry_that_works_while_another_clip_is_still_failed_names_no_refund(self):

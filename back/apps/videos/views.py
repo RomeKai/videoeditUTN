@@ -266,7 +266,9 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
         Deletes the project, never with tokens still reserved: while it may
         render or process, or with a creation or render reservation RESERVED,
         it is a 409 (views_clips.project_delete_decision). Nothing would settle
-        that reservation once its project is gone. A project stuck for good
+        that reservation once its project is gone. Nor while a post of one of
+        its clips is being uploaded: 409 ``post_processing``, as deleting that
+        clip. A project stuck for good
         (no worker, nothing for RENDER_STUCK_AFTER_SECONDS, nothing delivered)
         gets its open reservations returned, in the same transaction, and goes.
         Nothing charged comes back.

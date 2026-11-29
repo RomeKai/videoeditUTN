@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { LoginRequest, RegisterRequest, RegisterResponse } from './auth';
+import { UserRef } from './common';
 import { ALL_ENDPOINTS, CONTRACT } from './index';
+import { Me, UpdateMeRequest } from './users';
+import { InvitationPreview, InviteRequest, Member } from './workspaces';
 
 describe('contrato', () => {
   it('no repite ids ni método + ruta', () => {
@@ -37,5 +41,31 @@ describe('contrato', () => {
       'notifications',
       'system',
     ]);
+  });
+});
+
+describe('emails que el backend acepta y zod no', () => {
+  // Django's EmailValidator stores both; zod's `.email()` rejects them.
+  const STORED = ['a#b@evil.com', 'ana@correo.xn--p1ai'];
+
+  it.each(STORED)('una respuesta con «%s» no rompe Miembros, /me ni la invitación', (email) => {
+    expect(Member.shape.email.safeParse(email).success).toBe(true);
+    expect(Me.shape.email.safeParse(email).success).toBe(true);
+    expect(Me.shape.pending_email.safeParse(email).success).toBe(true);
+    expect(InvitationPreview.shape.email.safeParse(email).success).toBe(true);
+    expect(RegisterResponse.shape.email.safeParse(email).success).toBe(true);
+    expect(UserRef.shape.email.safeParse(email).success).toBe(true);
+  });
+
+  it('una respuesta sin email sigue siendo un error de contrato', () => {
+    expect(Member.shape.email.safeParse('').success).toBe(false);
+    expect(Me.shape.email.safeParse(null).success).toBe(false);
+  });
+
+  it('lo que la persona escribe se sigue revisando: los pedidos piden un email', () => {
+    expect(LoginRequest.safeParse({ email: 'a#b@evil.com', password: 'x' }).success).toBe(false);
+    expect(RegisterRequest.shape.email.safeParse('no es un email').success).toBe(false);
+    expect(UpdateMeRequest.safeParse({ email: 'no es un email' }).success).toBe(false);
+    expect(InviteRequest.safeParse({ emails: ['no es un email'], role: 'editor' }).success).toBe(false);
   });
 });
