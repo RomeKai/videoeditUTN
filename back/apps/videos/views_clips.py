@@ -821,8 +821,17 @@ class ProjectRerenderView(_WorkspaceScoped):
         )
         validator.is_valid(raise_exception=True)
         style = {key: value for key, value in validator.validated_data.items() if key in accepted}
-        rendered_changes = [key for key in RERENDER_FIELDS if key in style and getattr(project, key) != style[key]]
-        if any(key in style for key in RERENDER_SAVED_FIELDS) and not rendered_changes:
+        # As the render reads them (VideoProject.render_style_value): #ff2d55 for #FF2D55 is no change.
+        current = project.render_style()
+        rendered_changes = [
+            key for key in RERENDER_FIELDS
+            if key in style and VideoProject.render_style_value(key, style[key]) != current[key]
+        ]
+        if any(key in style for key in RERENDER_SAVED_FIELDS) and not rendered_changes and not any(
+            # A style saved without rendering (the project's PATCH): this render does change the clips.
+            clip.style_outdated(current)
+            for clip in VideoClip.objects.filter(project_id=project.pk, status__in=_DELIVERED)
+        ):
             return _error(400, BRAND_KIT_NOT_RENDERED, 'brand_kit_not_rendered')
 
         def pick(locked):

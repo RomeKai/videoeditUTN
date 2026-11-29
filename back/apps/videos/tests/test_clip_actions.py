@@ -1052,7 +1052,7 @@ class RerenderTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
         self.assertEqual(project.render_layout, "trending")
         # What the render passes to the layout (VideoProject.layout_options).
         self.assertEqual(project.layout_options(), {
-            "pip_corner": "top-left", "trending_color": "#00ff80", "trending_text": "Lo que nadie te cuenta",
+            "pip_corner": "top-left", "trending_color": "#00FF80", "trending_text": "Lo que nadie te cuenta",
         })
 
     def test_invalid_options_of_the_layout_are_a_400_on_the_field_and_reserve_nothing(self):

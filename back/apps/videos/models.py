@@ -1,4 +1,5 @@
-﻿import uuid
+﻿import re
+import uuid
 from django.db import models
 from django.conf import settings
 from django.core.validators import RegexValidator
@@ -25,6 +26,20 @@ def kit_logo_path(instance, filename):
 
 def kit_video_path(instance, filename):
     return _kit_file_path('assets/videos', instance, filename)
+
+
+_HEX_COLOR = re.compile(r'#[0-9a-fA-F]{3,8}')
+
+
+def normalize_color(value):
+    """
+    A hexadecimal color in capitals (``#ff2d55`` → ``#FF2D55``), as the
+    defaults are written: the same color is then the same text, whoever
+    compares it. Anything else (a color name, not a string) stays as it is.
+    """
+    if isinstance(value, str) and _HEX_COLOR.fullmatch(value.strip()):
+        return value.strip().upper()
+    return value
 
 
 class BrandKit(models.Model):
@@ -227,6 +242,36 @@ class VideoProject(models.Model):
     def __str__(self):
         return f"{self.title} ({self.workspace.name})"
 
+    # What a render reads from the project besides the clip's trim: the style
+    # (the fields of a rerender, views_clips.RERENDER_FIELDS) and the framing.
+    # The resolution is not here: it was priced at creation and never changes.
+    RENDER_STYLE_FIELDS = (
+        'editing_style', 'render_layout', 'pip_corner', 'trending_color', 'trending_text', 'aspect_ratio',
+        'add_subtitles', 'subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment',
+        'use_facetracking', 'remove_silences',
+        'gameplay_position', 'camera_selection_position', 'manual_camera_x', 'manual_camera_y', 'manual_camera_zoom',
+    )
+    COLOR_FIELDS = ('trending_color', 'subtitle_color')
+
+    @classmethod
+    def render_style_value(cls, name, value):
+        """
+        ``value`` of the field ``name`` as it is compared: a color whatever its
+        case, an aspect ratio under its current name. Two values that give the
+        same video are then equal.
+        """
+        if name in cls.COLOR_FIELDS:
+            return normalize_color(value)
+        if name == 'aspect_ratio':
+            from .services.ai.contracts import LEGACY_ASPECT_RATIOS
+
+            return LEGACY_ASPECT_RATIOS.get(value, value)
+        return value
+
+    def render_style(self):
+        """The style a render of this project reads now (RENDER_STYLE_FIELDS), as it is compared."""
+        return {name: self.render_style_value(name, getattr(self, name)) for name in self.RENDER_STYLE_FIELDS}
+
     def layout_options(self):
         """The options of one layout only (CORE-03), as get_layout_strategy takes them."""
         return {
@@ -265,6 +310,21 @@ class VideoClip(models.Model):
     # None: a file rendered before these columns, whose trim is taken as the saved one.
     rendered_start_time = models.FloatField(null=True, blank=True, editable=False)
     rendered_end_time = models.FloatField(null=True, blank=True, editable=False)
+    # The style of the file in s3_object_key (VideoProject.render_style()), written with
+    # it like the trim. A PATCH of the project that changes the style without rendering
+    # leaves it as it was: the project then reads render_outdated (VideoProjectSerializer).
+    # None: no file, or one rendered before this column; the PATCH that first changes the
+    # style writes the style it had (VideoProjectSerializer.update).
+    rendered_style = models.JSONField(null=True, blank=True, editable=False)
+
+    def style_outdated(self, style):
+        """True when this clip's file was rendered with another style than ``style`` (a project's render_style())."""
+        if not self.s3_object_key or not isinstance(self.rendered_style, dict):
+            return False
+        return any(
+            VideoProject.render_style_value(name, self.rendered_style[name]) != value
+            for name, value in style.items() if name in self.rendered_style
+        )
 
     virality_score = models.IntegerField(default=0)
     ai_reasoning = models.TextField(blank=True)

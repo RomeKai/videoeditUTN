@@ -327,6 +327,10 @@ La migración `0026_recorte_renderizado` agrega `VideoClip.rendered_start_time` 
 - **`migrate` antes que los workers nuevos.** En `docker-compose.prod.yml` solo `web` corre `migrate`, y `worker` y `beat` arrancan con el código nuevo al mismo tiempo. Hasta que se aplica `0026`, toda tarea que lee un `VideoClip` (el render, el texto con IA, la publicación) falla porque las columnas no existen. Hay que correr `migrate` (por ejemplo `docker compose run --rm web python manage.py migrate --noinput`) antes de levantar los workers nuevos.
 - Un worker de render de la versión anterior no escribe las columnas. Si renderiza un clip que un worker nuevo ya había renderizado, quedan las del render anterior y el clip se lee como desactualizado (`clip_render_outdated`) hasta el próximo render: nunca sale un corte viejo como si fuera el nuevo.
 
+### Nota de deploy (estilo renderizado)
+
+La migración `0028_estilo_renderizado` agrega `VideoClip.rendered_style`, nula, igual que la `0026`: no reescribe la tabla, y un worker de la versión anterior que guarda un render sin ella la deja como estaba. Los clips que ya existen quedan en nulo y no cuentan como desactualizados ([06](06-render-caras-y-hablante.md#estilo-guardado-sin-renderizar)).
+
 ### Nota de deploy (texto vaciado por el usuario)
 
 La migración `0027_texto_vaciado_por_el_usuario` agrega `ScheduledPost.caption_cleared` y `hashtags_cleared`, booleanos con `db_default=False`: en PostgreSQL un `ADD COLUMN` con un default constante no reescribe la tabla, y un worker de la versión anterior inserta posts sin ellas.

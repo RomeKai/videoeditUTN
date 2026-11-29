@@ -187,6 +187,14 @@ export const Clip = z.object({
    * falls back to "a draft of a project that is rendering".
    */
   render_queued: z.boolean().optional(),
+  /**
+   * True for a `completed` or `published` clip whose file was rendered with another style than the one
+   * the project has now: a PATCH of the project changed what the render reads (layout, subtitles,
+   * framing) and the clip was not rendered again. Read-only (VideoClipSerializer.get_style_outdated).
+   * The web app never sends those fields in a PATCH (UpdateProjectRequest), so it only sees `true` in a
+   * project changed through the API. Optional for backends from before it existed.
+   */
+  style_outdated: z.boolean().optional(),
   /** Proposed (gap 11): why the render failed (class name). The retry is paid whatever the reason (clips.retry). */
   error_code: z.string().nullable().optional(),
   /**
@@ -336,6 +344,12 @@ export const Project = z.object({
    * `thumbnail_url`), null when no clip has a thumbnail. Optional for backends from before it existed.
    */
   thumbnail_url: z.string().url().nullable().optional(),
+  /**
+   * True when a delivered clip does not have the saved style yet (its `style_outdated`): «Los clips no
+   * tienen todavía estos cambios». `rerender` (or the clip's `render`) applies them. Read-only
+   * (VideoProjectSerializer.render_outdated). Optional for backends from before it existed.
+   */
+  render_outdated: z.boolean().optional(),
   /** Who created the project (no email); null when that user is gone. Optional for older backends. */
   uploaded_by_detail: UserRef.nullable().optional(),
   /** Null when the project has no creation reservation. Optional for older backends. */
@@ -677,7 +691,7 @@ export const getProject = defineEndpoint({
   backend: {
     status: 'partial',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.retrieve + VideoProjectSerializer',
-    note: 'Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas). Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura.',
+    note: 'Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas). Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. `render_outdated` (y `style_outdated` en cada clip) avisa que un PATCH por la API cambió el estilo sin renderizar: los clips entregados todavía tienen el anterior.',
   },
   screens: ['D1', 'D1e', 'D1f', 'D3', 'D4', 'D5'],
 });
@@ -703,7 +717,7 @@ export const updateProject = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update',
-    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver el 409 ni ese 400 del video. El brand kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: cambiarlo no vuelve a renderizar nada.',
+    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver el 409 ni ese 400 del video. El brand kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: cambiarlo no vuelve a renderizar nada. Un PATCH por la API que cambia lo que lee el render (layout, subtítulos, encuadre) tampoco renderiza: la respuesta trae `render_outdated: true` y cada clip entregado `style_outdated: true` hasta que se rendericen. Los colores se guardan en mayúsculas (`#ff2d55` → `#FF2D55`). El cuerpo puede pesar hasta 5 MB (413 `request_too_large`), como cualquier pedido sin archivo.',
   },
   screens: ['B2', 'D1', 'D5'],
 });
