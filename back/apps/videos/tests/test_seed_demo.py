@@ -779,7 +779,15 @@ class TestExampleProjects:
         shown = next(row for row in finished['clips'] if row['id'] == str(clip.pk))
         assert shown['preview_url'] == 'http://testserver/media/demo/clips/clip-1.mp4'
         assert shown['thumbnail_url'] == 'http://testserver/media/demo/clips/clip-1.jpg'
-        assert finished['thumbnail_url'] == 'http://testserver/media/demo/clips/clip-1.jpg'
+        # The project's thumbnail is the one of the first clip the response lists that has one. The
+        # API does not order a project's clips (VideoClip has no ordering and the list prefetches them
+        # as the database returns them), and the seed rewrites both rows after creating them, so
+        # which of the two comes first is not fixed: asking for clip 1's failed now and then.
+        first = next(row for row in finished['clips'] if row['thumbnail_url'])
+        assert finished['thumbnail_url'] == first['thumbnail_url']
+        assert {row['thumbnail_url'] for row in finished['clips']} == {
+            f'http://testserver/media/demo/clips/clip-{number}.jpg' for number in (1, 2)
+        }
 
     def test_is_idempotent_and_reset_makes_them_again(self):
         with patch(FFMPEG, side_effect=fake_ffmpeg) as ffmpeg:
