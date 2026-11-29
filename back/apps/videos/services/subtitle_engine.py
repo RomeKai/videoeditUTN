@@ -30,11 +30,12 @@ MIN_FONT_PX = 8
 
 @dataclass(frozen=True)
 class SubtitleLayout:
-    """How one subtitle is drawn: its lines (joined with "\\n"), font size and block height in px."""
+    """How one subtitle is drawn: its lines (joined with "\\n"), font size, block height and outline in px."""
     text: str
     font_size: int
     lines: int
     height: int
+    stroke_width: int = 1
 
 
 @lru_cache(maxsize=128)
@@ -117,7 +118,7 @@ def layout_at(
     height = _block_height(font, len(lines), stroke_width, interline, draw)
     if not smallest and (height > max_height or not fits(wrapped)):
         return None
-    return SubtitleLayout(text=wrapped, font_size=size, lines=len(lines), height=height)
+    return SubtitleLayout(text=wrapped, font_size=size, lines=len(lines), height=height, stroke_width=stroke_width)
 
 
 def fit_subtitle(
@@ -129,6 +130,7 @@ def fit_subtitle(
     stroke_width: int = 1,
     interline: int = INTERLINE,
     min_font_size: int = MIN_FONT_PX,
+    stroke_ratio: Optional[float] = None,
 ) -> SubtitleLayout:
     """
     Lays out one subtitle inside a box of ``max_width`` x ``max_height`` px. The text wraps on
@@ -136,6 +138,10 @@ def fit_subtitle(
     than it, the font shrinks to the largest size at which they fit. A text that already fits
     keeps its size and wraps as before. A word that does not fit even at ``min_font_size`` is
     split (never in practice).
+
+    With ``stroke_ratio`` the outline is that share of the font size it is drawn at (at least
+    1 px) instead of ``stroke_width``: a font that shrinks keeps its outline in proportion (a
+    brand kit's), and is measured with it. The layout says which one it used.
 
     The size is binary-searched: a smaller font never needs more lines, so every size below one
     that fits fits too. Stepping down 1 px at a time wrapped every word again at each step, and a
@@ -149,7 +155,9 @@ def fit_subtitle(
     def at(candidate):
         if candidate not in found:
             found[candidate] = layout_at(
-                words, font_path, candidate, max_width, max_height, stroke_width, interline, min_size,
+                words, font_path, candidate, max_width, max_height,
+                stroke_width if stroke_ratio is None else max(1, int(round(candidate * stroke_ratio))),
+                interline, min_size,
             )
         return found[candidate]
 
@@ -185,6 +193,10 @@ class StyleConfig(BaseModel):
     primary_color: str = Field(default="white")
     stroke_color: str = Field(default="black")
     stroke_width: float = Field(default=1.5, ge=0.0)
+    # With it, the outline is this share of the size each text is drawn at (at least 1 px)
+    # instead of stroke_width: the outline of a brand kit, which has to show its color at any
+    # resolution without covering a text that shrank (fit_subtitle).
+    stroke_ratio: Optional[float] = Field(default=None, ge=0.0, le=0.2)
     y_position_percent: float = Field(default=0.65, description="Vertical position as percentage of height (0.0 to 1.0)")
 
     @field_validator("font_size_percent", "y_position_percent")
@@ -270,6 +282,7 @@ class SubtitleEngine:
                     segment.text.strip(), self.style.font_path, font_size,
                     max_width=max_clip_width, max_height=bottom_limit - y_pos,
                     stroke_width=stroke_width, interline=INTERLINE, min_font_size=min_font_size,
+                    stroke_ratio=self.style.stroke_ratio,
                 )
                 # The text comes already wrapped, and the height is the whole block's: drawn from
                 # the top, the last line keeps its descenders (TextClip's own height cut them).
@@ -281,7 +294,7 @@ class SubtitleEngine:
                     font_size=layout.font_size,
                     color=self.style.primary_color,
                     stroke_color=self.style.stroke_color,
-                    stroke_width=stroke_width,
+                    stroke_width=layout.stroke_width,
                     method='label',
                     size=(max_clip_width, layout.height),
                     text_align="center",
