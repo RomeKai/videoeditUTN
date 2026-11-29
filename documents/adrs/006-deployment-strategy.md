@@ -102,7 +102,7 @@ Archivo: [`docker-compose.prod.yml`](../../docker-compose.prod.yml). Secretos en
 **Qué agrega la PoC** (`docker-compose.prod.yml`):
 
 - gunicorn en lugar de `runserver`, sin bind mounts del código;
-- migraciones al arrancar `web`, restart automático y healthchecks de db y redis;
+- migraciones y `collectstatic` al arrancar `web`, restart automático y healthchecks de db y redis;
 - servicio `beat`: sin él no corre `CELERY_BEAT_SCHEDULE`;
 - `CACHE_REDIS_URL` en web, worker y beat: la cache compartida que hace del lock de cada publicación uno solo;
 - la API publicada solo en `127.0.0.1`, detrás del reverse proxy.
@@ -115,7 +115,7 @@ cp back/.env.example back/.env.prod   # SECRET_KEY, ALLOWED_HOSTS, R2, keys de I
 export POSTGRES_PASSWORD=<una-clave>
 docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml ps          # db y redis healthy, web/worker/beat up
-curl -fsS -o /dev/null -H "Host: localhost" http://127.0.0.1:8000/admin/login/ && echo OK
+curl -fsS -o /dev/null -H "Host: localhost" -H "X-Forwarded-Proto: https" http://127.0.0.1:8000/admin/login/ && echo OK
 docker compose -f docker-compose.prod.yml logs worker | grep "ready"
 ```
 
@@ -123,14 +123,25 @@ docker compose -f docker-compose.prod.yml logs worker | grep "ready"
 
 **Estado:** la configuración se validó con `docker compose config`. Falta correr la PoC de punta a punta en una máquina con Docker y acceso a internet; el resultado se anota acá.
 
+### CD (INFRA-03)
+
+[`.github/workflows/cd.yml`](../../.github/workflows/cd.yml) corre en cada push a `dev` y a `main`:
+
+1. Construye los targets `web` y `worker` y los publica en GHCR (`ghcr.io/<owner>/onecreator-web` y `-worker`) con el tag `sha-<commit>`.
+2. Despliega con [`deploy/deploy.sh`](../../deploy/deploy.sh) por SSH: `dev` en el environment `staging` y `main` en `production`, que espera la aprobación de sus reviewers.
+3. El script hace pull, `up -d --no-build`, un smoke test contra `/api/v1/status/` y, si falla, vuelve a las imágenes del último deploy bueno. Las migraciones no se revierten: tienen que ser compatibles con la versión anterior.
+
+Cada environment es un directorio del VPS (`/opt/onecreator/staging`, `/opt/onecreator/production`) con su `.env` de Compose y su `back/.env.prod`. Sin los secrets `DEPLOY_*` el job publica las imágenes y saltea el deploy. Preparación del VPS, de GitHub y rollback manual: [runbook de deploy](../runbooks/deploy-vps.md).
+
 ### Pendientes para pasar a `accepted`
 
 - [ ] Correr la PoC y anotar el resultado (tiempos de build, RAM en reposo de `web` y `worker`).
-- [ ] Hardening de `prod.py`: activar `SECURE_SSL_REDIRECT`, cookies seguras y HSTS detrás del proxy, y WhiteNoise para los estáticos del admin y de la documentación de la API.
+- [x] Hardening de `prod.py`: `SECURE_SSL_REDIRECT`, cookies seguras y HSTS (por env, arranca en 0) detrás del proxy, y WhiteNoise para los estáticos del admin y de la documentación de la API (INFRA-03).
 - [ ] Dejar `/admin/` fuera de la red pública en el reverse proxy: solo las IPs del equipo, una VPN o un túnel SSH. Su login tiene los mismos límites de intentos que el de la API (`AdminLoginForm`), pero es la puerta de las cuentas staff y sigue andando en mantenimiento.
 - [ ] Reemplazar los placeholders `back/docker/nginx.conf` y `supervisor.conf` (o borrarlos si se usa Caddy en el host). El proxy que quede deja pasar por ruta lo mismo que el backend: `MAX_UPLOAD_BYTES` más 1 MB en las subidas del video (`client_max_body_size 2049m` en nginx), 113 MB en los brand kits y `MAX_REQUEST_BYTES` (5 MB) en lo demás. Con workers sync y `--timeout 120`, gunicorn necesita recibir el cuerpo entero de golpe: nginx lo guarda antes de pasarlo, Caddy no. Con Caddy, workers `gthread` o un gunicorn aparte con un timeout largo para las rutas de subida (ver `docker-compose.prod.yml`).
 - [ ] Retirar Whisper/PyTorch de la imagen (AICORE-10, #44) para achicar la imagen y la RAM del worker.
-- [ ] Workflow de CD (INFRA-03, #33): build de imágenes, push a GHCR y deploy por SSH a staging (`dev`) y producción (`main`, con aprobación).
+- [x] Workflow de CD (INFRA-03, #33): build de imágenes, push a GHCR y deploy por SSH a staging (`dev`) y producción (`main`, con aprobación). Ver la sección CD.
+- [ ] Crear el VPS, los environments `staging` y `production` y sus secrets, y hacer el primer deploy ([runbook](../runbooks/deploy-vps.md), secciones 2 a 4).
 
 ### Recomendación preliminar original (2026-09, reemplazada)
 
@@ -142,6 +153,7 @@ docker compose -f docker-compose.prod.yml logs worker | grep "ready"
 
 - [docker-compose.yml actual](../../docker-compose.yml)
 - [docker-compose.prod.yml (PoC)](../../docker-compose.prod.yml)
+- [Workflow de CD](../../.github/workflows/cd.yml) y [runbook de deploy](../runbooks/deploy-vps.md)
 - [Dockerfile](../../back/Dockerfile)
 - [Fly.io GPU Machines](https://fly.io/docs/gpus/)
 - [Railway](https://railway.app/)

@@ -174,6 +174,49 @@ def test_another_email_backend_does_not_need_an_smtp_host():
     assert result.returncode == 0, result.stderr
 
 
+HARDENING = (
+    "print(settings.SECURE_SSL_REDIRECT, settings.SESSION_COOKIE_SECURE, settings.CSRF_COOKIE_SECURE, "
+    "settings.SECURE_HSTS_SECONDS, settings.SECURE_PROXY_SSL_HEADER[0])"
+)
+
+
+def test_production_forces_https_behind_the_proxy():
+    result = _load_prod(HARDENING, TRUST_X_FORWARDED_PROTO="True")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["True", "True", "True", "0", "HTTP_X_FORWARDED_PROTO"]
+
+
+def test_production_https_settings_come_from_the_environment():
+    result = _load_prod(
+        HARDENING,
+        SECURE_SSL_REDIRECT="False",
+        SESSION_COOKIE_SECURE="False",
+        CSRF_COOKIE_SECURE="False",
+        SECURE_HSTS_SECONDS="31536000",
+        TRUST_X_FORWARDED_PROTO="True",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["False", "False", "False", "31536000", "HTTP_X_FORWARDED_PROTO"]
+
+
+def test_production_serves_static_files_with_whitenoise():
+    result = _load_prod(
+        "m = settings.MIDDLEWARE; "
+        "print(m[m.index('django.middleware.security.SecurityMiddleware') + 1]); "
+        "print(settings.STORAGES['staticfiles']['BACKEND']); "
+        "print(settings.STORAGES['default']['BACKEND'])"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == [
+        "whitenoise.middleware.WhiteNoiseMiddleware",
+        "whitenoise.storage.CompressedManifestStaticFilesStorage",
+        "django.core.files.storage.FileSystemStorage",
+    ]
+
+
 def test_another_ayrshare_base_url_comes_from_the_environment():
     """Ensayo 5: a stand-in of Ayrshare for a rehearsal, over https in production."""
     result = _load_prod(AYRSHARE_BASE_URL="https://ayrshare-falso.example.com/api/")
