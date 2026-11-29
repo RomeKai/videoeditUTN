@@ -21,8 +21,10 @@ pricing page nor the price relative to the current plan:
   payment waiting for its checkout. A checkout nobody pays stops capping
   the seats once PAYMENTS_CHECKOUT_TTL_SECONDS pass, as Planes stops
   showing it (waiting_plan_payment, one rule for both), and the beat task
-  rejects it (payments.expire_checkouts); choosing that same plan again past
-  it opens a new checkout instead of handing out the expired one.
+  rejects it (payments.expire_checkouts); giving a seat rejects it first
+  (reject_lapsed_plan_payment), so paying it late never applies a plan the
+  members no longer fit. Choosing that same plan again past it opens a new
+  checkout instead of handing out the expired one.
 - «Seguir con …» in Planes only ever cancels (cancel_pending_change): it
   names what the screen showed (the current plan, the plan payment, the
   scheduled downgrade) and changes nothing when the workspace moved on
@@ -55,8 +57,8 @@ from apps.users.seats import seats_used
 from ..models import Payment, SubscriptionPlan
 from .payment_providers import require_payment_provider
 from .payments import (
-    CHECKOUT_EXPIRED, checkout_expires_at, checkout_is_expired, checkout_is_stale, close_checkout, fail_stale_checkout,
-    lock_workspace, open_checkout, settle_payment,
+    CHECKOUT_EXPIRED, checkout_expires_at, checkout_is_expired, checkout_is_stale, close_checkout, expire_checkout,
+    fail_stale_checkout, lock_workspace, open_checkout, settle_payment,
 )
 from .plan_periods import PLAN_FIELDS, is_paid, paid_period_end, price_of, switch_plan
 from .plans import get_default_plan_id
@@ -174,9 +176,9 @@ def waiting_plan_payment(workspace, now=None):
     request or the beat task rejects it). One rule for Planes
     (pending_plan_payment) and for the seats it caps (apps.users.seats.seat_limit),
     so inviting is never refused for a payment Planes does not offer to cancel.
-    Until the beat task rejects one left out, a confirmation still applies
-    its plan (settle_payment), and a member who came in meanwhile keeps the
-    seat (subscription.over_member_limit).
+    A payment left out still waits for the beat task, and a confirmation would
+    still apply its plan: where seats are given, reject_lapsed_plan_payment
+    rejects it first.
     """
     payment = (
         Payment.objects.filter(workspace=workspace, status=Payment.Status.PENDING, plan__isnull=False)
@@ -186,6 +188,32 @@ def waiting_plan_payment(workspace, now=None):
     if payment is None or not _shown(payment, now):
         return None
     return payment
+
+
+def reject_lapsed_plan_payment(workspace, now=None):
+    """
+    Where seats are given (apps.users.seats.check_seat_limit and
+    check_seat_for_accept): the pending plan payment that waiting_plan_payment
+    leaves out, because its checkout expired or its provider call was lost,
+    is rejected now, as the beat task would (expire_checkout,
+    fail_stale_checkout: the workspace row first, then the payment's, decided
+    again locked). Its seats stopped counting, so a confirmation that arrives
+    later must not apply a plan with fewer seats than were given meanwhile:
+    it is a late payment (``payment.late_paid``). The checkout is closed once
+    the caller's transaction commits; if it rolls back, the payment is still
+    pending and the beat task decides it. Returns the payment rejected, or None.
+    """
+    payment = Payment.objects.filter(workspace=workspace, status=Payment.Status.PENDING, plan__isnull=False).first()
+    if payment is None or _shown(payment, now):
+        return None
+    if checkout_is_expired(payment, now):
+        settled, rejected = expire_checkout(payment, now, close_on_commit=True)
+    else:
+        settled, rejected = fail_stale_checkout(payment, now, close_on_commit=True)
+    if rejected:
+        logger.info('subscription.lapsed_payment_rejected workspace=%s payment=%s', workspace.pk, settled.pk)
+        return settled
+    return None
 
 
 def pending_plan_payment(workspace, now=None):
