@@ -243,6 +243,18 @@ REST_FRAMEWORK = {
     'NUM_PROXIES': env.int('NUM_PROXIES', default=0),
 }
 
+# Behind a proxy that terminates TLS, Django only sees plain http: the absolute
+# URLs it builds from the request (the /media/ files with USE_R2=False, the
+# downloads, DRF's `next` links) come out http:// on an https page, and the
+# browser blocks them. True trusts X-Forwarded-Proto: a request that says
+# "https" counts as secure (request.is_secure(), build_absolute_uri()). Only
+# behind a proxy that sets that header on every request and never passes the
+# client's own (docker-compose.cloud.yml: Caddy, then the demo's nginx). Off by
+# default, in every settings module: any client can send the header.
+TRUST_X_FORWARDED_PROTO = env.bool('TRUST_X_FORWARDED_PROTO', default=False)
+if TRUST_X_FORWARDED_PROTO:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
 # Failed logins of one account (apps.users.throttles.LoginFailureGuard): only
 # failures count and a successful login clears them. "<count>/<window>", the
 # window with an optional count in front ("10/15m" = 10 every 15 minutes).

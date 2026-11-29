@@ -147,6 +147,19 @@ def test_production_needs_num_proxies():
     assert "ImproperlyConfigured: NUM_PROXIES is required in production" in result.stderr
 
 
+def test_production_trusts_x_forwarded_proto_only_when_asked():
+    """TRUST_X_FORWARDED_PROTO (base.py) is opt-in in production too: without it nothing changes."""
+    script = "print(settings.SECURE_PROXY_SSL_HEADER)"
+
+    off = _load_prod(script, TRUST_X_FORWARDED_PROTO=None)
+    on = _load_prod(script, TRUST_X_FORWARDED_PROTO="True")
+
+    assert off.returncode == 0, off.stderr
+    assert off.stdout.strip() == "None"
+    assert on.returncode == 0, on.stderr
+    assert on.stdout.strip() == "('HTTP_X_FORWARDED_PROTO', 'https')"
+
+
 @pytest.mark.parametrize("missing", ["FRONTEND_URL", "DEFAULT_FROM_EMAIL", "EMAIL_HOST"])
 def test_production_needs_the_email_settings(missing):
     result = _load_prod(**{missing: None})
