@@ -102,8 +102,8 @@ def _mark_unusable(kit, flag, field_file):
 
     A mark only goes away with a new upload, so it is only set on what is certain whatever
     the worker, the disk or the storage are doing (_Unusable): a logo over the size cap by
-    its header, a whole file PIL does not know as an image, a whole file that is not a
-    font. Anything else (a file that is not there, which is also what a worker without the
+    its header, a whole file PIL does not know as an image or cannot decode, a whole file
+    that does not start as a font. Anything else (a file that is not there, which is also what a worker without the
     media mount sees; a read cut short; no disk; no memory) leaves the kit as it was.
     """
     from apps.videos.models import BrandKit
@@ -114,6 +114,15 @@ def _mark_unusable(kit, flag, field_file):
         BrandKit.objects.filter(pk=kit.pk, **{field: field_file.name}).update(**{flag: True})
     except Exception as exc:
         logger.warning("render.kit_flag_not_saved brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)
+
+
+_FONT_MAGIC = (b'\x00\x01\x00\x00', b'OTTO', b'true', b'ttcf', b'wOFF', b'wOF2')
+
+
+def _starts_as_a_font(path):
+    """True when the file begins as a TrueType, OpenType, collection or WOFF font does."""
+    with open(path, 'rb') as source:
+        return source.read(4) in _FONT_MAGIC
 
 
 def _read_whole(field_file):
@@ -149,8 +158,11 @@ def kit_font(kit, project=None):
             whole = os.path.getsize(path) == kit.primary_font.storage.size(kit.primary_font.name)
             try:
                 ImageFont.truetype(path, 24).getbbox("Ag")
-            except OSError as exc:  # what FreeType raises for a file that is not a font
-                if whole:
+            except OSError as exc:
+                # FreeType raises the same for a file that is not a font and for a worker out
+                # of file descriptors. Only a whole file that does not even start as a font
+                # is one for certain.
+                if whole and not _starts_as_a_font(path):
                     raise _Unusable(type(exc).__name__) from exc
                 raise
         except _Unusable as exc:
@@ -269,7 +281,15 @@ def load_logo(kit, project=None):
             raise _Unusable(type(exc).__name__) from exc
         if logo_too_large(*image.size):
             raise _Unusable("too_large")
-        image.load()
+        try:
+            image.load()
+        except MemoryError:
+            raise  # this worker, this time
+        except Exception as exc:
+            _reraise_time_limit(exc)
+            # Every byte of the file is in memory (_read_whole) and it does not decode: a valid
+            # header over pixel data cut short or corrupt. It never will.
+            raise _Unusable(type(exc).__name__) from exc
         return _as_rgba(image)
     except _Unusable as exc:
         logger.warning("render.kit_logo_unusable brand_kit_id=%s error=%s", kit.pk, exc)

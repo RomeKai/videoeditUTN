@@ -736,15 +736,11 @@ class RenderWithAKitTests(ClaimHarness, TestCase):
             opened = real_open(storage, name, *args, **kwargs)
             return io.BytesIO(opened.read()[:40]) if name == logo_name else opened
 
-        def truncated_image(*args, **kwargs):
-            raise OSError("image file is truncated (12 bytes not processed)")
-
         cases = {
             "storage down": ("django.core.files.storage.Storage.open", only_the_logo(ConnectionError("down")), {"autospec": True}),
             "no media mount": ("django.core.files.storage.Storage.open", only_the_logo(FileNotFoundError(logo_name)), {"autospec": True}),
             "read cut short": ("django.core.files.storage.Storage.open", cut_short, {"autospec": True}),
             "no memory": ("PIL.ImageFile.ImageFile.load", MemoryError(), {}),
-            "truncated decode": ("PIL.ImageFile.ImageFile.load", truncated_image, {}),
             "size unknown": ("django.core.files.storage.FileSystemStorage.size", OSError("stat failed"), {}),
         }
         del real_size
@@ -752,6 +748,48 @@ class RenderWithAKitTests(ClaimHarness, TestCase):
             with self.subTest(case=name):
                 clip, logs = self.render_failing(target, side_effect, **kwargs)
                 self.assert_not_marked_and_drawn_next_time(clip, logs, "kit_logo")
+
+    def truncated_jpeg(self):
+        """A valid JPEG cut to a third: its header reads (size, format), its pixels do not."""
+        whole = io.BytesIO()
+        Image.effect_noise((400, 300), 80).convert("RGB").save(whole, format="JPEG", quality=95)
+        data = whole.getvalue()[:len(whole.getvalue()) // 3]
+        self.assertEqual(Image.open(io.BytesIO(data)).size, (400, 300))
+        return data
+
+    def test_a_stored_logo_that_does_not_decode_is_marked_and_not_asked_of_the_clips(self):
+        """
+        Fifth review of #230: a logo with a valid header and its pixel data cut short was
+        never drawn and never marked: every render left the clip outdated, with nothing on
+        the screen saying «subilo de nuevo». Read whole, a decode that fails is for good.
+        """
+        with open(self.kit.watermark_logo.path, "wb") as target:
+            target.write(self.truncated_jpeg())
+        logger = "apps.videos.services.brand_kit_render"
+
+        first = self.make_clip()
+        with self.assertLogs(logger, level="WARNING") as logs:
+            frame = self.render(first)
+
+        self.assertTrue(any("render.kit_logo_unusable" in line for line in logs.output), logs.output)
+        self.assertEqual(count(frame, LOGO_RED), 0)
+        self.kit.refresh_from_db()
+        self.assertEqual((self.kit.logo_unusable, self.kit.font_unusable), (True, False))
+        project = VideoProject.objects.get(pk=first.project_id)
+        self.assertEqual(first.rendered_style["kit_logo"], "")
+        self.assertEqual(first.rendered_style["kit_font"], self.kit.primary_font.name)  # the font was drawn
+        self.assertFalse(first.style_outdated(project.render_style()))
+        second = self.make_clip()
+        with self.assertNoLogs(logger, level="WARNING"):
+            self.render(second)
+        self.assertFalse(second.style_outdated(VideoProject.objects.get(pk=first.project_id).render_style()))
+
+    def test_a_font_that_starts_as_one_is_not_marked_when_freetype_refuses_it(self):
+        """FreeType raises the same OSError for a worker out of file descriptors: only a bad start is a verdict."""
+        clip, logs = self.render_failing(
+            "apps.videos.services.brand_kit_render.ImageFont.truetype", OSError("cannot open resource"),
+        )
+        self.assert_not_marked_and_drawn_next_time(clip, logs, "kit_font")
 
     def test_a_healthy_font_is_never_marked_for_what_happened_to_one_render(self):
         from django.core.files.storage import Storage
@@ -1179,6 +1217,21 @@ class KitMoneyTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
         self.assertEqual(response.data["watermark_logo"][0].code, "logo_too_large")
         self.assertIn("4096 px", str(response.data["watermark_logo"][0]))
         accepted = self.upload({"watermark_logo": ContentFile(logo_png(), name="logo.png")})
+        self.assertEqual(accepted.status_code, 201, accepted.content[:300])
+
+    def test_a_logo_whose_pixels_do_not_decode_is_refused_when_it_is_uploaded(self):
+        """Fifth review of #230: the upload read the header only, and a JPEG cut to a third was stored."""
+        whole = io.BytesIO()
+        Image.effect_noise((400, 300), 80).convert("RGB").save(whole, format="JPEG", quality=95)
+        cut = whole.getvalue()[:len(whole.getvalue()) // 3]
+
+        response = self.upload({"watermark_logo": ContentFile(cut, name="logo.jpg")})
+
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertEqual(response.data["watermark_logo"][0].code, "invalid_image")
+        self.assertIn("dañado o incompleto", str(response.data["watermark_logo"][0]))
+        self.assertFalse(BrandKit.objects.filter(name="Subido").exists())
+        accepted = self.upload({"watermark_logo": ContentFile(whole.getvalue(), name="logo.jpg")})
         self.assertEqual(accepted.status_code, 201, accepted.content[:300])
 
     def test_the_colors_of_a_kit_are_six_digit_hexadecimal(self):

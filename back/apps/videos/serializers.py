@@ -82,6 +82,7 @@ _NOT_SENT_BOOLEANS = {
 
 
 LOGO_NOT_AN_IMAGE = "El logo no es una imagen válida. Subí una imagen PNG."
+LOGO_BROKEN = "El logo está dañado o incompleto y no se puede leer. Exportalo de nuevo y subilo otra vez."
 FONT_NOT_A_FONT = "La fuente no se puede leer. Subí un archivo .ttf u .otf válido."
 COLOR_NOT_HEX = "Tiene que ser un color hexadecimal de seis dígitos, como #FF2D55."
 
@@ -173,8 +174,12 @@ class BrandKitSerializer(serializers.ModelSerializer):
                 value.seek(0)
                 with Image.open(value) as image:  # reads the header only
                     too_large = logo_too_large(*image.size)
+                    if not too_large:
+                        # The pixels too, as the render does: a valid header over data cut
+                        # short would be stored and never drawn. At most 16 MP here.
+                        image.load()
             except Exception:
-                raise serializers.ValidationError(LOGO_NOT_AN_IMAGE, code='invalid_image')
+                raise serializers.ValidationError(LOGO_BROKEN, code='invalid_image')
             finally:
                 value.seek(0)
             if too_large:
