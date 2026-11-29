@@ -2,7 +2,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    dependencies = [('videos', '0025_scheduledpost_publish_route')]
+    dependencies = [('videos', '0027_texto_vaciado_por_el_usuario')]
 
     operations = [
         migrations.AddField(

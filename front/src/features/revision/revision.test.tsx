@@ -14,7 +14,7 @@ import { PLAN_IDS } from '@/api/mocks/seed';
 import { keys } from '@/api/query';
 import { loadDb } from '@/api/mocks/state';
 import { appQueryClient, editDb, freshQueryClient, renderScreen as renderInApp, signIn } from '@/testing';
-import { ClipEditorScreen, PROJECT_RENDERING_MESSAGE } from './ClipEditorScreen';
+import { ClipEditorScreen, POSTS_PENDING_MESSAGE, PROJECT_RENDERING_MESSAGE } from './ClipEditorScreen';
 import { ReviewScreen } from './ReviewScreen';
 import { toggleWord } from './components/TranscriptPanel';
 import { formatEdge } from './lib/time';
@@ -841,6 +841,26 @@ describe('D4 · Editor de clip', () => {
     expect(screen.getByText('Cambios sin guardar')).toBeInTheDocument();
   });
 
+  it('un clip con una publicación programada no cambia su recorte: lo dice y deja el editor abierto con el borrador', async () => {
+    editDb((db) => {
+      const post = db.posts[0];
+      if (post) {
+        post.video_clip = CLIP;
+        post.status = 'SCHEDULED';
+      }
+    });
+    const user = userEvent.setup();
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const before = stored()?.start_time;
+    await user.click(await screen.findByRole('button', { name: 'Mover el inicio 0,5 segundos antes' }));
+    await user.click(await screen.findByRole('button', { name: 'Guardar y ver vista previa' }));
+    expect(await screen.findByText(POSTS_PENDING_MESSAGE)).toBeInTheDocument();
+    expect(stored()?.start_time).toBe(before);
+    // Nothing is rendering: the trim stays editable, with the draft.
+    expect(screen.getByRole('button', { name: 'Mover el inicio 0,5 segundos antes' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByText('Cambios sin guardar')).toBeInTheDocument();
+  });
+
   it('un borrador de solo título no empuja un recorte viejo si otra persona lo cambió', async () => {
     const user = userEvent.setup();
     const first = renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
@@ -964,6 +984,22 @@ describe('mocks de clips: reglas mientras se renderiza y por plan', () => {
     expect(error.status).toBe(409);
     expect(error.code).toBe('project_rendering');
     expect((await fail(apiCall(clips.renderClip, { params: { id } }))).code).toBe('project_rendering');
+  });
+
+  it('PATCH del recorte de un clip con una publicación programada: 409 posts_pending; el título cambia igual', async () => {
+    signIn('estudio-norte');
+    const id = clipOf(5, 1);
+    editDb((db) => {
+      const post = db.posts[0];
+      if (post) {
+        post.video_clip = id;
+        post.status = 'SCHEDULED';
+      }
+    });
+    const renamed = await apiCall(clips.updateClip, { params: { id }, body: { title: 'Otro título' } });
+    expect(renamed.title).toBe('Otro título');
+    const error = await fail(apiCall(clips.updateClip, { params: { id }, body: { start_time: renamed.start_time + 1 } }));
+    expect([error.status, error.code]).toEqual([409, 'posts_pending']);
   });
 
   it('render de un clip en una resolución que el plan no permite: 403 de precios', async () => {

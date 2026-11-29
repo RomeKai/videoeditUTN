@@ -77,7 +77,8 @@ describe('H1 · General', () => {
     expect(await screen.findByText(/El workspace ahora se llama Estudio Sur/)).toBeInTheDocument();
     await waitFor(() => expect(loadDb().workspaces[0]?.name).toBe('Estudio Sur'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Guardar' })).toBeDisabled());
-  });
+    // Several round trips to the mocked API and typing: on a loaded machine it does not fit in the default 5 s.
+  }, 15_000);
 
   it('borrar con proyectos en proceso: el servidor lo rechaza y el diálogo dice por qué', async () => {
     const user = userEvent.setup();
@@ -558,7 +559,7 @@ describe('I2 · Notificaciones', () => {
     const post = await screen.findByRole('switch', { name: 'Email: Una publicación falló' });
     expect(post).toBeEnabled();
     expect(post).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByText('Un clip no salió en una de tus redes, o no pudimos confirmar si salió. Te contamos qué pasó para que la reintentes.')).toBeInTheDocument();
+    expect(screen.getByText('Un clip no salió en una de tus redes, o no pudimos confirmar si salió. Te contamos qué pasó y qué hacer antes de reintentarla.')).toBeInTheDocument();
     expect(screen.queryByText('Todavía no avisamos de las publicaciones fallidas.')).not.toBeInTheDocument();
 
     await user.click(post);

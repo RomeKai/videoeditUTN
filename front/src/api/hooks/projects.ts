@@ -97,6 +97,21 @@ export function useRenameProject(id: string) {
   });
 }
 
+/**
+ * D1 and D5 › Brand kit: saves the project's kit (null: none). Free: no render reads the kit yet, so nothing
+ * renders and nothing is reserved. A kit of another workspace is a 400 on `brand_kit`.
+ */
+export function useSetProjectBrandKit(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (brandKit: string | null) => apiCall(contract.updateProject, { params: { id }, body: { brand_kit: brandKit } }),
+    onSuccess: (project) => {
+      queryClient.setQueryData(scopedKey(keys.projects.detail(id)), project);
+      return queryClient.invalidateQueries({ queryKey: keys.projects.all });
+    },
+  });
+}
+
 export function useDeleteProject() {
   const queryClient = useQueryClient();
   return useMutation({

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project } from '@/api/contracts/projects';
 import { useBrandKit, useProjectActivity, useWallet } from '@/api/hooks';
 import { isModerationError, pipelineErrorMessage } from '@/lib/error-messages';
@@ -30,6 +30,7 @@ import {
   type PteLine,
 } from './model';
 import { useCurrentProject } from './project-context';
+import { ProjectBrandKitDialog } from './ProjectBrandKitDialog';
 import shell from './ProjectShell.module.css';
 import styles from './SummaryScreen.module.css';
 import { recreateHref } from './useClipActions';
@@ -155,7 +156,7 @@ function ProcessCard({ project, folded }: { project: Project; folded: boolean })
   );
 }
 
-function ConfigGroups({ groups, wide, swatches }: { groups: ConfigGroup[]; wide: boolean; swatches: string[] }) {
+function ConfigGroups({ groups, wide, swatches, kitAction }: { groups: ConfigGroup[]; wide: boolean; swatches: string[]; kitAction?: ReactNode }) {
   return (
     <div className={wide ? `${styles.cfgGroups} ${styles.cfgWide}` : styles.cfgGroups}>
       {groups.map((group) => (
@@ -174,6 +175,8 @@ function ConfigGroups({ groups, wide, swatches }: { groups: ConfigGroup[]; wide:
                     </span>
                   ) : null}
                   {item.value}
+                  {item.key === 'kit' ? kitAction : null}
+                  {item.note ? <small className={styles.cfgNote}>{item.note}</small> : null}
                 </dd>
               </div>
             ))}
@@ -204,13 +207,21 @@ function PteList({ lines, applied }: { lines: PteLine[]; applied: boolean }) {
 
 function ConfigCard({ project, wide }: { project: Project; wide: boolean }) {
   const isMobile = useIsMobile();
+  const { gate } = usePermissions();
+  const [changingKit, setChangingKit] = useState(false);
   const kit = useBrandKit(project.brand_kit);
   const swatches = kit.data ? [kit.data.primary_color, kit.data.secondary_color, kit.data.accent_color].filter((color): color is string => Boolean(color)) : [];
   const groups = buildConfigGroups(project);
   const prompt = project.metadata.pte_prompt;
   const pte = project.metadata.pte;
   const criteria = project.metadata.selection_criteria;
-  const allGroups = <ConfigGroups groups={groups} wide={wide && !isMobile} swatches={swatches} />;
+  // Free, whatever the project is doing: no render reads the kit yet (PATCH of the project, never a paid render).
+  const kitAction = (
+    <Button size="sm" variant="ghost" aria-label="Cambiar el brand kit" onClick={() => setChangingKit(true)} {...gate('project.rename')}>
+      Cambiar
+    </Button>
+  );
+  const allGroups = <ConfigGroups groups={groups} wide={wide && !isMobile} swatches={swatches} kitAction={kitAction} />;
 
   let body;
   if (prompt) {
@@ -293,6 +304,7 @@ function ConfigCard({ project, wide }: { project: Project; wide: boolean }) {
         )}
       </CardHead>
       {body}
+      {changingKit ? <ProjectBrandKitDialog project={project} onClose={() => setChangingKit(false)} /> : null}
     </Card>
   );
 }

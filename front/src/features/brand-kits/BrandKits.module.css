@@ -219,6 +219,9 @@
   display: block;
   max-width: 720px;
 }
+.notApplied {
+  margin-bottom: 16px;
+}
 .kits {
   list-style: none;
   margin: 0;

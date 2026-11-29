@@ -197,7 +197,7 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
     workspace_actions = {
         'create': 'project.create',
         'from_prompt': 'project.create',
-        # The web app only renames; any other field is the same role.
+        # The web app renames and changes the brand kit (free); any other field is the same role.
         'update': 'project.rename',
         'partial_update': 'project.rename',
         'destroy': 'project.delete',
@@ -266,7 +266,9 @@ class VideoProjectViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
         Deletes the project, never with tokens still reserved: while it may
         render or process, or with a creation or render reservation RESERVED,
         it is a 409 (views_clips.project_delete_decision). Nothing would settle
-        that reservation once its project is gone. A project stuck for good
+        that reservation once its project is gone. Nor while a post of one of
+        its clips is being uploaded: 409 ``post_processing``, as deleting that
+        clip. A project stuck for good
         (no worker, nothing for RENDER_STUCK_AFTER_SECONDS, nothing delivered)
         gets its open reservations returned, in the same transaction, and goes.
         Nothing charged comes back.

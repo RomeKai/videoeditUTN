@@ -117,6 +117,25 @@ class EventEmailTests(EmailHarness):
         self.assertIn('2 clips listos.', message.body)
         self.assertIn(f'https://app.onecreator.test/proyectos/{project.id}/clips?espacio={self.workspace.id}\n', message.body)
 
+    def test_a_render_that_gave_nothing_is_not_the_email_of_a_render_that_ended(self):
+        project = self.rendering(FAILED, FAILED, reserved='9.00')
+
+        self.committed(lambda: finalize_project_render(project.id))
+
+        message = self.assert_one_email_each('ana', 'edu')
+        text = 'No se pudo renderizar: no se generó ningún clip. Te devolvimos 9 tokens.'
+        self.assertEqual(message.subject, 'No pudimos renderizar tu proyecto')
+        opening = f'No pudimos renderizar un proyecto de tu espacio de trabajo en OneCreator. {text}'
+        closing = 'Abrí el proyecto para ver qué pasó y volver a intentarlo cuando quieras.'
+        for content in (message.body, message.alternatives[0][0]):
+            self.assertIn(opening, content)
+            self.assertIn(closing, content)
+            self.assertNotIn('Terminó el render', content)
+            self.assertNotIn('lo que quedó listo', content)
+            self.assertNotIn('Podcast', content)
+        self.assertIn('tenés activado el aviso «El render terminó»', message.body)
+        self.assertIn(f'https://app.onecreator.test/proyectos/{project.id}/clips?espacio={self.workspace.id}\n', message.body)
+
     def test_a_partial_render_says_what_was_returned_like_the_bell(self):
         project = self.rendering(DONE, FAILED, reserved='9.00')
 

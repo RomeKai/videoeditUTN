@@ -282,6 +282,74 @@ describe('E2 · Publicaciones · lista', () => {
     expect(saved?.status).toBe('SCHEDULED');
   });
 
+  it('reprogramar sin tocar el texto no lo manda: el de la IA que llega con el formulario abierto no se borra (revisión de #214)', async () => {
+    await open();
+    const scheduled = postWith('SCHEDULED');
+    if (!scheduled) throw new Error('falta una programada');
+    // It shows «Generando texto…»: the form opens with no caption and no hashtags.
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === scheduled.id);
+      Object.assign(post ?? {}, { caption: '', hashtags: [], generated_caption: null, generated_hashtags: null, seo_status: 'pending' });
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    const listener = ({ request }: { request: Request }) => {
+      if (request.method === 'PATCH') void request.clone().json().then((body: Record<string, unknown>) => sent.push(body));
+    };
+    server.events.on('request:start', listener);
+    fireEvent.click(within(await rowOf(scheduled.clip.title, 'TikTok')).getByRole('button', { name: /^Reprogramar/ }));
+    const form = await within(await screen.findByRole('dialog', { name: 'Detalle de la publicación' })).findByRole('form', { name: 'Editar la publicación' });
+    await waitFor(() => expect(within(form).getByLabelText('Caption')).toHaveValue(''));
+    expect(within(form).getByLabelText('Hashtags')).toHaveValue('');
+    // The AI text lands while the form is open.
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === scheduled.id);
+      Object.assign(post ?? {}, { caption: 'Texto de la IA', hashtags: ['ia'], generated_caption: 'Texto de la IA', generated_hashtags: ['ia'], seo_status: 'ready' });
+    });
+
+    const next = new Date();
+    next.setDate(next.getDate() + 5);
+    fireEvent.change(within(form).getByLabelText('Fecha'), { target: { value: dayKey(next) } });
+    fireEvent.change(within(form).getByLabelText('Hora'), { target: { value: '10:30' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByText(/^Reprogramada para el/)).toBeInTheDocument();
+    server.events.removeListener('request:start', listener);
+    expect(sent).toHaveLength(1);
+    expect(Object.keys(sent[0] ?? {})).toEqual(['publish_at']);
+    const saved = db().posts.find((post) => post.id === scheduled.id);
+    expect([saved?.caption, saved?.hashtags]).toEqual(['Texto de la IA', ['ia']]);
+  });
+
+  it('quitar los hashtags de la IA en el formulario lo dice con `replaces_ai_text`, y salen sin ellos (re-revisión de #214)', async () => {
+    await open();
+    const scheduled = postWith('SCHEDULED');
+    if (!scheduled) throw new Error('falta una programada');
+    editDb((data) => {
+      const post = data.posts.find((item) => item.id === scheduled.id);
+      Object.assign(post ?? {}, { caption: 'Texto de la IA', hashtags: ['ia', 'dos'], generated_caption: 'Texto de la IA', generated_hashtags: ['ia', 'dos'], seo_status: 'ready' });
+    });
+    const sent: Array<Record<string, unknown>> = [];
+    const listener = ({ request }: { request: Request }) => {
+      if (request.method === 'PATCH') void request.clone().json().then((body: Record<string, unknown>) => sent.push(body));
+    };
+    server.events.on('request:start', listener);
+    fireEvent.click(within(await rowOf(scheduled.clip.title, 'TikTok')).getByRole('button', { name: /^Reprogramar/ }));
+    const form = await within(await screen.findByRole('dialog', { name: 'Detalle de la publicación' })).findByRole('form', { name: 'Editar la publicación' });
+    await waitFor(() => expect(within(form).getByLabelText('Hashtags')).toHaveValue('#ia #dos'));
+
+    fireEvent.change(within(form).getByLabelText('Hashtags'), { target: { value: '' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Guardar' }));
+
+    // The seed's time has seconds and the form's has none, so the save says «Reprogramada»: the date is not the point.
+    expect(await screen.findByText(/^(Cambios guardados|Reprogramada para el)/)).toBeInTheDocument();
+    server.events.removeListener('request:start', listener);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ hashtags: [], replaces_ai_text: true });
+    expect(sent[0]).not.toHaveProperty('caption');
+    const saved = db().posts.find((post) => post.id === scheduled.id);
+    expect([saved?.caption, saved?.hashtags]).toEqual(['Texto de la IA', []]);
+  });
+
   it('el detalle de una publicada tiene el link al post y no deja editar', async () => {
     await open();
     const published = postWith('PUBLISHED');
@@ -332,6 +400,125 @@ describe('E2 · Publicaciones · lista', () => {
     expect(await within(detail).findByText(/^No sabemos si se publicó/)).toBeInTheDocument();
     expect(within(detail).getByText(/Puede que el clip se haya publicado igual\./)).toBeInTheDocument();
     expect(within(detail).queryByText(/El clip no se publicó/)).not.toBeInTheDocument();
+  });
+
+  /** The scenario's failed post, turned into a failure with `code`. */
+  const openFailedAs = async (code: string) => {
+    let title = '';
+    let id = '';
+    await openWith((data) => {
+      const failed = data.posts.find((post) => post.status === 'FAILED');
+      if (!failed) throw new Error('el escenario no tiene una publicación con error');
+      failPublish(failed, code);
+      title = failed.clip.title;
+      id = failed.id;
+    });
+    return { title, id, status: () => db().posts.find((post) => post.id === id)?.status };
+  };
+  const RETRY_WARNING = 'Puede que ya haya salido. Revisá TikTok antes: reintentar la publica de nuevo.';
+  const retryDialog = () => screen.findByRole('alertdialog', { name: '¿Reintentar esta publicación?' });
+
+  it.each(['outcome_unknown', 'duplicate_content'])('una falla `%s` no se anuncia como «no salió»: el aviso dice que no sabemos y la fila no dice solo «Error»', async (code) => {
+    const { title } = await openFailedAs(code);
+    const alert = (await screen.findByText(`«${title}»: no sabemos si salió en TikTok`)).closest('[role]') as HTMLElement;
+    expect(alert).toBeInTheDocument();
+    expect(screen.queryByText(`«${title}» no salió en TikTok`)).not.toBeInTheDocument();
+    const row = await rowOf(title, 'TikTok');
+    expect(within(row).getByText('Sin confirmar')).toBeInTheDocument();
+    expect(within(row).queryByText('Error')).not.toBeInTheDocument();
+  });
+
+  it('«Reintentar» en el aviso de una falla incierta pregunta antes: «Volver» no publica nada', async () => {
+    const { title, status } = await openFailedAs('outcome_unknown');
+    const alert = (await screen.findByText(`«${title}»: no sabemos si salió en TikTok`)).closest('[role]') as HTMLElement;
+    fireEvent.click(within(alert).getByRole('button', { name: 'Reintentar' }));
+    const dialog = await retryDialog();
+    expect(dialog).toHaveTextContent(RETRY_WARNING);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Volver' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await idle();
+    expect(status()).toBe('FAILED');
+    expect(screen.queryByText(`Reintentando «${title}» en TikTok`)).not.toBeInTheDocument();
+  });
+
+  it('«Reintentar» en la fila de una falla incierta pregunta antes, y al confirmar la reintenta', async () => {
+    const { title, status } = await openFailedAs('duplicate_content');
+    fireEvent.click(within(await rowOf(title, 'TikTok')).getByRole('button', { name: /^Reintentar/ }));
+    const dialog = await retryDialog();
+    expect(dialog).toHaveTextContent(RETRY_WARNING);
+    expect(status()).toBe('FAILED');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reintentar igual' }));
+    expect(await screen.findByText(`Reintentando «${title}» en TikTok`)).toBeInTheDocument();
+    await waitFor(() => expect(status()).toBe('QUEUED'));
+  });
+
+  it('«Reintentar» en el detalle de una falla incierta también pregunta antes', async () => {
+    const { title, status } = await openFailedAs('outcome_unknown');
+    const detail = await detailOf(title, 'TikTok');
+    fireEvent.click(await within(detail).findByRole('button', { name: 'Reintentar' }));
+    expect(await retryDialog()).toHaveTextContent(RETRY_WARNING);
+    expect(status()).toBe('FAILED');
+  });
+
+  it('una trabada «Publicando» puede haber salido: «Reintentar» pregunta antes, en la fila y en el detalle', async () => {
+    let title = '';
+    let id = '';
+    await openWith((data) => {
+      const stuck = data.posts.find((post) => post.status === 'PROCESSING');
+      if (!stuck) throw new Error('el escenario no tiene una publicación publicándose');
+      stuck.updated_at = new Date(Date.now() - 20 * 60_000).toISOString();
+      stuck.error_log = '';
+      title = stuck.clip.title;
+      id = stuck.id;
+    });
+    const network = NETWORK_NOUN[db().posts.find((post) => post.id === id)?.platform ?? 'TIKTOK'];
+    const warning = `Puede que ya haya salido. Revisá ${network} antes: reintentar la publica de nuevo.`;
+    fireEvent.click(within(await rowOf(title, network)).getByRole('button', { name: /^Reintentar/ }));
+    let dialog = await retryDialog();
+    expect(dialog).toHaveTextContent(warning);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Volver' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(db().posts.find((post) => post.id === id)?.status).toBe('PROCESSING');
+
+    const detail = await detailOf(title, network);
+    fireEvent.click(await within(detail).findByRole('button', { name: 'Reintentar' }));
+    dialog = await retryDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reintentar igual' }));
+    await waitFor(() => expect(db().posts.find((post) => post.id === id)?.status).toBe('QUEUED'));
+  });
+
+  it('cancelar una falla incierta no promete que «no va a salir»: dice que hay que mirar la red', async () => {
+    const { title } = await openFailedAs('outcome_unknown');
+    const detail = await detailOf(title, 'TikTok');
+    fireEvent.click(await within(detail).findByRole('button', { name: 'Cancelar publicación' }));
+    const dialog = await screen.findByRole('alertdialog', { name: '¿Cancelar esta publicación?' });
+    expect(dialog).toHaveTextContent(`No sabemos si «${title}» salió en TikTok.`);
+    expect(dialog).toHaveTextContent('no la borra de la red');
+    expect(dialog).not.toHaveTextContent('no va a salir');
+  });
+
+  it('cancelar una falla común sigue diciendo que no va a salir', async () => {
+    const { title } = await openFailedAs('provider_rejected');
+    const detail = await detailOf(title, 'TikTok');
+    fireEvent.click(await within(detail).findByRole('button', { name: 'Cancelar publicación' }));
+    expect(await screen.findByRole('alertdialog', { name: '¿Cancelar esta publicación?' })).toHaveTextContent('no va a salir en TikTok');
+  });
+
+  it('una página de la lista pasada del final vuelve atrás: no dice «No encontramos lo que buscabas»', async () => {
+    const asked: string[] = [];
+    server.use(
+      http.get('*/api/v1/scheduled-posts/', ({ request }) => {
+        asked.push(new URL(request.url).searchParams.get('page') ?? '');
+        return undefined;
+      }),
+    );
+    await open('vista=lista&pagina=7');
+    expect(within(await table()).getAllByRole('row').length).toBeGreaterThan(2);
+    // Straight to the first page (nothing says how long the list is), not one request per page on the way.
+    expect(new URLSearchParams(nav.get()).get('pagina')).toBeNull();
+    expect(asked.filter((page) => page !== '' && page !== '1')).toEqual(['7']);
+    expect(screen.queryByText(/No encontramos lo que buscabas/)).not.toBeInTheDocument();
+    expect(screen.queryByText('No hay publicaciones con estos filtros.')).not.toBeInTheDocument();
   });
 
   it('una falla común sigue diciendo que el clip no se publicó', async () => {

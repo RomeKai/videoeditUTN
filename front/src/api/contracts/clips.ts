@@ -65,7 +65,7 @@ export const updateClip = defineEndpoint({
     { status: 403, when: 'El rol no puede editar (Lector).' },
     {
       status: 409,
-      when: 'El pedido cambia el recorte y el proyecto se está renderizando (o tiene un render del clip sin liquidar): `{ error, code: "project_rendering" }`; o el pipeline todavía procesa el proyecto: `code: "project_processing"`. Solo `title` se puede cambiar mientras tanto. La UI avisa y deja el borrador como está.',
+      when: 'El pedido cambia el recorte y el proyecto se está renderizando (o tiene un render del clip sin liquidar): `{ error, code: "project_rendering" }`; o el pipeline todavía procesa el proyecto: `code: "project_processing"`; o el clip tiene publicaciones programadas, en cola o subiéndose: `code: "posts_pending"` (salen con el archivo con que se confirmaron, y un recorte nuevo no se podría renderizar hasta que salgan). Solo `title` se puede cambiar mientras tanto. La UI avisa y deja el borrador como está.',
     },
   ],
   backend: {

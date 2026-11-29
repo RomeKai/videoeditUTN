@@ -281,7 +281,7 @@ export function fieldError(error: unknown, field: string): string | undefined {
 /** The sentences of a role 403 (back/apps/core/permissions.py · DENIED and EDITOR_DELETE_DENIED). */
 const ROLE_DENIED = /^(Con el rol \S+ podés ver|Solo el dueño|Como Editor solo podés)/;
 
-/** For a write that timed out (`NetworkError.outcomeUnknown`). The data it could have changed is read again by the query client. */
+/** For a write that timed out or was answered by a gateway (`isOutcomeUnknown`). The data it could have changed is read again by the query client. */
 export const OUTCOME_UNKNOWN_MESSAGE = 'No recibimos la respuesta. Puede que se haya hecho igual: revisá antes de probar de nuevo.';
 
 /** A sentence for any error, for toasts and inline banners. Never leaks raw backend text for 5xx, nor untranslated English. */
@@ -289,6 +289,8 @@ export function errorMessage(error: unknown, fallback = 'Algo falló de nuestro 
   // A write that got no answer may have been done: "try again" would be the wrong advice.
   if (error instanceof NetworkError) return error.outcomeUnknown ? OUTCOME_UNKNOWN_MESSAGE : 'No pudimos conectar';
   if (error instanceof ApiError) {
+    // A gateway's 502/503/504 on a write: the backend may have done it, so the screen's "probá de nuevo" would be wrong too.
+    if (error.outcomeUnknown) return OUTCOME_UNKNOWN_MESSAGE;
     // 501: something this server does not offer yet (payments without a provider) says so in Spanish.
     if (error.status === 501 && isSpanish(error.message)) return repairEncoding(error.message);
     if (error.status >= 500) return fallback;

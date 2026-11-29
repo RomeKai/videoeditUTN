@@ -51,6 +51,8 @@ import styles from './editor.module.css';
 import { useFreePreview } from './useFreePreview';
 
 export const PROJECT_RENDERING_MESSAGE = 'El proyecto se está renderizando: esperá a que termine para cambiarlo.';
+/** The backend's sentence for a trim of a clip with a scheduled, queued or uploading post (`posts_pending`). */
+export const POSTS_PENDING_MESSAGE = 'Este clip tiene publicaciones programadas o en curso: cancelalas o esperá a que se publiquen antes de cambiar su recorte.';
 
 interface Range {
   start: number;
@@ -300,7 +302,11 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
       if (trimDirty && hasRender) setPendingRender(true);
       return true;
     } catch (error) {
-      if (error instanceof ApiError && error.isConflict) {
+      if (error instanceof ApiError && error.code === 'posts_pending') {
+        // A post of the clip goes out with the file it was confirmed with: the trim waits until it is
+        // published or cancelled. Nothing is rendering, so the editor stays open and keeps the draft.
+        toast.error(errorMessage(error, POSTS_PENDING_MESSAGE));
+      } else if (error instanceof ApiError && error.isConflict) {
         // 409 project_rendering: what the render reads cannot change under it. DRF sends only
         // `{ detail }`, so without a code the server's own sentence is shown.
         setConflict(true);
@@ -631,6 +637,7 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
                   <dd>
                     {row.swatch ? <i className={styles.swatch} style={{ background: row.swatch }} aria-hidden="true" /> : null}
                     {row.value}
+                    {row.note ? <small className={styles.styleNote}>{row.note}</small> : null}
                   </dd>
                 </div>
               ))}

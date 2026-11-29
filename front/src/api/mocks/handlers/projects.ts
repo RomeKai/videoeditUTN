@@ -1,3 +1,4 @@
+import type { BrandKit } from '../../contracts/brandkits';
 import * as contract from '../../contracts/projects';
 import type { RenderResolution } from '../../contracts/common';
 import { newId, type MockDb, type MockProject, type ProjectSim } from '../db';
@@ -74,6 +75,27 @@ function durationFor(name: string, size: number): number {
 }
 
 const truthy = (value: FormDataEntryValue | null) => typeof value === 'string' && ['true', '1', 't', 'y', 'yes', 'on'].includes(value.trim().toLowerCase());
+
+/** ProjectRerenderView · BRAND_KIT_NOT_RENDERED: a rerender that only changes the kit renders nothing and reserves nothing. */
+export const BRAND_KIT_NOT_RENDERED = 'El brand kit todavía no se aplica a los clips: cambiarlo no necesita un render ni cuesta tokens. Guardalo en el proyecto.';
+
+/**
+ * The kit a PATCH or a rerender asks for, as VideoProjectSerializer reads it: one of the active workspace's
+ * kits (else DRF's 400 on the field), or null for none.
+ */
+function kitOf(db: MockDb, id: string | null, workspaceId: string): BrandKit | null {
+  if (id === null) return null;
+  const kit = db.brandKits.find((item) => item.id === id && item.workspace === workspaceId);
+  if (!kit) throw badRequest({ brand_kit: [`Invalid pk "${id}" - object does not exist.`] });
+  return kit;
+}
+
+/** Stores the kit with the project. Free: no render, layout or subtitle reads it yet. */
+function setKit(project: MockProject, kit: BrandKit | null) {
+  project.brand_kit = kit?.id ?? null;
+  if (kit) project.brand_kit_name = kit.name;
+  else delete project.brand_kit_name;
+}
 
 function own(db: MockDb, id: string | undefined, workspaceId: string): MockProject {
   // Hybrid: a project of the real backend gets a stand-in the first time a mocked endpoint is asked about it.
@@ -304,9 +326,13 @@ export const projectsHandlers = [
 
   route(contract.getProject, ({ db, workspace, params }) => ({ data: serializeProject(db, own(db, params.id, workspace.id), { full: true }) })),
 
+  // VideoProjectSerializer.update: the title and the kit change for free, also while the project renders
+  // (CHANGES_WHILE_RENDERING: no render reads either). Every field is validated before anything is saved.
   route(contract.updateProject, ({ db, workspace, params, body, user, now, require }) => {
     require('project.rename');
     const project = own(db, params.id, workspace.id);
+    const kit = body.brand_kit === undefined ? undefined : kitOf(db, body.brand_kit, workspace.id);
+    if (kit !== undefined) setKit(project, kit);
     if (body.title !== undefined && body.title !== project.title) {
       project.title = body.title;
       for (const transaction of db.transactions) if (transaction.project?.id === project.id) transaction.project.title = body.title;
@@ -325,6 +351,10 @@ export const projectsHandlers = [
     }
     if (project._reservations.some((id) => db.transactions.find((item) => item.id === id)?.status === 'RESERVED')) {
       throw conflict('El proyecto tiene tokens reservados que todavía no se liquidaron. Probá de nuevo en unos minutos.', 'reservation_open');
+    }
+    // As `clips.delete`: a post going out right now would stay in the network with nothing here that knows it.
+    if (db.posts.some((post) => post.clip.project_id === project.id && post.status === 'PROCESSING')) {
+      throw conflict('Una publicación de este proyecto se está subiendo: esperá a que termine para borrarlo.', 'post_processing');
     }
     db.projects = db.projects.filter((item) => item.id !== project.id);
     // Scheduled publications of its clips go with it; nothing already charged comes back.
@@ -472,18 +502,17 @@ export const projectsHandlers = [
   route(contract.rerenderProject, ({ db, workspace, params, body, user, now, require }) => {
     require('project.review');
     const project = own(db, params.id, workspace.id);
+    const { brand_kit: brandKitId, ...style } = body;
+    const kit = brandKitId === undefined ? undefined : kitOf(db, brandKitId, workspace.id);
+    // The kit is saved with the style and never priced; alone it would pay a render of the same video.
+    const changes = Object.entries(style).filter(([key, value]) => (project as Record<string, unknown>)[key] !== value);
+    if (kit !== undefined && changes.length === 0) throw new MockHttpError(400, { error: BRAND_KIT_NOT_RENDERED, code: 'brand_kit_not_rendered' });
     // A whole video is its one clip; a clips project, the clips it delivered or failed (never a suggested draft; a draft a render paid for is one of them).
     const clips = project.project_type === 'single_edit' ? project.clips : project.clips.filter((clip) => clip.status !== 'draft' || clip.render_queued);
     if (clips.length === 0) throw conflict('El proyecto no tiene clips para renderizar.', 'no_clips');
     const transaction = startPaidRender(db, project, clips, { userId: user.id, description: `Render con otro estilo: ${project.title}`, now, wholeProject: true });
-    const { brand_kit: brandKitId, ...style } = body;
     Object.assign(project, style);
-    if (brandKitId !== undefined) {
-      const kit = db.brandKits.find((item) => item.id === brandKitId) ?? null;
-      project.brand_kit = kit?.id ?? null;
-      if (kit) project.brand_kit_name = kit.name;
-      else delete project.brand_kit_name;
-    }
+    if (kit !== undefined) setKit(project, kit);
     addActivity(db, project, 'tokens_reserved', 'Reserva por renderizar todo de nuevo', now, { actorId: user.id, amount: -transaction.amount, transactionId: transaction.id });
     return { data: { message: 'Render encolado.', final_cost: dec(transaction.amount), transaction_id: transaction.id }, status: 202 };
   }),

@@ -299,6 +299,37 @@ describe('C1 · errores al crear', () => {
     expect(within(row).getByText(/Puede que el proyecto se haya creado/)).toBeInTheDocument();
   });
 
+  it('un 504 de un proxy al crear desde un link: puede que el proyecto exista, no «Probá de nuevo»', async () => {
+    const user = await open();
+    await user.click(screen.getByRole('tab', { name: /Pegar link/ }));
+    await pasteLink(user);
+    await user.click(create());
+    act(() => fake.options[0]?.onError?.(new ApiError(504, 'projects.create', '<html><body>504 Gateway Time-out</body></html>', 'POST')));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('No recibimos la respuesta. Puede que el proyecto se haya creado: revisá tus proyectos antes de probar de nuevo.');
+    expect(alert).not.toHaveTextContent('No pudimos crear el proyecto');
+  });
+
+  it('un 502 de un proxy con el video subido: tampoco dice que no se creó nada', async () => {
+    const user = await open();
+    await pickFile(user);
+    await user.click(create());
+    act(() => fake.calls[0]?.onUploadProgress?.(64, 64));
+    act(() => fake.options[0]?.onError?.(new ApiError(502, 'projects.create', undefined, 'POST')));
+    const row = await screen.findByTestId('file-row');
+    await waitFor(() => expect(within(row).getByText(/Puede que el proyecto se haya creado/)).toBeInTheDocument());
+    expect(screen.queryByText(/No pudimos crear el proyecto/)).not.toBeInTheDocument();
+  });
+
+  it('un 502 que dice la API (con `error`) es una negativa: «No pudimos crear el proyecto»', async () => {
+    const user = await open();
+    await user.click(screen.getByRole('tab', { name: /Pegar link/ }));
+    await pasteLink(user);
+    await user.click(create());
+    act(() => fake.options[0]?.onError?.(new ApiError(502, 'projects.create', { error: 'No pudimos guardar el video.', code: 'storage_unavailable' }, 'POST')));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No pudimos crear el proyecto. Probá de nuevo.');
+  });
+
   it('la conexión se corta a mitad de la subida: dice el porcentaje y ofrece reintentar', async () => {
     const user = await open();
     await pickFile(user);

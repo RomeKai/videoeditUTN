@@ -258,7 +258,14 @@ class VideoClip(models.Model):
     
     start_time = models.FloatField()
     end_time = models.FloatField()
-    
+    # The trim of the file in s3_object_key: written with it when a render saves it
+    # (RenderEngine.render_clip), so it always describes that file. A trim saved without
+    # rendering («Guardar» in the editor, views_clips.ClipDetailView) leaves it as it was,
+    # and the clip does not go out until it is rendered again (scheduled_posts.render_outdated).
+    # None: a file rendered before these columns, whose trim is taken as the saved one.
+    rendered_start_time = models.FloatField(null=True, blank=True, editable=False)
+    rendered_end_time = models.FloatField(null=True, blank=True, editable=False)
+
     virality_score = models.IntegerField(default=0)
     ai_reasoning = models.TextField(blank=True)
     
@@ -347,6 +354,13 @@ class ScheduledPost(models.Model):
     # shows in its place until the user writes their own text.
     caption = models.TextField(blank=True, default='')
     hashtags = models.JSONField(default=list, blank=True)
+    # The user emptied that part over the AI's (a PATCH with `caption: ""` or `hashtags: []` while
+    # the post had the AI's): it goes out empty, as the API showed it, never with the AI's
+    # (rehearsal 8). An empty part saved before any AI text keeps meaning "the AI's". Set by
+    # services/scheduled_posts.update_post; a «Regenerar» that replaces the user's text clears it.
+    # db_default: a worker of the previous release inserts posts without the columns during a deploy.
+    caption_cleared = models.BooleanField(default=False, db_default=False, editable=False)
+    hashtags_cleared = models.BooleanField(default=False, db_default=False, editable=False)
     # Link to the post once published; null while the network still processes it (TikTok).
     post_url = models.URLField(max_length=500, null=True, blank=True)
     # The post's id at the publishing provider (Ayrshare's post id), once it accepted it.
@@ -372,8 +386,10 @@ class ScheduledPost(models.Model):
     # until process_video_seo stores it or fails: the API shows `seo_status:
     # "pending"` meanwhile, over the previous text (services/scheduled_posts.py).
     seo_requested_at = models.DateTimeField(null=True, blank=True, editable=False)
-    # When the user last saved `caption` or `hashtags` through the API. A "Regenerar"
-    # replaces that text only if it was asked for after it (process_video_seo).
+    # When the user last saved `caption` or `hashtags` through the API (a PATCH, or created with
+    # them and an AI text request: the request's own time). A "Regenerar" replaces that text only
+    # if it was asked for after it (process_video_seo), and the post waits for it meanwhile
+    # (services/scheduled_posts.waits_for_ai_text).
     text_edited_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -396,10 +412,15 @@ class ScheduledPost(models.Model):
 
     # What goes out. The one rule the API (ScheduledPostSerializer) and the publisher
     # (upload_to_social_network) share: the user's text, or else the AI's, each part on its own.
+    # A part the user emptied over the AI's (`*_cleared`) is theirs: it goes out empty.
     def text_to_publish(self):
         from .services.seo_engine import fit_generated_text
 
-        return fit_generated_text(self.platform, self.caption, self.hashtags, self.generated_caption, self.generated_hashtags)
+        return fit_generated_text(
+            self.platform, self.caption, self.hashtags,
+            '' if self.caption_cleared else self.generated_caption,
+            [] if self.hashtags_cleared else self.generated_hashtags,
+        )
 
     def caption_to_publish(self):
         return self.text_to_publish()[0]

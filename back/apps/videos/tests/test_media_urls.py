@@ -193,6 +193,30 @@ class TestApi:
         assert response.status_code == 200
         assert response.data['url'] == 'http://localhost:8080/media/previews/p.mp4'
 
+    def test_behind_tls_without_the_flag_the_urls_stay_http(self, project, settings):
+        # TRUST_X_FORWARDED_PROTO off (the default): a client's X-Forwarded-Proto changes nothing.
+        settings.SECURE_PROXY_SSL_HEADER = None
+        settings.ALLOWED_HOSTS = [*settings.ALLOWED_HOSTS, 'demo.example.com']
+        response = client_of(project).get(
+            f'/api/v1/projects/{project.pk}/', HTTP_HOST='demo.example.com', HTTP_X_FORWARDED_PROTO='https',
+        )
+        assert response.data['proxy_url'] == 'http://demo.example.com/media/videos/raw/source.mp4'
+
+    def test_behind_tls_with_the_flag_every_absolute_url_is_https(self, project, settings):
+        # What TRUST_X_FORWARDED_PROTO=True sets (docker-compose.cloud.yml: Caddy, then nginx, forward "https").
+        settings.SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+        settings.ALLOWED_HOSTS = [*settings.ALLOWED_HOSTS, 'demo.example.com']
+        VideoProject.objects.create(workspace=project.workspace, uploaded_by=project.uploaded_by, title='Otro')
+        client = client_of(project)
+        behind_tls = {'HTTP_HOST': 'demo.example.com', 'HTTP_X_FORWARDED_PROTO': 'https'}
+
+        detail = client.get(f'/api/v1/projects/{project.pk}/', **behind_tls)
+        page = client.get('/api/v1/projects/?page_size=1', **behind_tls)
+
+        assert detail.data['proxy_url'] == 'https://demo.example.com/media/videos/raw/source.mp4'
+        # DRF's link to the next page is absolute too: http:// there would be mixed content as well.
+        assert page.data['next'].startswith('https://demo.example.com/api/v1/projects/')
+
     def test_preview_url_without_a_request_stays_relative(self, project, settings):
         clip = VideoClip.objects.create(project=project, title='Clip', start_time=0, end_time=10)
         preview = ClipPreview.objects.create(

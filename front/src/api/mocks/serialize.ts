@@ -51,9 +51,10 @@ export function serializeProject(db: MockDb, project: MockProject, { full }: { f
 }
 
 export function serializePost(post: MockPost): ScheduledPost {
-  const { workspace, _sim, ...rest } = post;
+  const { workspace, _sim, _cleared, ...rest } = post;
   void workspace;
   void _sim;
+  void _cleared;
   return rest;
 }
 

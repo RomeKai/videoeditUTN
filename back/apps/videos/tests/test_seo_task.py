@@ -69,7 +69,8 @@ class SeoTaskHarness(CapturedTaskFailures):
         )
         self.post = ScheduledPost.objects.create(
             video_clip=self.clip, platform=ScheduledPost.Platform.INSTAGRAM_REELS,
-            publish_at="2030-01-01T00:00:00Z", status=ScheduledPost.Status.QUEUED,
+            # SCHEDULED: its text can still change (a QUEUED one's is final, _SEO_FROZEN_STATUSES).
+            publish_at="2030-01-01T00:00:00Z", status=ScheduledPost.Status.SCHEDULED,
             seo_requested_at=timezone.now(),  # asked for, as queue_post_seo leaves every post whose message runs
         )
         self.redis = FakeRedis()

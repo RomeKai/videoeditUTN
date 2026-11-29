@@ -682,10 +682,11 @@ function tickPosts(db: MockDb, now: number): void {
       post.generated_caption = variant.caption(post.clip.title);
       post.generated_hashtags = variant.hashtags;
       // A regeneration replaces the text (unless the user saved theirs after asking); the first generation only
-      // fills what is empty.
+      // fills what is empty. A part the user emptied over the AI's stays empty (`_cleared`).
       const replaces = regen > 0 && !post._sim.keepText;
-      if (!post.caption || replaces) post.caption = post.generated_caption;
-      if (post.hashtags.length === 0 || replaces) post.hashtags = post.generated_hashtags;
+      if (replaces) delete post._cleared;
+      if ((!post.caption && !post._cleared?.caption) || replaces) post.caption = post.generated_caption;
+      if ((post.hashtags.length === 0 && !post._cleared?.hashtags) || replaces) post.hashtags = post.generated_hashtags;
     }
     if (post.status !== 'QUEUED' && post.status !== 'PROCESSING') {
       if (post.seo_status !== 'pending') delete post._sim;

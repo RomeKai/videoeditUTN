@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { server } from '@/api/mocks/server';
 import { USER_IDS } from '@/api/mocks/seed';
+import { loadDb } from '@/api/mocks/state';
 import { NewProjectScreen } from './NewProjectScreen';
 import { DEFAULT_CONFIG, saveLastConfig } from './new-project-config';
 import { allowSlowScreens, renderScreen, startScenario } from '@/testing';
@@ -189,6 +190,23 @@ describe('C1 · Nuevo proyecto', () => {
     await user.type(prompt, 'Sacá 5 clips graciosos');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByText('22 / 1000')).toBeInTheDocument();
+  });
+
+  it('el brand kit se elige sin cambiar el costo y avisa que todavía no se aplica a los clips', async () => {
+    const user = await open('estudio-norte');
+    await pick(user, video('podcast-ep42-72min.mp4'));
+    const side = await summary();
+    await waitFor(() => expect(within(side).getByTestId('cost-total')).toHaveTextContent('1.944'));
+
+    await user.click(screen.getByRole('button', { name: /^Estilo/ }));
+    const kit = screen.getByRole('combobox', { name: 'Brand kit' });
+    expect(kit).toHaveValue(loadDb().brandKits.find((item) => item.is_default)?.id);
+    expect(kit).toHaveAccessibleDescription(/^Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips\. Elegirlo no cambia el costo\./);
+
+    for (const name of ['Gaming nocturno', 'Sin brand kit']) {
+      await user.selectOptions(kit, name);
+      expect(within(side).getByTestId('cost-total')).toHaveTextContent('1.944');
+    }
   });
 
   it('layout: el bloque Avanzado aparece solo con Dividido o Versus', async () => {

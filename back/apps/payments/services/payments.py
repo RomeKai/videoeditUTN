@@ -127,13 +127,27 @@ def close_checkout(payment):
         _close(provider, payment)
 
 
-def fail_stale_checkout(payment, now=None):
+def _close_settled(payment, on_commit):
+    """
+    Close the checkout of a payment just rejected: now, or once the caller's
+    transaction commits (``on_commit``: never if it rolls back, and then the
+    payment is still pending).
+    """
+    if on_commit:
+        transaction.on_commit(lambda: close_checkout(payment))
+    else:
+        close_checkout(payment)
+
+
+def fail_stale_checkout(payment, now=None, close_on_commit=False):
     """
     An attempt whose checkout never opened: rejected and its key freed, if the
     row, locked (workspace first, then payment, like settle_payment), is still
     pending without a checkout and stale. A row whose checkout was stored
     meanwhile, or that a confirmation settled, is left as it is. Returns
     ``(payment, failed)``. A checkout that opens later is closed (open_checkout).
+    ``close_on_commit``: for a caller inside its own transaction, which keeps
+    the rows locked until it ends (_close_settled).
     """
     payment_id = getattr(payment, 'pk', payment)
     workspace_id = Payment.objects.values_list('workspace_id', flat=True).get(pk=payment_id)
@@ -145,7 +159,7 @@ def fail_stale_checkout(payment, now=None):
         logger.warning('payments.stale_checkout_failed payment=%s provider=%s', locked.pk, locked.provider)
         settled = _fail_checkout(locked)
     if settled.status == Payment.Status.REJECTED and settled.provider_reference:
-        close_checkout(settled)
+        _close_settled(settled, close_on_commit)
     return settled, settled.status == Payment.Status.REJECTED
 
 
@@ -196,7 +210,7 @@ def checkout_is_expired(payment, now=None):
     )
 
 
-def expire_checkout(payment, now=None):
+def expire_checkout(payment, now=None, close_on_commit=False):
     """
     A checkout nobody paid in its lifetime: rejected and closed at the
     provider, if the row, locked (workspace first, then payment, like
@@ -205,6 +219,7 @@ def expire_checkout(payment, now=None):
     arrives later is a late payment (``payment.late_paid``). Keeps its
     Idempotency-Key: a replay answers this payment, rejected. Returns
     ``(payment, expired)``; ``payment`` is None if the row is gone.
+    ``close_on_commit``: as in fail_stale_checkout.
     """
     payment_id = getattr(payment, 'pk', payment)
     workspace_id = Payment.objects.filter(pk=payment_id).values_list('workspace_id', flat=True).first()
@@ -218,7 +233,7 @@ def expire_checkout(payment, now=None):
         logger.info('payments.checkout_expired payment=%s provider=%s', locked.pk, locked.provider)
         settled, _ = settle_payment(locked.pk, approved=False, failure_reason=CHECKOUT_EXPIRED, notify=False)
     if settled.status == Payment.Status.REJECTED:
-        close_checkout(settled)
+        _close_settled(settled, close_on_commit)
     return settled, settled.status == Payment.Status.REJECTED
 
 

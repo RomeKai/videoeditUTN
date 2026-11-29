@@ -41,7 +41,7 @@ import logging
 import uuid
 import zlib
 from datetime import timedelta
-from math import floor
+from math import ceil, floor
 
 from django.conf import settings
 from django.core.cache import cache, caches
@@ -67,6 +67,9 @@ HASHTAGS_MAX = {Platform.TIKTOK: 30, Platform.INSTAGRAM_REELS: 30, Platform.YOUT
 # The longest video each network takes for these formats (Ayrshare's media guidelines: TikTok
 # 10 min through its API, Instagram Reels 15 min, YouTube Shorts 3 min).
 MAX_DURATION_SECONDS = {Platform.TIKTOK: 600, Platform.INSTAGRAM_REELS: 900, Platform.YOUTUBE_SHORTS: 180}
+# A saved trim this close to the rendered one is the same cut (render_outdated): float noise of the
+# JSON round trip, far under a frame.
+TRIM_TOLERANCE = 0.001
 # A `publish_at` this close to now is "now": the clocks of the browser and the server differ a little.
 NOW_TOLERANCE = timedelta(seconds=60)
 BULK_MAX = 60
@@ -101,6 +104,10 @@ DELIVERABLE_CLIP = (VideoClip.Status.COMPLETED, VideoClip.Status.PUBLISHED)
 # Messages (Spanish, voseo: the web app shows them as they come).
 CLIP_MISSING = "El clip no existe."
 CLIP_NOT_RENDERED = "El clip todavía no está renderizado."
+# The editor's own words: its footer says «El recorte guardado todavía no se renderizó» after «Guardar»,
+# and its button is «Volver a renderizar». The video that would go out is the old cut.
+CLIP_RENDER_OUTDATED = "El recorte guardado de este clip todavía no se renderizó. Volvé a renderizarlo para publicarlo."
+CLIP_RENDER_OUTDATED_CODE = 'clip_render_outdated'
 DATE_PAST = "La fecha ya pasó."
 SCHEDULING_DENIED = "Tu plan no incluye programar publicaciones: publicala ahora o cambiá de plan."
 CROSSPOSTING_DENIED = "Tu plan permite publicar cada clip en una sola red. Para publicarlo en varias, cambiá de plan."
@@ -225,10 +232,11 @@ def has_text(post):
     return bool(post.caption_to_publish() or post.hashtags_to_publish())
 
 
-# has_text as a filter, for the writers that decide in an UPDATE.
+# has_text as a filter, for the writers that decide in an UPDATE. A part the user emptied over the
+# AI's (`*_cleared`) does not fall back to it.
 HAS_TEXT = (
-    Q(caption__gt='') | Q(generated_caption__gt='') | ~Q(hashtags=[])
-    | (Q(generated_hashtags__isnull=False) & ~Q(generated_hashtags=[]))
+    Q(caption__gt='') | (Q(caption_cleared=False) & Q(generated_caption__gt='')) | ~Q(hashtags=[])
+    | (Q(hashtags_cleared=False) & Q(generated_hashtags__isnull=False) & ~Q(generated_hashtags=[]))
 )
 
 
@@ -246,19 +254,39 @@ def ai_text_failed(post, now=None):
 
 def waits_for_ai_text(post, now=None):
     """
-    A post with no caption of its own whose AI text is on its way (seo_request_pending) does not
-    go out yet: sent now it would go out with no text (or the old one), and the text that lands
-    later would be thrown away (process_video_seo never changes a post that is publishing). The
-    dispatcher leaves it SCHEDULED (waiting_for_ai_text) until the text lands or its request ends
-    (dispatch_after_ai_text). A request that passes seo_request_window() (its message was lost) is a
-    failure of the text (fail_lost_ai_texts), never a reason to send the post empty.
+    A post whose AI text is on its way (seo_request_pending) and will take the place of its caption
+    does not go out yet: it has no caption of its own, or its caption is older than the request
+    (`text_edited_at` missing or before `seo_requested_at`: a «Regenerar» replaces it, the rule of
+    tasks/social._generate_post_metadata). Sent now it would go out with no text (or the old one),
+    and the text that lands later would be thrown away: process_video_seo never changes a post that
+    is QUEUED or later (_SEO_FROZEN_STATUSES). The dispatcher leaves it SCHEDULED
+    (waiting_for_ai_text) until the text lands or its request ends (dispatch_after_ai_text). A
+    request that passes seo_request_window() (its message was lost) is a failure of the text
+    (fail_lost_ai_texts), never a reason to send the post empty.
+
+    A caption the user saved with the request or after it (create_posts stamps `text_edited_at`
+    with the request; a PATCH after it) does not wait: the AI can only add the hashtags, and the post
+    goes out with what it has when the dispatcher queues it. Once QUEUED that text is final, so what
+    goes out is what the API showed for the queued post. A caption the user emptied over the AI's
+    (`caption_cleared`) is theirs too: the AI's never takes its place.
     """
-    return not post.caption and seo_request_pending(post, now)
+    if not seo_request_pending(post, now):
+        return False
+    edited = post.text_edited_at
+    return not has_own_caption(post) or edited is None or edited < post.seo_requested_at
+
+
+def has_own_caption(post):
+    """The caption that goes out is the user's: written, or emptied over the AI's (`caption_cleared`)."""
+    return bool(post.caption) or post.caption_cleared
 
 
 def waiting_for_ai_text(now):
     """waits_for_ai_text as a filter, for the dispatcher's queries."""
-    return Q(caption='') & Q(seo_requested_at__gt=now - seo_request_window())
+    return Q(seo_requested_at__gt=now - seo_request_window()) & (
+        Q(caption='', caption_cleared=False) | Q(text_edited_at__isnull=True)
+        | Q(text_edited_at__lt=F('seo_requested_at'))
+    )
 
 
 def publish_lock_key(post_id):
@@ -374,9 +402,34 @@ def _check_account(workspace, platforms):
             raise PostRefused.error(409, ACCOUNT_NOT_CONNECTED.format(network=NETWORK[platform]), 'account_not_connected')
 
 
+def rendered_trim(clip):
+    """
+    (start, end) of the file that goes out: the trim its render read (VideoClip.rendered_*), or the
+    saved trim for a file rendered before those columns.
+    """
+    if clip.rendered_start_time is None or clip.rendered_end_time is None:
+        return clip.start_time, clip.end_time
+    return clip.rendered_start_time, clip.rendered_end_time
+
+
+def render_outdated(clip):
+    """
+    The trim was saved after the render («Guardar» in the editor does not render): the file is the
+    old cut. It does not go out until it is rendered again (CLIP_RENDER_OUTDATED, and the publisher's
+    `clip_render_outdated`).
+    """
+    start, end = rendered_trim(clip)
+    return abs(start - clip.start_time) > TRIM_TOLERANCE or abs(end - clip.end_time) > TRIM_TOLERANCE
+
+
 def _check_clip(clip, index=None):
     if clip.status not in DELIVERABLE_CLIP:
         raise PostRefused.invalid('video_clip', CLIP_NOT_RENDERED, index)
+    if render_outdated(clip):
+        body = {'video_clip': [CLIP_RENDER_OUTDATED], 'code': CLIP_RENDER_OUTDATED_CODE}
+        if index is not None:
+            body['index'] = index
+        raise PostRefused(400, body)
 
 
 def publication_duration_limit(platform, *, direct=False):
@@ -394,8 +447,9 @@ def workspace_duration_limit(workspace_id, platform):
 
 
 def overlong_clip_duration(clip, platform, limit=None):
-    """Return the unrounded duration in seconds if it exceeds the network's limit, or None."""
-    duration = clip.end_time - clip.start_time
+    """The rendered file's duration in seconds, unrounded, if it exceeds the network's limit; None otherwise."""
+    start, end = rendered_trim(clip)
+    duration = end - start
     return duration if duration > (limit if limit is not None else MAX_DURATION_SECONDS[platform]) else None
 
 
@@ -420,8 +474,13 @@ def _check_duration(clip, project, platform, limit, index=None, *, auto_trim=Fal
                 'video_clip', 'No encontramos un punto de recorte seguro. Acortá el clip en el editor.', index,
             )
         return limit
+    # Rounded up: over the limit by less than half a second still reads longer than the limit
+    # (180.4 s is «3:01», never «3:00 y acepta hasta 3:00»). The same rule as the E1 panel
+    # (front/src/features/publicar/publish.ts, checkNetwork).
     raise PostRefused.invalid(
-        'video_clip', f"El clip dura {_format_duration(duration)} y {NETWORK[platform]} acepta hasta {_format_duration(limit)}.", index,
+        'video_clip',
+        f"El clip dura {_format_duration(ceil(duration))} y {NETWORK[platform]} acepta hasta {_format_duration(limit)}.",
+        index,
     )
 
 
@@ -649,6 +708,11 @@ def _queue_dispatch():
     logger.info("posts.dispatch_queued")
 
 
+def goes_out_now(post, now):
+    """SCHEDULED for now: `publish_at` no later than NOW_TOLERANCE from ``now``, what _when calls "now"."""
+    return post.status == Status.SCHEDULED and post.publish_at <= now + NOW_TOLERANCE
+
+
 def dispatch_if_due(posts, now, waiting=()):
     """
     Call inside the write's transaction. When one of ``posts`` is SCHEDULED
@@ -663,8 +727,7 @@ def dispatch_if_due(posts, now, waiting=()):
     rolls back.
     """
     if any(
-        post.status == Status.SCHEDULED and post.publish_at <= now + NOW_TOLERANCE
-        and post.pk not in waiting and not waits_for_ai_text(post, now)
+        goes_out_now(post, now) and post.pk not in waiting and not waits_for_ai_text(post, now)
         for post in posts
     ):
         transaction.on_commit(_queue_dispatch)
@@ -682,11 +745,11 @@ def fail_lost_ai_texts(now):
     (_fail_seo_post). The ids are read first and each post is written with the same cutoff in its
     UPDATE, so a «Regenerar» or a text that lands in between is never ended by mistake.
     """
-    from apps.videos.tasks.social import _SEO_FROZEN_STATUSES, _fail_seo_post
+    from apps.videos.tasks.social import _SEO_PUBLISHING_STATUSES, _fail_seo_post
 
     cutoff = now - seo_request_window()
     lost = list(
-        ScheduledPost.objects.filter(seo_requested_at__lte=cutoff).exclude(status__in=_SEO_FROZEN_STATUSES)
+        ScheduledPost.objects.filter(seo_requested_at__lte=cutoff).exclude(status__in=_SEO_PUBLISHING_STATUSES)
         .values_list('pk', flat=True)
     )
     ended = 0
@@ -705,7 +768,7 @@ def dispatch_after_ai_text(post_id):
     """
     post = (
         ScheduledPost.objects.filter(pk=post_id)
-        .only('status', 'publish_at', 'caption', 'seo_requested_at').first()
+        .only('status', 'publish_at', 'caption', 'caption_cleared', 'seo_requested_at', 'text_edited_at').first()
     )
     if post is not None:
         dispatch_if_due([post], timezone.now())
@@ -795,7 +858,14 @@ def create_posts(workspace, items, *, key=None, print_=None, many=False):
             # The API decides about the AI text here; the post_save signal leaves it alone.
             post.seo_decided = True
             seo = 'none'
-            if seo_requested(projects[clip.project_id]) and not (post.caption and post.hashtags):
+            # A post that goes out now with a caption of its own goes out as this answer shows it: an AI
+            # text asked for it could land before the dispatcher queues it (its message is sent first)
+            # and add hashtags nobody saw. Scheduled for later, the text lands on a post the API shows
+            # and the user can still change before it is queued.
+            if (
+                seo_requested(projects[clip.project_id]) and not (post.caption and post.hashtags)
+                and not (post.caption and goes_out_now(post, now))
+            ):
                 reused = reusable_ai_text(clip, post.platform, trim_limit)
                 if reused:
                     post.generated_caption, post.generated_hashtags = reused
@@ -822,6 +892,10 @@ def create_posts(workspace, items, *, key=None, print_=None, many=False):
                 if not post.caption:
                     # waits_for_ai_text: queue_post_seo wrote seo_requested_at in the database, not here.
                     waiting.add(post.pk)
+                if post.caption or post.hashtags:
+                    # The user's text came with the request: the AI only adds what it lacks, so the post
+                    # does not wait for it (waits_for_ai_text), and a later «Regenerar» replaces it.
+                    ScheduledPost.objects.filter(pk=post.pk).update(text_edited_at=F('seo_requested_at'))
             posts.append(post)
             logger.info("posts.created post_id=%s clip_id=%s status=%s seo=%s", post.pk, clip.pk, post.status, seo)
         if key:
@@ -850,12 +924,26 @@ def update_post(workspace, post_id, data):
         caption = data.get('caption', post.caption)
         hashtags = data.get('hashtags', post.hashtags)
         check_text(post.platform, caption, hashtags)
+        # A part emptied over the AI text the client showed (`replaces_ai_text`) was removed by the
+        # user: it goes out empty (caption_to_publish, hashtags_to_publish). Rehearsal 8: all the AI
+        # hashtags removed in the panel went out. Without the flag (a form opened while the text was on
+        # its way, a tab with the previous web app, another API client) an empty part keeps the meaning
+        # it had: one that was the AI's stays the AI's, so a text that landed while the form was open is
+        # never removed by a form that did not show it; one already removed stays removed, so the old
+        # tab's edit form, which sends both parts empty as it showed them, does not bring it back.
+        replaces = data.get('replaces_ai_text', False)
         if 'caption' in data:
             post.caption = data['caption']
-            fields.append('caption')
+            post.caption_cleared = (
+                not post.caption and bool(post.generated_caption) and (replaces or post.caption_cleared)
+            )
+            fields += ['caption', 'caption_cleared']
         if 'hashtags' in data:
             post.hashtags = data['hashtags']
-            fields.append('hashtags')
+            post.hashtags_cleared = (
+                not post.hashtags and bool(post.generated_hashtags) and (replaces or post.hashtags_cleared)
+            )
+            fields += ['hashtags', 'hashtags_cleared']
         edited = 'caption' in data or 'hashtags' in data
         if edited:
             # The user's text wins over a "Regenerar" asked for before it: the task keeps it
@@ -903,6 +991,15 @@ def update_post(workspace, post_id, data):
         elif edited and post.status == Status.SCHEDULED:
             # Emptying the text of a post that goes out, after its AI text failed.
             _check_has_text(post, data.get('allow_empty_text', False), now)
+        if (
+            has_own_caption(post) and goes_out_now(post, now) and seo_request_pending(post, now)
+            and (edited or not waits_for_ai_text(post, now))
+        ):
+            # It goes out now with a caption of its own (saved after the request, so it does not wait):
+            # the AI text on its way no longer lands (process_video_seo stores a text only while its request
+            # is on record), and it goes out as this answer shows it. The same rule as create_posts.
+            post.seo_requested_at = None
+            fields.append('seo_requested_at')
         post.save(update_fields=fields)
         if edited:
             post.refresh_from_db(fields=['text_edited_at'])
@@ -943,11 +1040,12 @@ def _retried_without_text(post, now):
     """
     A failed post that a retry would send with no text, in a project with the AI text, and with no
     text on its way: its AI text never came. A project without it promised none (it goes out as
-    before), and a text on its way is waited for (waits_for_ai_text).
+    before), and a text on its way is waited for (waits_for_ai_text). A text the user emptied over
+    the AI's (`caption_cleared`, `hashtags_cleared`) did come: going out without it was their choice.
     """
     from apps.videos.signals import seo_requested
 
-    if has_text(post) or seo_request_pending(post, now):
+    if has_text(post) or seo_request_pending(post, now) or post.caption_cleared or post.hashtags_cleared:
         return False
     return seo_requested(VideoProject.objects.select_related('workspace__subscription_plan').get(pk=post.video_clip.project_id))
 

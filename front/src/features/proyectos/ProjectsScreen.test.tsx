@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { server } from '@/api/mocks/server';
 import { ProjectsScreen } from './ProjectsScreen';
 import { nav } from './testing-nav';
-import { allowSlowScreens, renderScreen, startScenario } from '@/testing';
+import { allowSlowScreens, editDb, renderScreen, startScenario } from '@/testing';
 
 allowSlowScreens();
 
@@ -238,6 +238,10 @@ describe('B2 · Proyectos', () => {
 
   it('renombra y borra desde el menú de la fila', async () => {
     startScenario('estudio-norte');
+    // The publication of the scenario that is going out has finished: with one uploading, deleting answers 409.
+    editDb((data) => {
+      for (const post of data.posts) if (post.status === 'PROCESSING') post.status = 'PUBLISHED';
+    });
     const user = userEvent.setup();
     renderScreen(<ProjectsScreen />);
     await table();
@@ -309,6 +313,16 @@ describe('B2 · Proyectos', () => {
     expect(within(steps).getAllByRole('listitem')).toHaveLength(4);
     await user.click(within(steps).getByRole('button', { name: 'Cerrar la lista de primeros pasos' }));
     expect(screen.queryByRole('complementary', { name: 'Primeros pasos' })).not.toBeInTheDocument();
+  });
+
+  it('workspace vacío: «Crear tu brand kit» avisa que el kit todavía no se aplica a los clips, sin prometer la marca', async () => {
+    startScenario('workspace-vacio');
+    renderScreen(<ProjectsScreen />);
+    const steps = await screen.findByRole('complementary', { name: 'Primeros pasos' });
+    const kit = within(steps).getByRole('link', { name: /Crear tu brand kit/ });
+    expect(kit).toHaveAttribute('href', '/brand-kits');
+    expect(kit).toHaveTextContent('Tus colores, tu tipografía y tu logo. Todavía no se aplican a los clips.');
+    expect(screen.queryByText(/con tu marca/)).not.toBeInTheDocument();
   });
 
   it('plan Gratis: «Invitar a alguien» lleva a Miembros, porque el plan tiene 2 lugares', async () => {

@@ -1,8 +1,73 @@
+import logging
+
 from django.contrib import admin
+from django.contrib.admin.forms import AdminAuthenticationForm
 from django.contrib.auth.admin import UserAdmin
+from django.core.exceptions import ValidationError
 from django.forms.models import BaseInlineFormSet
+from django.views.decorators.debug import sensitive_variables
+
 from .models import User, Workspace, WorkspaceMember
 from .seats import check_seat_limit
+from .throttles import AttemptThrottle, LoginFailureGuard, too_many_attempts_detail
+
+logger = logging.getLogger(__name__)
+
+
+class AdminLoginForm(AdminAuthenticationForm):
+    """
+    El login del admin (/admin/login/) con los mismos límites que el de la API
+    (LoginView), y con los mismos contadores: los pedidos por IP
+    (AttemptThrottle, `login`) y los fallos por cuenta (LoginFailureGuard,
+    LOGIN_FAILURE_RATES). La contraseña es la misma por las dos puertas: con
+    contadores separados, quien adivina tendría el doble de intentos.
+
+    Sin esto se podía adivinar la contraseña de un staff desde acá, sin límite.
+    Pasado el límite, ni la contraseña correcta entra hasta que termina la
+    ventana. El admin responde, como con cualquier login rechazado, 200 con el
+    error en el formulario.
+    """
+
+    # AttemptThrottle lee el scope de la vista (acá, este formulario): el de LoginView,
+    # así el admin y la API cuentan en el mismo límite por IP.
+    throttle_scope = 'login'
+
+    def too_many_attempts(self, limit, wait):
+        logger.warning('admin_login.throttled limit=%s wait_seconds=%d', limit, int(wait or 0))
+        return ValidationError(too_many_attempts_detail(wait), code='too_many_attempts')
+
+    @sensitive_variables()
+    def clean(self):
+        per_ip = AttemptThrottle()
+        if not per_ip.allow_request(self.request, self):
+            raise self.too_many_attempts('ip', per_ip.wait())
+        username = self.cleaned_data.get('username')
+        password = self.cleaned_data.get('password')
+        if username is None or not password:
+            # Falta un campo: no se prueba ninguna contraseña (el 400 de la API).
+            return super().clean()
+        guard = LoginFailureGuard(self.request, username)
+        wait = guard.reserve()
+        if wait:
+            raise self.too_many_attempts('account', wait)
+        try:
+            cleaned_data = super().clean()
+        except ValidationError:
+            if self.user_cache is not None:
+                # La contraseña era la correcta, de una cuenta que no entra al admin
+                # (no es staff): como en la API, un login correcto borra los fallos.
+                guard.succeeded()
+            # Si no, es un fallo y queda contado.
+            raise
+        except Exception:
+            guard.release()
+            raise
+        guard.succeeded()
+        return cleaned_data
+
+
+# Solo el login: AdminSite.login usa este formulario y el resto del admin queda igual.
+admin.site.login_form = AdminLoginForm
 
 
 class SeatLimitFormSet(BaseInlineFormSet):

@@ -22,7 +22,10 @@ from rest_framework.test import APIClient
 
 from apps.notifications.models import Notification
 from apps.notifications.services import KEPT_PER_USER
-from apps.payments.models import SubscriptionPlan, Transaction, Wallet
+from apps.payments.models import Payment, SubscriptionPlan, Transaction, Wallet
+from apps.payments.services.payment_providers import SIMULATED, SimulatedProvider
+from apps.payments.services.subscriptions import KEPT
+from apps.payments.tests.billing_helpers import FRONT, client_for
 from apps.payments.tests.conftest import seeded_plans  # noqa: F401  (fixture)
 from apps.users.models import User, Workspace, WorkspaceMember
 from apps.videos.management.commands import seed_demo
@@ -227,6 +230,71 @@ class TestAccount:
         # Nothing ends it: the beat of a month from now leaves it on Pro.
         assert apply_due_plan_changes(now=timezone.now() + timedelta(days=40)) == 0
         assert Workspace.objects.get(pk=workspace.pk).subscription_plan.name == 'Pro'
+
+    def test_rejects_the_payments_a_rehearsal_left_pending(self, settings, caplog):
+        """
+        A rehearsal: «Pasar a Estudio» and a token purchase, both checkouts
+        open, nobody pays. Running the command again leaves nothing waiting:
+        Planes shows no payment, the seats are Pro's, and paying the old
+        checkouts during the demo changes neither the plan nor the balance.
+        """
+        settings.PAYMENTS_PROVIDER = SIMULATED
+        run()
+        user = demo_user()
+        workspace = Workspace.objects.get(owner=user)
+        api = client_for(user, workspace)
+        estudio = SubscriptionPlan.objects.get(name='Estudio')
+        change = api.post(
+            '/api/v1/subscription/change/', {'plan_id': str(estudio.pk), 'return_url': f'{FRONT}/uso/planes'}, format='json',
+        )
+        assert change.status_code == 200 and change.json()['checkout_url']
+        purchase = api.post(
+            '/api/v1/token-purchases/', {'package_id': 'pack-1000', 'return_url': f'{FRONT}/uso/comprar/resultado'}, format='json',
+        )
+        assert purchase.status_code == 201
+        plan_payment = Payment.objects.get(workspace=workspace, plan=estudio)
+        token_purchase = Payment.objects.get(pk=purchase.json()['id'])
+        assert api.get('/api/v1/subscription/').json()['pending_payment']['id'] == str(plan_payment.pk)
+        notifications = Notification.objects.count()
+        # Another account's payment is never touched.
+        other = User.objects.create_user(username='ana', email='ana@example.com', password='la-suya-123')
+        theirs = Payment.objects.create(
+            workspace=Workspace.objects.get(owner=other), created_by=other, plan=estudio, tokens=0,
+            amount_usd=estudio.price_usd_monthly, provider=SIMULATED,
+        )
+
+        with patch.object(SimulatedProvider, 'cancel_checkout') as cancel:
+            output = run()
+
+        plan_payment.refresh_from_db()
+        token_purchase.refresh_from_db()
+        assert (plan_payment.status, plan_payment.failure_reason, plan_payment.checkout_url) == ('rejected', KEPT, '')
+        assert (token_purchase.status, token_purchase.failure_reason) == ('rejected', seed_demo.PURCHASE_DROPPED)
+        assert 'pagos pendientes de un ensayo: 2 rechazados' in output
+        assert Payment.objects.get(pk=theirs.pk).status == 'pending'
+        # Each checkout closed at the provider once.
+        assert sorted(call.args[0].pk for call in cancel.call_args_list) == sorted([plan_payment.pk, token_purchase.pk])
+        # Not a charge that failed: nothing for the bell.
+        assert Notification.objects.count() == notifications
+        subscription = api.get('/api/v1/subscription/').json()
+        assert (subscription['plan']['name'], subscription['pending_payment']) == ('Pro', None)
+        members = api.get(f'/api/v1/workspaces/{workspace.pk}/members/').json()
+        assert (members['max_members'], members['limited_by']) == (SubscriptionPlan.objects.get(name='Pro').max_members, None)
+
+        # Someone approves the old /dev/checkout tabs in the middle of the demo: late payments, nothing changes.
+        for payment in (plan_payment, token_purchase):
+            paid = api.post(f'/api/v1/token-purchases/{payment.pk}/simulate/', {'approved': True}, format='json')
+            assert paid.json()['status'] == 'rejected'
+            assert f'payment.late_paid payment={payment.pk}' in caplog.text
+        workspace.refresh_from_db()
+        assert (workspace.subscription_plan.name, workspace.plan_renews_at) == ('Pro', None)
+        assert workspace.wallet.available_balance == seed_demo.DEMO_BALANCE
+
+        # A third run has nothing left to reject.
+        with patch.object(SimulatedProvider, 'cancel_checkout') as cancel:
+            output = run()
+        assert 'pagos pendientes' not in output
+        assert cancel.call_count == 0
 
     def test_keeps_an_edited_brand_kit(self):
         run()

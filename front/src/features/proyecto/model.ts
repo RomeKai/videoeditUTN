@@ -1,6 +1,7 @@
 import type { Plan, Pricing } from '@/api/contracts/billing';
 import type { Platform } from '@/api/contracts/common';
 import type { ActivityItem, Clip, Project, StageStatus, StageTiming } from '@/api/contracts/projects';
+import { BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
 import { groupTranscript, type TranscriptLine } from '@/lib/download';
 import { autoRenderSkippedMessage } from '@/lib/error-messages';
 import { formatDuration, formatMinutes, formatNumber, formatRelative, formatTime, formatTokens, plural } from '@/lib/format';
@@ -499,6 +500,8 @@ export interface ConfigItem {
   value: string;
   /** Takes the two columns. */
   wide?: boolean;
+  /** A short line under the value (the brand kit: stored, not applied yet). */
+  note?: string;
 }
 
 export interface ConfigGroup {
@@ -539,7 +542,7 @@ export function buildConfigGroups(project: ConfigProject): ConfigGroup[] {
       items: [
         { key: 'style', label: 'Estilo', value: LABELS.editing_style[project.editing_style] },
         { key: 'layout', label: 'Layout', value: LABELS.render_layout[project.render_layout] },
-        { key: 'kit', label: 'Brand kit', value: project.brand_kit ? (project.brand_kit_name ?? 'Brand kit') : 'Sin brand kit', wide: true },
+        { key: 'kit', label: 'Brand kit', value: project.brand_kit ? (project.brand_kit_name ?? 'Brand kit') : 'Sin brand kit', wide: true, note: BRAND_KIT_NOT_APPLIED },
         { key: 'subtitles', label: 'Subtítulos', value: subtitlesSummary(project), wide: true },
       ],
     },
