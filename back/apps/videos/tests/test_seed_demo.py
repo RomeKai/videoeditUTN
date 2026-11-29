@@ -29,7 +29,7 @@ from apps.payments.tests.billing_helpers import FRONT, client_for
 from apps.payments.tests.conftest import seeded_plans  # noqa: F401  (fixture)
 from apps.users.models import User, Workspace, WorkspaceMember
 from apps.videos.management.commands import seed_demo
-from apps.videos.models import BrandKit, VideoClip, VideoProject
+from apps.videos.models import BrandKit, ScheduledPost, VideoClip, VideoProject
 
 pytestmark = pytest.mark.django_db
 
@@ -383,12 +383,11 @@ class TestExampleNotifications:
         rows, unread = self.bell()
         assert rows == [
             ('project_ready', f'{self.REVIEW} está listo para revisar', 'Encontramos 3 clips.', False, self.REVIEW),
-            ('project_failed', '[DEMO] Ejemplo que falló (datos de prueba) no se pudo procesar', 'No se cobró nada.', False, None),
             ('render_finished', f'{self.CLIPS}: terminó el render', '2 clips listos.', True, self.CLIPS),
             ('payment_approved', 'Se acreditaron 4.860 tokens', 'Tu compra se aprobó.', True, None),
         ]
-        assert unread == 2
-        assert 'notificaciones de ejemplo: 4 nuevas' in output
+        assert unread == 1
+        assert 'notificaciones de ejemplo: 3 nuevas' in output
         # Only the demo user's, in the demo workspace; the credit names the seed's own deposit.
         assert set(Notification.objects.values_list('user__email', 'workspace__name')) == {
             (seed_demo.DEMO_EMAIL, seed_demo.DEMO_WORKSPACE_NAME),
@@ -419,9 +418,9 @@ class TestExampleNotifications:
         assert set(Notification.objects.values_list('pk', flat=True)) == first
         rows, unread = self.bell()
         assert [(kind, project) for kind, _, _, _, project in rows] == [
-            ('project_ready', self.REVIEW), ('project_failed', None), ('render_finished', self.CLIPS), ('payment_approved', None),
+            ('project_ready', self.REVIEW), ('render_finished', self.CLIPS), ('payment_approved', None),
         ]
-        assert unread == 1
+        assert unread == 0
 
     def test_a_review_approved_in_a_rehearsal_is_not_announced_as_ready_again(self):
         self.seed()
@@ -430,7 +429,38 @@ class TestExampleNotifications:
 
         self.seed()
 
-        assert sorted(Notification.objects.values_list('kind', flat=True)) == ['payment_approved', 'project_failed', 'render_finished']
+        assert sorted(Notification.objects.values_list('kind', flat=True)) == ['payment_approved', 'render_finished']
+
+    FAILED_TITLE = '[DEMO] Ejemplo que falló (datos de prueba) no se pudo procesar'
+
+    def old_failed_example(self):
+        """What an older version of the command left in the bell: a failure of a project that never existed."""
+        user = demo_user()
+        return Notification.objects.create(
+            user=user, workspace=Workspace.objects.get(owner=user), kind='project_failed',
+            title=self.FAILED_TITLE, body='No se cobró nada.',
+        )
+
+    def test_no_notification_announces_a_project_that_does_not_exist(self):
+        self.seed()
+
+        assert not Notification.objects.filter(kind='project_failed').exists()
+        assert not Notification.objects.filter(project__isnull=True).exclude(kind='payment_approved').exists()
+
+    @pytest.mark.parametrize('args', [(), ('--with-projects',), ('--clear-examples',)])
+    def test_the_failed_example_of_an_older_version_is_deleted(self, args):
+        run()
+        self.old_failed_example()
+        user = demo_user()
+        real = Notification.objects.create(
+            user=user, workspace=Workspace.objects.get(owner=user), kind='project_failed',
+            title='Mi podcast no se pudo procesar', body='Te devolvimos 120 tokens.',
+        )
+
+        with patch(FFMPEG, side_effect=fake_ffmpeg):
+            run(*args)
+
+        assert list(Notification.objects.filter(kind='project_failed')) == [real]
 
     def test_a_full_bell_keeps_its_real_notifications(self):
         run()
@@ -445,6 +475,252 @@ class TestExampleNotifications:
         titles = list(Notification.objects.values_list('title', flat=True))
         assert len(titles) == KEPT_PER_USER
         assert sum(title.startswith('Real') for title in titles) == KEPT_PER_USER - 1
+
+
+class TestCleanAccount:
+    """--clear-examples: the account without the [DEMO] projects or the example notifications."""
+
+    def seed(self, *args):
+        with patch(FFMPEG, side_effect=fake_ffmpeg):
+            return run(*args)
+
+    def real_rows(self):
+        user = demo_user()
+        workspace = Workspace.objects.get(owner=user)
+        project = VideoProject.objects.create(workspace=workspace, uploaded_by=user, title='Mi podcast', metadata={})
+        clip = VideoClip.objects.create(project=project, title='Clip real', start_time=0, end_time=10)
+        notices = [
+            Notification.objects.create(
+                user=user, workspace=workspace, kind='project_ready', title='Mi podcast está listo para revisar', project=project,
+            ),
+            # A real purchase, with the text of the real event and another amount.
+            Notification.objects.create(
+                user=user, workspace=workspace, kind='payment_approved', title='Se acreditaron 1.000 tokens', body='Tu compra se aprobó.',
+            ),
+        ]
+        return project, clip, notices
+
+    def test_deletes_the_examples_and_keeps_what_is_real(self, settings):
+        self.seed('--with-projects')
+        project, clip, notices = self.real_rows()
+        directory = os.path.join(str(settings.MEDIA_ROOT), 'demo')
+        assert sorted(os.listdir(directory)) == ['clips', 'review']
+        account = {key: value for key, value in snapshot().items() if key not in ('projects', 'clips')}
+
+        output = self.seed('--clear-examples')
+
+        assert 'ejemplos borrados: 2 proyectos y 3 notificaciones' in output
+        assert list(VideoProject.objects.all()) == [project]
+        assert list(VideoClip.objects.all()) == [clip]
+        assert sorted(Notification.objects.values_list('pk', flat=True)) == sorted(notice.pk for notice in notices)
+        assert os.listdir(directory) == []
+        # The account is the default seed's: user, plan, balance and brand kit.
+        assert {key: value for key, value in snapshot().items() if key not in ('projects', 'clips')} == account
+        workspace = Workspace.objects.get(owner=demo_user())
+        assert workspace.subscription_plan.name == 'Pro'
+        assert Wallet.objects.get(workspace=workspace).available_balance == seed_demo.DEMO_BALANCE
+
+    def test_is_idempotent_and_works_on_an_account_never_seeded(self):
+        first = self.seed('--clear-examples')
+        before = snapshot()
+
+        second = self.seed('--clear-examples')
+
+        assert 'ejemplos borrados: 0 proyectos y 0 notificaciones' in first
+        assert 'ejemplos borrados: 0 proyectos y 0 notificaciones' in second
+        assert snapshot() == before
+        assert not VideoProject.objects.exists() and not Notification.objects.exists()
+
+    def test_deletes_the_notifications_of_an_example_someone_already_deleted(self):
+        self.seed('--with-projects')
+        # Deleted from the web: its notifications stay, leading nowhere.
+        VideoProject.objects.filter(title=seed_demo.FIXTURES['clips']).delete()
+
+        self.seed('--clear-examples')
+
+        assert not Notification.objects.exists()
+        assert not VideoProject.objects.exists()
+
+    @staticmethod
+    def approved_purchase(workspace, user, tokens):
+        credit = Transaction.objects.create(
+            wallet=Wallet.objects.get(workspace=workspace), created_by=user, amount=Decimal(tokens),
+            transaction_type=Transaction.Type.DEPOSIT, status=Transaction.Status.COMPLETED, description='Compra',
+        )
+        return Payment.objects.create(
+            workspace=workspace, created_by=user, tokens=tokens, amount_usd=Decimal('48.60'), provider=SIMULATED,
+            status=Payment.Status.APPROVED, credit_transaction=credit,
+        )
+
+    def test_the_examples_carry_a_mark_the_web_app_never_sees(self):
+        self.seed('--with-projects')
+
+        assert set(Notification.objects.values_list('reason', flat=True)) == {seed_demo.EXAMPLE_REASON}
+        user = demo_user()
+        client = APIClient()
+        client.force_authenticate(user)
+        response = client.get('/api/v1/notifications/', HTTP_X_WORKSPACE_ID=str(Workspace.objects.get(owner=user).pk))
+        assert all('reason' not in row for row in response.data['results'])
+
+    def test_a_real_purchase_with_the_text_of_the_example_credit_is_kept(self):
+        self.seed('--with-projects')
+        user = demo_user()
+        workspace = Workspace.objects.get(owner=user)
+        # Someone bought exactly the demo balance: the same title and body as the example.
+        self.approved_purchase(workspace, user, 4860)
+        real = Notification.objects.create(
+            user=user, workspace=workspace, kind='payment_approved', title='Se acreditaron 4.860 tokens', body='Tu compra se aprobó.',
+        )
+
+        self.seed('--clear-examples')
+
+        assert list(Notification.objects.all()) == [real]
+
+    def test_an_example_credit_of_an_older_version_goes_unless_a_real_purchase_could_be_it(self):
+        self.seed('--with-projects')
+        # What an older version left: no mark.
+        Notification.objects.update(reason='')
+        user = demo_user()
+        workspace = Workspace.objects.get(owner=user)
+
+        self.seed('--clear-examples')
+
+        assert not Notification.objects.exists()
+
+        # The same, with an approved purchase of that amount: it may be its notification, so it stays.
+        self.seed('--with-projects')
+        Notification.objects.update(reason='')
+        self.approved_purchase(workspace, user, 4860)
+
+        self.seed('--clear-examples')
+
+        assert list(Notification.objects.values_list('kind', 'title')) == [('payment_approved', 'Se acreditaron 4.860 tokens')]
+
+    def test_a_real_project_titled_like_an_example_keeps_its_notifications(self):
+        self.seed('--with-projects')
+        user = demo_user()
+        workspace = Workspace.objects.get(owner=user)
+        title = seed_demo.FIXTURES['review']
+        project = VideoProject.objects.create(workspace=workspace, uploaded_by=user, title=title, metadata={})
+        linked = Notification.objects.create(
+            user=user, workspace=workspace, kind='project_ready', title=f'{title} está listo para revisar', project=project,
+        )
+        # And one whose project is gone: only the text is left, and the text decides nothing.
+        loose = Notification.objects.create(
+            user=user, workspace=workspace, kind='render_finished', title=f'{title}: terminó el render',
+        )
+
+        self.seed('--clear-examples')
+
+        assert list(VideoProject.objects.all()) == [project]
+        assert sorted(Notification.objects.values_list('pk', flat=True)) == sorted([linked.pk, loose.pk])
+
+    def test_an_example_with_tokens_reserved_is_kept_with_its_notifications(self):
+        self.seed('--with-projects')
+        user = demo_user()
+        workspace = Workspace.objects.get(owner=user)
+        review = VideoProject.objects.get(title=seed_demo.FIXTURES['review'])
+        # Someone approved it: the render's reservation is open.
+        reservation = Transaction.objects.create(
+            wallet=Wallet.objects.get(workspace=workspace), created_by=user, amount=Decimal('-10'),
+            transaction_type=Transaction.Type.SPEND, status=Transaction.Status.RESERVED, description='Render',
+        )
+        VideoProject.objects.filter(pk=review.pk).update(
+            status=VideoProject.Status.COMPLETED, metadata={**review.metadata, 'reservation_id': str(reservation.pk)},
+        )
+
+        output = self.seed('--clear-examples')
+
+        assert list(VideoProject.objects.values_list('title', flat=True)) == [seed_demo.FIXTURES['review']]
+        assert Transaction.objects.get(pk=reservation.pk).status == Transaction.Status.RESERVED
+        assert list(Notification.objects.values_list('kind', 'project_id')) == [('project_ready', review.pk)]
+        assert 'ejemplos borrados: 1 proyectos y 2 notificaciones' in output
+        assert f"no se borró «{seed_demo.FIXTURES['review']}» (reservation_open)" in output
+        assert os.path.isdir(os.path.join(str(settings.MEDIA_ROOT), 'demo', 'review'))
+
+        # Settled: the next run deletes it.
+        Transaction.objects.filter(pk=reservation.pk).update(status=Transaction.Status.COMPLETED)
+
+        output = self.seed('--clear-examples')
+
+        assert not VideoProject.objects.exists() and not Notification.objects.exists()
+        assert 'no se borró' not in output
+
+    def test_an_example_with_a_post_being_uploaded_is_kept(self):
+        self.seed('--with-projects')
+        clips = VideoProject.objects.get(title=seed_demo.FIXTURES['clips'])
+        post = ScheduledPost.objects.create(
+            video_clip=VideoClip.objects.filter(project=clips).first(), platform=ScheduledPost.Platform.TIKTOK,
+            status=ScheduledPost.Status.PROCESSING, publish_at=timezone.now(),
+        )
+
+        output = self.seed('--clear-examples')
+
+        assert list(VideoProject.objects.values_list('pk', flat=True)) == [clips.pk]
+        assert ScheduledPost.objects.filter(pk=post.pk).exists()
+        assert f"no se borró «{seed_demo.FIXTURES['clips']}» (post_processing)" in output
+
+    def test_the_default_seed_brings_the_examples_back(self):
+        self.seed('--with-projects')
+        self.seed('--clear-examples')
+
+        output = self.seed('--with-projects')
+
+        assert VideoProject.objects.filter(metadata__has_key=seed_demo.FIXTURE_KEY).count() == 2
+        assert 'notificaciones de ejemplo: 3 nuevas' in output
+
+    @pytest.mark.parametrize('other', ['--with-projects', '--reset-projects'])
+    def test_refuses_to_clear_and_create_in_one_run(self, other):
+        self.seed('--with-projects')
+        before = snapshot()
+
+        with pytest.raises(CommandError, match='--clear-examples'):
+            self.seed('--clear-examples', other)
+
+        assert snapshot() == before
+
+    def test_another_workspace_keeps_its_rows(self):
+        self.seed('--with-projects')
+        other = User.objects.create_user(username='otra', email='otra@example.com', password='x' * 12)
+        workspace = Workspace.objects.filter(owner=other).first() or Workspace.objects.create(owner=other, name='Otro')
+        theirs = VideoProject.objects.create(
+            workspace=workspace, uploaded_by=other, title=seed_demo.FIXTURES['review'], metadata={seed_demo.FIXTURE_KEY: 'review'},
+        )
+        notice = Notification.objects.create(
+            user=other, workspace=workspace, kind='project_ready', title=f"{seed_demo.FIXTURES['review']} está listo para revisar",
+        )
+
+        self.seed('--clear-examples')
+
+        assert list(VideoProject.objects.all()) == [theirs]
+        assert list(Notification.objects.all()) == [notice]
+
+
+class TestSocialRules:
+    """The demo account can connect a network: a plan that includes it and a verified email."""
+
+    def test_the_account_passes_the_rules_of_connecting(self):
+        from apps.integrations.social import accounts as social_accounts
+
+        run()
+        user = demo_user()
+
+        social_accounts.check_can_connect(Workspace.objects.get(owner=user), user)
+
+    def test_a_demo_user_left_unverified_is_verified_again(self):
+        from apps.integrations.social import accounts as social_accounts
+
+        run()
+        User.objects.filter(email=seed_demo.DEMO_EMAIL).update(is_email_verified=False)
+        user = demo_user()
+        with pytest.raises(social_accounts.ConnectRefused):
+            social_accounts.check_can_connect(Workspace.objects.get(owner=user), user)
+
+        run()
+
+        user = demo_user()
+        assert user.is_email_verified
+        social_accounts.check_can_connect(Workspace.objects.get(owner=user), user)
 
 
 class TestExampleProjects:

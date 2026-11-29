@@ -1,4 +1,4 @@
-import { API_MODE, API_REAL_LIST, hasBackendDefaultPrefix, type ApiMode } from './config';
+import { API_MODE, API_REAL_LIST, DEV_PANEL, hasBackendDefaultPrefix, type ApiMode } from './config';
 import type { AnyEndpoint } from './endpoint';
 
 /**
@@ -7,7 +7,8 @@ import type { AnyEndpoint } from './endpoint';
  * The decision is made from the contract alone (the endpoint's id and its `backend.status`), in this order:
  * 1. mode `mock` → mock, mode `real` → real;
  * 2. `auth` is always real: the backend rejects the mock tokens, so the session has to be a real one;
- * 3. the dev-only override of the endpoint's domain (the dev panel, kept in localStorage);
+ * 3. the dev-only override of the endpoint's domain (the dev panel, kept in localStorage), only in a build
+ *    that shows the panel: hidden (`NEXT_PUBLIC_DEV_PANEL=false`), nobody could see or undo one;
  * 4. `NEXT_PUBLIC_API_REAL`: the domains and endpoint ids it lists are real, the rest is mocked;
  * 5. without a list (or for its word `existing`): what the contract marks `exists` or `partial` is real.
  * So marking an endpoint `exists` in its contract is all it takes to send it to the backend.
@@ -133,13 +134,21 @@ export function forceRouting(config: Partial<RoutingConfig> | null): void {
   forced = config;
 }
 
+/**
+ * The overrides in force. They only exist in hybrid (they must never turn a mock or a real build into
+ * something else) and in a build that shows the dev panel: without the panel, one left in this browser by
+ * an earlier build (say, `social` sent to the mocks) would keep applying with no way to see it or undo it.
+ */
+export function activeOverrides(mode: ApiMode, panel: boolean = DEV_PANEL): RouteOverrides {
+  return mode === 'hybrid' && panel ? readRouteOverrides() : {};
+}
+
 export function routingConfig(): RoutingConfig {
   const mode = forced?.mode ?? API_MODE;
   return {
     mode,
     real: forced?.real ?? API_REAL_LIST,
-    // Overrides only exist in hybrid: they must never turn a mock or a real build into something else.
-    overrides: forced?.overrides ?? (mode === 'hybrid' ? readRouteOverrides() : {}),
+    overrides: forced?.overrides ?? activeOverrides(mode),
   };
 }
 
