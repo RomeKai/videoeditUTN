@@ -36,12 +36,14 @@ also made to open on a hook and close on a complete thought.
 7. Start: a clip that opens in the middle of a sentence moves to the nearest
    sentence start within ``sentence_snap_seconds``. Then the filler words it
    opens with ("bueno", "eh", "entonces", "como les decía"...) are trimmed,
-   as long as the start moves at most ``snap_tolerance_seconds``.
+   as long as the start moves at most ``snap_tolerance_seconds`` and the
+   filler is set off from what follows by punctuation or a pause. "Bueno,
+   hoy..." loses "Bueno,"; "Bueno es el que ayuda" loses nothing.
 8. End: a clip that ends in the middle of a sentence moves to a natural
    boundary: a sentence end (punctuation) within ``sentence_snap_seconds``
-   first, then a pause within it, then the nearest natural boundary the
-   duration range allows. Only when the range holds none does the end stay
-   where it was (counted as ``open_end``).
+   first, then a pause within it. With neither that near, the end stays
+   where it was (counted as ``open_end``): it never jumps further, which
+   would change the clip's length and its price.
 
 Every boundary of 7 and 8 is the edge of a word, the duration stays inside
 the range and a clip never grows onto a higher-scored one. A clip the steps
@@ -67,6 +69,8 @@ logger = logging.getLogger(__name__)
 MIN_CLIP_SECONDS = 1.0
 
 _SENTENCE_END = (".", "!", "?", "…")
+# What sets a filler off from what follows it ("Bueno, hoy..."), besides a pause.
+_SET_OFF = (",", ";", ":", *_SENTENCE_END)
 # Below this share of whitespace-free items the transcript is segment-level.
 _WORD_LEVEL_SHARE = 0.9
 _EPSILON = 1e-6
@@ -123,6 +127,7 @@ class _Word:
     natural_end: bool  # a natural boundary right after the word
     token: str = ""  # the word in lower case, without accents or punctuation
     sentence_end: bool = False  # the word closes a sentence (punctuation)
+    set_off: bool = False  # punctuation or a pause separates it from the next word
 
 
 def word_timeline(
@@ -163,6 +168,7 @@ def word_timeline(
         _Word(
             start, end, i == 0 or natural_end[i - 1], natural_end[i],
             token=_token(text), sentence_end=text.endswith(_SENTENCE_END),
+            set_off=natural_end[i] or text.endswith(_SET_OFF),
         )
         for i, (start, end, text) in enumerate(parsed)
     ]
@@ -176,8 +182,11 @@ def _token(text: str) -> str:
 
 # What a speaker says before saying something: a clip that opens with one of
 # these has no hook. Whole words (tokens), longest first when matched. Words
-# that are also content ("este", "nada", "y") are not here: trimming one that
-# was content would cut the sentence.
+# that are also content ("este", "nada", "y") are not here. And every one of
+# these is also content in some sentence ("Como decía mi abuela...", "A ver si
+# entendemos", "Entonces fue cuando...", "Bueno es el que ayuda"), so one is
+# trimmed only when it is SET OFF from what follows: its last word carries
+# punctuation or a pause comes after it (``_Word.set_off``).
 _FILLERS = tuple(sorted(
     (
         ("bueno",), ("eh",), ("ehh",), ("em",), ("ehm",), ("mm",), ("mmm",), ("um",), ("uh",), ("uhm",),
@@ -191,11 +200,12 @@ _FILLERS = tuple(sorted(
 
 
 def _filler_lengths(words: List[_Word], index: int) -> List[int]:
-    """How many words each filler that starts at ``index`` has, longest first."""
+    """How many words each filler set off at ``index`` has, longest first."""
     return [
         len(filler) for filler in _FILLERS
         if index + len(filler) <= len(words)
         and all(words[index + i].token == part for i, part in enumerate(filler))
+        and words[index + len(filler) - 1].set_off
     ]
 
 
@@ -288,19 +298,17 @@ def _complete_end(words, first, last, start, rules, allowed) -> Tuple[Optional[f
     current = words[last]
     if current.natural_end and allowed(start, current.end):
         return current.end, False
-    natural = [
+    near = [
         word for word in words[first:]
         if word.natural_end and allowed(start, word.end)
+        and abs(word.end - current.end) <= rules.sentence_snap_seconds + _EPSILON
     ]
-    if natural:
-        def rank(word: _Word):
-            distance = abs(word.end - current.end)
-            near = distance <= rules.sentence_snap_seconds + _EPSILON
-            # Near sentence ends, then near pauses, then whatever is nearest; later on a tie.
-            return (0 if near and word.sentence_end else 1 if near else 2, distance, -word.end)
-
-        return min(natural, key=rank).end, False
+    if near:
+        # Sentence ends before pauses, then the nearest; later on a tie.
+        return min(near, key=lambda w: (not w.sentence_end, abs(w.end - current.end), -w.end)).end, False
     if allowed(start, current.end):
+        # No boundary that near: the end never jumps further (it would change
+        # the clip's length, and price, and could swallow another clip).
         return current.end, True
     return None, False
 

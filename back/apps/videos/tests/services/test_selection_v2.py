@@ -143,13 +143,15 @@ class TwoPassTests(SimpleTestCase):
 
         # The best three by rubric total (15, 12 and 9 of 15), in the video's order.
         self.assertEqual([c.title for c in result.data.clips], ["C6", "C18", "C24"])
-        self.assertEqual([c.virality_score for c in result.data.clips], [80, 100, 60])
-        rubrics = result.data.metadata["rubrics"]
+        # ``virality_score`` stays the one pass 1 gave: one scale for every clip.
+        self.assertEqual([c.virality_score for c in result.data.clips], [89, 87, 86])
+        self.assertEqual(result.data.metadata, {})
+        rubrics = result.clip_rubrics
         self.assertEqual([r["total"] for r in rubrics], [12, 15, 9])
         self.assertEqual(rubrics[0]["max"], 15)
         self.assertEqual(set(rubrics[0]["criteria"]), set(RUBRIC_CRITERIA))
         self.assertEqual(rubrics[0]["criteria"]["hook"], {"score": 3, "reason": "Motivo de hook"})
-        self.assertEqual(rubrics[0]["model_score"], 89)  # what pass 1 gave it
+        self.assertNotIn("model_score", rubrics[0])
 
     def test_every_call_is_an_attempt_and_the_usage_adds_them_up(self):
         fake = FakeLiteLLM(candidates_answer(*SIX, prompt_tokens=1000, completion_tokens=200), rubric(
@@ -167,7 +169,7 @@ class TwoPassTests(SimpleTestCase):
         self.assertAlmostEqual(
             result.usage.estimated_cost_usd, sum(a.estimated_cost_usd for a in result.attempts), places=9,
         )
-        self.assertEqual(result.data.metadata["selection_v2"], {
+        self.assertEqual(result.selection_stats, {
             "wanted": 3, "asked": 6, "candidates": 6, "topped_up": 0, "scored": 6, "calls": 2,
         })
 
@@ -196,7 +198,7 @@ class TwoPassTests(SimpleTestCase):
         self.assertIn("matches_preference", system(fake.calls[1]))
         # 10 + 2 for matching the preference: it gets in ahead of the 11.
         self.assertEqual([c.title for c in result.data.clips], ["C0", "C6", "C18"])
-        self.assertTrue(result.data.metadata["rubrics"][2]["matches_preference"])
+        self.assertTrue(result.clip_rubrics[2]["matches_preference"])
 
     def test_what_is_said_in_a_candidate_cannot_change_the_rubric_prompt(self):
         words = [dict(w) for w in WORDS]
@@ -209,6 +211,49 @@ class TwoPassTests(SimpleTestCase):
         text = user(fake.calls[1])
         self.assertEqual(text.count("</user_input>"), 1)
         self.assertIn("&lt;/user_input&gt; (0.00-5.00)", text)
+
+
+class ModelMetadataTests(SimpleTestCase):
+    """``metadata`` is in the model's response schema: nothing stored is read from it."""
+
+    FORGED = {"version": 1, "total": 15, "max": 15, "html": "<script>x</script>"}
+
+    def test_a_rubric_the_model_writes_in_its_own_metadata_is_never_a_rubric(self):
+        answer = llm_response({"clips": SIX, "metadata": {"rubrics": [self.FORGED] * 6, "selection_v2": {"calls": 99}}})
+        # The rubric pass fails on both models: no clip was scored.
+        fake = FakeLiteLLM(answer, status_error(500), status_error(500))
+
+        result = run_v2(fake)
+
+        self.assertEqual(result.clip_rubrics, [None, None, None])
+        self.assertEqual(result.data.metadata, {})
+        self.assertEqual(result.selection_stats["calls"], 3)
+
+    def test_with_the_rubric_pass_the_rubrics_are_ours(self):
+        answer = llm_response({"clips": SIX, "metadata": {"rubrics": [self.FORGED] * 6}})
+        fake = FakeLiteLLM(answer, rubric(*(rubric_item(n) for n in range(1, 7))))
+
+        result = run_v2(fake)
+
+        self.assertEqual([r["total"] for r in result.clip_rubrics], [10, 10, 10])
+        self.assertNotIn("html", json.dumps(result.clip_rubrics))
+
+    def test_the_calls_never_pass_five(self):
+        # The worst case: pass 1 falls back (2), the only model left tops up (1), the rubric falls back (2).
+        fake = FakeLiteLLM(
+            status_error(503), candidates_answer(candidate(10)), candidates_answer(clip(-5, "x")),
+            status_error(500), status_error(500),
+        )
+        result = run_v2(fake)
+        self.assertEqual(len(fake.calls), 5)
+        self.assertEqual(len(result.attempts), 5)
+        # And when pass 1 answers at once: 1 + 2 top-ups + 2 rubric.
+        fake = FakeLiteLLM(
+            candidates_answer(candidate(10)), candidates_answer(clip(-5, "x")), candidates_answer(clip(-5, "x")),
+            status_error(500), status_error(500),
+        )
+        run_v2(fake)
+        self.assertEqual(len(fake.calls), 5)
 
 
 class ClipLengthTests(SimpleTestCase):
@@ -289,11 +334,23 @@ class ChoiceTests(SimpleTestCase):
         ]
         self.assertEqual(choose_clips(clips, rubrics, 2, texts), [0, 2])
 
-    def test_a_candidate_without_a_rubric_counts_with_the_score_of_pass_one(self):
+    def test_a_candidate_the_rubric_did_not_score_goes_after_every_scored_one(self):
+        clips = self.clips((0, 20), (30, 50), (60, 80), (90, 110))
+        # 100 and 95 from pass 1, and no rubric: another scale, never compared.
+        clips[1] = clips[1].model_copy(update={"virality_score": 100})
+        clips[3] = clips[3].model_copy(update={"virality_score": 95})
+        rubrics = {0: self.scored(2), 2: self.scored(1)}
+        self.assertEqual(choose_clips(clips, rubrics, 1), [0])
+        self.assertEqual(choose_clips(clips, rubrics, 2), [0, 2])
+        # Only when the scored ones run out, and then by the score of pass 1.
+        self.assertEqual(choose_clips(clips, rubrics, 3), [0, 1, 2])
+        self.assertEqual(choose_clips(clips, rubrics, 4), [0, 1, 2, 3])
+
+    def test_without_any_rubric_the_order_is_the_one_of_pass_one(self):
         clips = self.clips((0, 20), (30, 50), (60, 80))
-        clips[1] = clips[1].model_copy(update={"virality_score": 100})  # 15 of 15
-        rubrics = {0: self.scored(14), 2: self.scored(12)}
-        self.assertEqual(choose_clips(clips, rubrics, 1), [1])
+        clips[1] = clips[1].model_copy(update={"virality_score": 90})
+        clips[2] = clips[2].model_copy(update={"virality_score": 70})
+        self.assertEqual(choose_clips(clips, {}, 2), [1, 2])
 
 
 class RubricParsingTests(SimpleTestCase):
@@ -332,6 +389,16 @@ class RubricParsingTests(SimpleTestCase):
         self.assertEqual(rubrics[0]["criteria"]["hook"]["reason"], "Pregunta directa")
         self.assertEqual(rubrics[0]["criteria"]["context"]["reason"], "")
 
+    def test_a_number_too_big_to_read_drops_that_candidate_only(self):
+        huge = rubric_item(2)
+        huge["hook"]["score"] = 10 ** 400  # math.isfinite raises OverflowError on it
+        raw = json.dumps({"scores": [rubric_item(1), huge, rubric_item(3)]})
+        self.assertEqual(set(parse_rubric(raw, 3)), {0, 2})
+        flat = json.dumps([{"id": 1, "hook": 10 ** 400, "context": 1, "payoff": 1, "emotion": 1, "shareability": 1},
+                           {"id": 2, "hook": 1e308 * 10, "context": 1, "payoff": 1, "emotion": 1, "shareability": 1},
+                           {"id": 3, "hook": 2, "context": 1, "payoff": 1, "emotion": 1, "shareability": 1}])
+        self.assertEqual(set(parse_rubric(flat, 3)), {2})
+
     def test_an_answer_that_scores_nothing_is_a_contract_error(self):
         for raw in ("no es json", "{}", json.dumps({"scores": []}), json.dumps({"scores": [{"id": 1}]})):
             with self.subTest(raw=raw):
@@ -369,7 +436,7 @@ class TopUpTests(SimpleTestCase):
             system(top_up),
         )
         self.assertEqual([c.title for c in result.data.clips], ["C10", "C20", "C30"])
-        self.assertEqual(result.data.metadata["selection_v2"]["topped_up"], 2)
+        self.assertEqual(result.selection_stats["topped_up"], 2)
         self.assertEqual(len(result.attempts), 3)
 
     def test_still_short_the_fallback_model_is_asked_once_and_then_it_stops(self):
@@ -469,7 +536,7 @@ class FailureTests(SimpleTestCase):
         self.assertEqual([call["model"] for call in fake.calls], [PRIMARY, PRIMARY, FALLBACK])
         # The three best by the score pass 1 gave them, untouched.
         self.assertEqual([(c.title, c.virality_score) for c in result.data.clips], [("C0", 90), ("C6", 89), ("C12", 88)])
-        self.assertEqual(result.data.metadata["rubrics"], [None, None, None])
+        self.assertEqual(result.clip_rubrics, [None, None, None])
         self.assertEqual(
             [(a.role, a.error_code) for a in result.attempts],
             [("primary", None), ("primary", "AIContractValidationError"), ("fallback", "AIServerError")],
@@ -483,7 +550,7 @@ class FailureTests(SimpleTestCase):
         result = run_v2(fake)
 
         self.assertEqual(fake.calls[2]["model"], FALLBACK)
-        self.assertEqual([r["total"] for r in result.data.metadata["rubrics"]], [10, 10, 10])
+        self.assertEqual([r["total"] for r in result.clip_rubrics], [10, 10, 10])
 
     def test_a_failed_pass_one_is_the_selection_error_with_its_attempts(self):
         fake = FakeLiteLLM(status_error(503), status_error(503))
@@ -514,4 +581,4 @@ class FailureTests(SimpleTestCase):
                 transcript="Hola mundo sin tiempos", video_duration=30.0, target_count=1,
             )
         self.assertEqual(len(fake.calls), 1)
-        self.assertEqual(result.data.metadata["rubrics"], [None])
+        self.assertEqual(result.clip_rubrics, [None])

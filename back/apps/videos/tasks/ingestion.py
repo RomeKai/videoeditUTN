@@ -1060,8 +1060,10 @@ def _stage_select_clips(project_id):
                 reservation, _llm_usage_by_model(capacity_models, result.attempts or [result.usage])
             )
         suggestions = [clip.model_dump(include=_CLIP_SUGGESTION_FIELDS) for clip in result.data.clips]
-        # Selection v2: the rubric of each clip (None when it was not scored).
-        rubrics = (result.data.metadata or {}).get('rubrics') or []
+        # Selection v2: the rubric of each clip (None when it was not scored),
+        # from the field only selection_v2 sets. Never from ``data.metadata``,
+        # which the model's answer fills, and never with the setting off.
+        rubrics = (result.clip_rubrics or []) if selection_v2 else []
         for suggestion, rubric in zip(suggestions, rubrics):
             if rubric:
                 suggestion['rubric'] = rubric

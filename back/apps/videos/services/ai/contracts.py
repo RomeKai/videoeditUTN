@@ -304,3 +304,10 @@ class AIExecutionResult(BaseModel, Generic[T]):
     # that answered). ``usage`` stays the final answering usage. Empty when the
     # producer made a single attempt and did not track attempts.
     attempts: List[ProviderUsage] = Field(default_factory=list)
+    # Selection v2 only (services/ai/selection_v2.py), set by OUR code and never
+    # read from a model answer: the rubric of each clip of ``data.clips``, in
+    # their order (None for a clip it did not score), and the run's counts.
+    # ``data.metadata`` is part of the model's response schema, so nothing the
+    # product stores or serves is ever read from there.
+    clip_rubrics: List[Optional[Dict[str, Any]]] = Field(default_factory=list)
+    selection_stats: Dict[str, Any] = Field(default_factory=dict)

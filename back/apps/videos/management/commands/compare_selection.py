@@ -80,6 +80,17 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         if options["max_clips"] is not None and options["max_clips"] < 1:
             raise CommandError("--max-clips tiene que ser 1 o más.")
+        from django.conf import settings
+
+        from apps.videos.services.ai.llm_credentials import provider_for_model, resolve_api_key
+
+        model = getattr(settings, "AI_DEFAULT_LLM_MODEL", "") or ""
+        if not model or not resolve_api_key(model):
+            # Before anything runs: no call, no usage row.
+            raise CommandError(
+                f"No hay key configurada para el modelo de selección ({model or 'AI_DEFAULT_LLM_MODEL vacío'}, "
+                f"proveedor {provider_for_model(model) if model else '-'}). No se llamó al modelo ni se registró nada."
+            )
         failed = 0
         for project_id in options["project_ids"]:
             try:
@@ -197,7 +208,7 @@ class Command(BaseCommand):
         if gate is not None:
             gate.settle(reservation, _llm_usage_by_model(models, attempts))
         self._record(project, attempts)
-        rubrics = (result.data.metadata or {}).get("rubrics") or []
+        rubrics = list(result.clip_rubrics or []) if two_pass else []
         return {"clips": list(result.data.clips), "rubrics": rubrics, "attempts": attempts}, ""
 
     @staticmethod

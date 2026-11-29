@@ -371,7 +371,7 @@ class VideoClip(models.Model):
     ai_reasoning = models.TextField(blank=True)
     # Selection v2 (AI_SELECTION_V2_ENABLED): how the rubric scored the clip,
     # ``{version, total, max, criteria: {hook|context|payoff|emotion|shareability:
-    # {score 0-3, reason}}, topic?, model_score}`` (services/ai/selection_v2.py).
+    # {score 0-3, reason}}, topic?}`` (services/ai/selection_v2.py). virality_score stays the first pass's.
     # None for every clip selected without it, and for one it could not score.
     selection_rubric = models.JSONField(null=True, blank=True, editable=False)
     
