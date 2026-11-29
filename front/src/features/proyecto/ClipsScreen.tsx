@@ -74,7 +74,9 @@ function useClipActionList(project: Project, handlers: TileHandlers) {
         ...(previewBlocked ? { disabledReason: previewBlocked } : {}),
       });
     }
-    if (display.group === 'failed') actions.push({ key: 'retry', label: 'Reintentar', icon: 'retry', hint: handlers.retryCost(clip), onSelect: () => handlers.onRetry(clip), ...gate('clip.edit') });
+    // While other clips still render (a stopped render that is finishing), a retry is a 409 `project_rendering`.
+    const retryBlocked = project.status === 'rendering' ? { disabledReason: 'Esperá a que terminen los clips que se están renderizando' } : gate('clip.edit');
+    if (display.group === 'failed') actions.push({ key: 'retry', label: 'Reintentar', icon: 'retry', hint: handlers.retryCost(clip), onSelect: () => handlers.onRetry(clip), ...retryBlocked });
     if (display.group === 'draft') {
       // The review only exists while the project waits for it.
       if (project.status === 'awaiting_approval') actions.push({ key: 'review', label: 'Revisar clips', icon: 'check-circle', href: `/proyectos/${project.id}/revision` });
@@ -206,7 +208,7 @@ function ClipTile({ clip, project, actions, display, touch, selecting, picked, o
         }
         failedAction={
           retry ? (
-            <Button size="sm" variant="secondary" iconLeft="retry" onClick={retry.onSelect} loading={retrying} {...gate('clip.edit')}>
+            <Button size="sm" variant="secondary" iconLeft="retry" onClick={retry.onSelect} loading={retrying} {...gate('clip.edit')} {...(retry.disabledReason ? { disabledReason: retry.disabledReason } : {})}>
               Reintentar
             </Button>
           ) : undefined
