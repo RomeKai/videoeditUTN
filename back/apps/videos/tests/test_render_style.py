@@ -170,16 +170,71 @@ class RenderOutdatedTests(CapturedTaskFailures, ClipActionsHarness, APITestCase)
 
         self.assertEqual(self.flags(self.detail(project)), (False, [False]))
 
-    def test_a_rerender_of_an_outdated_style_with_a_kit_is_a_render(self):
-        """It does change the clips: not the 400 of a kit alone."""
+    def test_a_kit_alone_is_never_a_render_also_over_an_outdated_style(self):
+        """Review of #219: it reserved 15 tokens for a kit that no render applies. A rerender without a body applies the style."""
         project, clip = self.whole_video()
         kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
         self.patch_project(project, {"render_layout": "blurred"})
 
         response, delay = self.post(project_url(project, "rerender"), {"brand_kit": str(kit.pk)})
 
-        self.assertEqual(response.status_code, 202, response.content[:300])
+        self.assertEqual((response.status_code, response.data.get("code")), (400, "brand_kit_not_rendered"))
+        delay.assert_not_called()
+        self.assertFalse(Transaction.objects.filter(wallet=self.wallet, status=RESERVED).exists())
+        self.assertEqual(self.balances(), (Decimal("100.00"), Decimal("0")))
+
+        applied, delay = self.post(project_url(project, "rerender"))
+        self.assertEqual(applied.status_code, 202, applied.content[:300])
         delay.assert_called_once_with(str(clip.pk))
+
+    def test_what_this_style_does_not_read_is_not_outdated(self):
+        """Review of #219: options of another layout and the look of subtitles that are off change no video."""
+        project, _clip = self.whole_video()  # fill, without subtitles
+        self.assertEqual((project.render_layout, project.add_subtitles), ("fill", False))
+
+        response = self.patch_project(project, {
+            "pip_corner": "top-left", "trending_text": "Hola", "trending_color": "#00ff80",
+            "subtitle_color": "#abcdef", "subtitle_size": "large", "subtitle_position": "top",
+            "subtitle_words_per_segment": 5,
+        })
+
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertEqual(self.flags(response.data), (False, [False]))
+        # Once the style reads them, they count.
+        self.assertEqual(self.flags(self.patch_project(project, {"add_subtitles": True}).data), (True, [True]))
+        self.assertEqual(self.flags(self.patch_project(project, {"add_subtitles": False}).data), (False, [False]))
+        self.assertEqual(self.flags(self.patch_project(project, {"render_layout": "pip"}).data), (True, [True]))
+
+    def test_a_rerender_that_fails_leaves_its_clips_outdated(self):
+        """Review of #219: the style of a rerender was saved without keeping the one of the files."""
+        project, (clip,) = self.finished(statuses=(DONE,))
+        self.assertIsNone(clip.rendered_style)
+
+        response, _delay = self.post(project_url(project, "rerender"), {"render_layout": "blurred"})
+
+        self.assertEqual(response.status_code, 202, response.content[:300])
+        clip.refresh_from_db()
+        self.assertEqual(clip.rendered_style["render_layout"], "fill")
+        # Its render failed for good: the clip is delivered again with its old file.
+        VideoClip.objects.filter(pk=clip.pk).update(status=DONE)
+        VideoProject.objects.filter(pk=project.pk).update(status=VideoProject.Status.COMPLETED)
+        self.assertEqual(self.flags(self.detail(project)), (True, [True]))
+
+    def test_a_second_click_on_a_rerender_with_a_kit_is_the_409_of_any_render(self):
+        """Review of #219: it said «no necesita un render ni cuesta tokens» seconds after reserving them."""
+        project, _clip = self.whole_video()
+        kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
+        body = {"brand_kit": str(kit.pk), "render_layout": "blurred"}
+        first, _delay = self.post(project_url(project, "rerender"), body)
+        self.assertEqual(first.status_code, 202, first.content[:300])
+
+        # The style is saved now, so the same body changes nothing the render reads.
+        second, delay = self.post(project_url(project, "rerender"), body)
+
+        # What _start_paid_render answers to any second click: its clip waits for the first render.
+        self.assertEqual((second.status_code, second.data.get("code")), (409, "clip_rendering"))
+        delay.assert_not_called()
+        self.assertEqual(Transaction.objects.filter(wallet=self.wallet, status=RESERVED).count(), 1)
 
     def test_the_flags_cost_no_query(self):
         project, _clips = self.finished(statuses=(DONE, DONE, DONE))

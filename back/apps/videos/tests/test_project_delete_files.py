@@ -17,7 +17,7 @@ from unittest.mock import patch
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from apps.videos.models import VideoProject
+from apps.videos.models import VideoClip, VideoProject
 from apps.videos.tests.fakes import FakeRedis
 from apps.videos.tests.test_approved_segments_source import REDIS_CLIENT
 
@@ -127,12 +127,27 @@ class ProjectLocalFilesTests(TestCase):
         self.assertEqual(self.delete(second).status_code, 204)
         self.assertEqual(self.files(), [])
 
+    def test_a_file_a_clip_or_another_spelling_of_its_path_uses_stays(self):
+        """Review of #219: the rows are compared as paths, and a clip's file counts too."""
+        raw = self.media / "videos" / "raw"
+        first = self.project()
+        other = self.project(source="otro.mp4", proxy=None, proxy_r2_key=f"{raw}/../raw/proxy.mp4")
+        VideoClip.objects.create(
+            project=other, title="Clip", start_time=0, end_time=5, s3_object_key=str(raw / "source.mp4"),
+        )
+
+        self.assertEqual(self.delete(first).status_code, 204)
+
+        self.assertEqual(self.files(), ["otro.mp4", "proxy.mp4", "source.mp4"])
+
     def test_a_deleted_workspace_takes_them_too(self):
         self.project()
 
         with self.captureOnCommitCallbacks(execute=True):
             with transaction.atomic():
-                VideoProject.objects.filter(workspace=self.workspace).delete()
+                self.workspace.delete()
+
+        self.assertFalse(VideoProject.objects.exists())
 
         self.assertEqual(self.files(), [])
 

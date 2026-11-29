@@ -53,6 +53,23 @@ def _local_media_file(path):
     return real if inside else None
 
 
+def _local_file_in_use(real) -> bool:
+    """
+    True when a row still points at the local file ``real`` (a realpath): the
+    video or the proxy of a project, or the file of a clip. The keys are
+    compared as paths, so another spelling of the same file counts
+    (``raw/../raw/v.mp4``).
+    """
+    from apps.videos.models import VideoClip, VideoProject
+
+    name = os.path.basename(real)
+    keys = set()
+    for column in ('original_r2_key', 'proxy_r2_key'):
+        keys.update(VideoProject.objects.filter(**{f'{column}__endswith': name}).values_list(column, flat=True))
+    keys.update(VideoClip.objects.filter(s3_object_key__endswith=name).values_list('s3_object_key', flat=True))
+    return any(os.path.isabs(key) and os.path.realpath(key) == real for key in keys)
+
+
 def delete_project_local_files_on_commit(project) -> None:
     """
     With local files (USE_R2=False), deletes the video of a deleted project
@@ -61,8 +78,8 @@ def delete_project_local_files_on_commit(project) -> None:
     else deleted them, and a source weighs up to MAX_UPLOAD_BYTES.
 
     Only that project's files: a path outside ``MEDIA_ROOT`` (or a link, or a
-    relative key) is left, and so is a file another project still uses (the
-    rows are read after the commit). Best effort: a file that cannot be
+    relative key) is left, and so is a file another project or a clip still
+    uses (_local_file_in_use; the rows are read after the commit). Best effort: a file that cannot be
     deleted is logged and left; it never fails the delete. With R2 nothing
     changes: this does nothing.
     """
@@ -83,7 +100,7 @@ def delete_project_local_files_on_commit(project) -> None:
             pass
     for key in (project.original_r2_key, project.proxy_r2_key):
         if key:
-            paths.setdefault(key, Q())
+            paths.setdefault(key, Q(pk__in=()))
     if not paths:
         return
 
@@ -94,8 +111,7 @@ def delete_project_local_files_on_commit(project) -> None:
                 real = _local_media_file(path)
                 if real is None:
                     continue
-                used = by_name | Q(original_r2_key__in=(path, real)) | Q(proxy_r2_key__in=(path, real))
-                if VideoProject.objects.filter(used).exists():
+                if VideoProject.objects.filter(by_name).exists() or _local_file_in_use(real):
                     continue
                 os.remove(real)
                 deleted += 1

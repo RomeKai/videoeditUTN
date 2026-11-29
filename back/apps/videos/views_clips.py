@@ -455,6 +455,8 @@ def _start_paid_render(request, project_id, pick, description, style=None, whole
             reservation = _reserve(project, cost, request.user, description(project, clips))
 
             if style:
+                # This render may fail and leave a clip with its old file: it keeps the style of that file.
+                project.keep_rendered_style(style)
                 VideoProject.objects.filter(pk=project_id).update(**style)
             # The render reads the clip's bounds when it starts: they cannot
             # change while the project renders (ClipDetailView refuses it).
@@ -827,11 +829,15 @@ class ProjectRerenderView(_WorkspaceScoped):
             key for key in RERENDER_FIELDS
             if key in style and VideoProject.render_style_value(key, style[key]) != current[key]
         ]
-        if any(key in style for key in RERENDER_SAVED_FIELDS) and not rendered_changes and not any(
-            # A style saved without rendering (the project's PATCH): this render does change the clips.
-            clip.style_outdated(current)
-            for clip in VideoClip.objects.filter(project_id=project.pk, status__in=_DELIVERED)
+        if (
+            any(key in style for key in RERENDER_SAVED_FIELDS) and not rendered_changes
+            # While it renders, a second click is the 409 of any render (_start_paid_render:
+            # `clip_rendering` or `project_rendering`), not
+            # «no cuesta tokens» seconds after the first one reserved them.
+            and project.status != Status.RENDERING
         ):
+            # Also over clips whose style is outdated: the kit is still not applied, and a
+            # rerender without a body is the one that applies the saved style.
             return _error(400, BRAND_KIT_NOT_RENDERED, 'brand_kit_not_rendered')
 
         def pick(locked):

@@ -272,6 +272,43 @@ class VideoProject(models.Model):
         """The style a render of this project reads now (RENDER_STYLE_FIELDS), as it is compared."""
         return {name: self.render_style_value(name, getattr(self, name)) for name in self.RENDER_STYLE_FIELDS}
 
+    # Fields a render only reads with one setting of another: the options of one
+    # layout, and how the subtitles look when there are any.
+    _LAYOUT_ONLY_FIELDS = {'pip_corner': 'pip', 'trending_color': 'trending', 'trending_text': 'trending'}
+    _SUBTITLE_ONLY_FIELDS = ('subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment')
+
+    @classmethod
+    def effective_render_style(cls, style):
+        """
+        ``style`` (a render_style()) without what a render with it never reads:
+        the options of a layout it does not use, and the look of subtitles it
+        does not add. Two styles equal here give the same video.
+        """
+        skipped = {name for name, layout in cls._LAYOUT_ONLY_FIELDS.items() if style.get('render_layout') != layout}
+        if style.get('add_subtitles') is False:
+            skipped.update(cls._SUBTITLE_ONLY_FIELDS)
+        return {name: value for name, value in style.items() if name not in skipped}
+
+    def keep_rendered_style(self, changes):
+        """
+        Before ``changes`` (field -> new value) are saved without a render having
+        delivered them (the project's PATCH, the style of a rerender that may
+        fail): the clips whose file has no style of its own (rendered before
+        VideoClip.rendered_style) get the style the project has now, the one
+        they were rendered with as far as anyone knows. Call it with the
+        project's row locked, before saving.
+        """
+        current = self.render_style()
+        if any(
+            name in changes and self.render_style_value(name, changes[name]) != current[name]
+            for name in self.RENDER_STYLE_FIELDS
+        ):
+            (
+                VideoClip.objects.filter(project_id=self.pk, rendered_style__isnull=True)
+                .exclude(s3_object_key__isnull=True).exclude(s3_object_key='')
+                .update(rendered_style=current)
+            )
+
     def layout_options(self):
         """The options of one layout only (CORE-03), as get_layout_strategy takes them."""
         return {
@@ -321,10 +358,14 @@ class VideoClip(models.Model):
         """True when this clip's file was rendered with another style than ``style`` (a project's render_style())."""
         if not self.s3_object_key or not isinstance(self.rendered_style, dict):
             return False
-        return any(
-            VideoProject.render_style_value(name, self.rendered_style[name]) != value
-            for name, value in style.items() if name in self.rendered_style
-        )
+        # A field the old render did not save counts as unchanged.
+        rendered = {
+            name: VideoProject.render_style_value(name, self.rendered_style[name]) if name in self.rendered_style else value
+            for name, value in style.items()
+        }
+        # Only what a render reads: an option of another layout, or the look of
+        # subtitles that are off, changes no video.
+        return VideoProject.effective_render_style(rendered) != VideoProject.effective_render_style(style)
 
     virality_score = models.IntegerField(default=0)
     ai_reasoning = models.TextField(blank=True)

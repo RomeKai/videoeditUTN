@@ -571,34 +571,14 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             if locked.status == VideoProject.Status.RENDERING and set(validated_data) - CHANGES_WHILE_RENDERING:
                 # What the render reads must not change under it.
                 raise ProjectRenderingError()
-            self._keep_rendered_style(locked, validated_data)
+            # The clips keep the style they were rendered with: the project then reads render_outdated.
+            locked.keep_rendered_style(validated_data)
             for attr, value in validated_data.items():
                 setattr(locked, attr, value)
             fields = list(validated_data)
             if fields:
                 locked.save(update_fields=fields)
         return locked
-
-    @staticmethod
-    def _keep_rendered_style(locked, validated_data):
-        """
-        Before a PATCH changes what the render reads: the clips whose file has
-        no style of its own (rendered before VideoClip.rendered_style) get the
-        style the project had, which is the one they were rendered with as far
-        as anyone knows. From then on the project reads ``render_outdated``
-        until they are rendered again. Called with the project's row locked.
-        """
-        current = locked.render_style()
-        changed = any(
-            name in validated_data and VideoProject.render_style_value(name, validated_data[name]) != current[name]
-            for name in VideoProject.RENDER_STYLE_FIELDS
-        )
-        if changed:
-            (
-                VideoClip.objects.filter(project_id=locked.pk, rendered_style__isnull=True)
-                .exclude(s3_object_key__isnull=True).exclude(s3_object_key='')
-                .update(rendered_style=current)
-            )
 
     def create(self, validated_data):
         # One transaction: a failure after the INSERT leaves no project behind
