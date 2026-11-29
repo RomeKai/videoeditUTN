@@ -35,10 +35,11 @@ def check_seat_limit(workspace, user_ids, freed=0):
     crear). Con una bajada programada (``pending_plan``) cuentan los lugares
     del plan más chico de los dos: bajar se aceptó porque entraban, y tienen
     que seguir entrando cuando se aplique. Lo mismo con un pago de plan
-    pendiente: al confirmarse, su plan se aplica al momento. Deja de contar
-    cuando se liquida (se confirma, o se cancela con «Seguir con …» en
-    Planes) o cuando vence su checkout (PAYMENTS_CHECKOUT_TTL_SECONDS, la
-    tarea de beat).
+    pendiente: al confirmarse, su plan se aplica al momento. Cuenta mientras
+    Planes lo muestra (seat_limit). Deja de contar cuando se liquida (se
+    confirma, o se cancela con «Seguir con …» en Planes), cuando vence su
+    checkout (PAYMENTS_CHECKOUT_TTL_SECONDS) o cuando se perdió la llamada al
+    proveedor, aunque la tarea de beat todavía no lo haya rechazado.
     """
     new = [user_id for user_id in user_ids if user_id != workspace.owner_id]
     if not new:
@@ -81,7 +82,7 @@ class SeatLimit(NamedTuple):
     limit: int
     plan: object  # SubscriptionPlan, or None without a plan
     pending: dict | None
-    paying: dict | None
+    paying: object  # Payment, with its plan, or None
 
     @property
     def limited_by(self):
@@ -91,7 +92,7 @@ class SeatLimit(NamedTuple):
         se aplica.
         """
         if self.paying is not None:
-            return {'reason': 'pending_payment', 'plan_name': self.paying['plan__name'], 'effective_at': None}
+            return {'reason': 'pending_payment', 'plan_name': self.paying.plan.name, 'effective_at': None}
         if self.pending is not None:
             return {
                 'reason': 'pending_plan',
@@ -106,6 +107,11 @@ def seat_limit(workspace):
     El límite de lugares que controlan check_seat_limit y check_seat_for_accept,
     y que muestra Miembros: ``max_members`` del plan (uno sin plan), o menos
     mientras una bajada programada o un pago de plan pendiente lo achican.
+    El pago cuenta con la misma regla con la que Planes lo muestra
+    (apps.payments.services.subscriptions.waiting_plan_payment): uno cuyo
+    checkout venció, o cuya llamada al proveedor se perdió, ya no se ofrece
+    cancelar, así que tampoco achica el límite. Solo lee: lo rechaza la
+    tarea de beat.
     """
     plan = workspace.subscription_plan
     limit = plan.max_members if plan else 1
@@ -124,15 +130,11 @@ def seat_limit(workspace):
     # A plan payment waiting for its checkout: once confirmed it applies at once, so its seats count too.
     paying = None
     if plan and not workspace._state.adding:
-        from apps.payments.models import Payment
+        from apps.payments.services.subscriptions import waiting_plan_payment
 
-        paying = (
-            Payment.objects.filter(workspace_id=workspace.pk, status=Payment.Status.PENDING, plan__isnull=False)
-            .values('plan__name', 'plan__max_members')
-            .first()
-        )
-    if paying is not None and paying['plan__max_members'] < limit:
-        limit = paying['plan__max_members']
+        paying = waiting_plan_payment(workspace)
+    if paying is not None and paying.plan.max_members < limit:
+        limit = paying.plan.max_members
         pending = None
     else:
         paying = None
@@ -144,7 +146,7 @@ def _raise_no_seats(limit, plan, pending, paying):
         from apps.payments.services.payments import plan_payment_pending_message
 
         raise ValidationError(
-            f"Estás pasando al plan '{paying['plan__name']}', que permite {limit} miembros. "
+            f"Estás pasando al plan '{paying.plan.name}', que permite {limit} miembros. "
             f"{plan_payment_pending_message(plan.name)}"
         )
     if pending is not None:

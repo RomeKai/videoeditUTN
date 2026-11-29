@@ -147,6 +147,64 @@ def test_after_the_expiry_invitations_use_the_current_plans_seats_again(owner, s
 
 
 @override_settings(**SIMULATED, PAYMENTS_CHECKOUT_TTL_SECONDS=DAY)
+@pytest.mark.parametrize('state, waits', [
+    ('open', True),
+    ('opening', True),
+    # The beat task has not run yet in these two.
+    ('expired', False),
+    ('lost', False),
+])
+def test_a_plan_payment_caps_the_seats_exactly_while_planes_shows_it(owner, seeded_plans, state, waits):
+    """
+    One rule (subscriptions.waiting_plan_payment). Before, a checkout that
+    expired kept the 5 seats of Creador until the beat ran: Miembros said
+    «pending_payment Creador» and inviting pointed to a «Seguir con Pro»
+    that Planes no longer offered.
+    """
+    user, workspace = owner
+    set_plan(workspace, seeded_plans['Pro'], renews_at=timezone.now() + timedelta(days=10))
+    for name in ('m0', 'm1', 'm2', 'm3'):
+        join(reload(workspace), make_user(name))  # 5 seats; Creador has 5, Pro 10
+    payment = open_plan_checkout(user, seeded_plans['Creador'])
+    now = timezone.now()
+    started = {
+        'open': now - timedelta(hours=1),
+        'opening': now - timedelta(seconds=10),
+        'expired': now - timedelta(hours=25),
+        # Its provider call started over twice PAYMENTS_PROVIDER_TIMEOUT_SECONDS ago and never stored a checkout.
+        'lost': now - timedelta(minutes=5),
+    }[state]
+    url = payment.checkout_url if state in ('open', 'expired') else ''
+    Payment.objects.filter(pk=payment.pk).update(checkout_url=url, checkout_started_at=started)
+    api = client_for(user)
+
+    shown = api.get('/api/v1/subscription/').json()['pending_payment']
+    members = api.get(f'/api/v1/workspaces/{workspace.pk}/members/').json()
+
+    assert members['seats_used'] == 5
+    if waits:
+        assert shown['id'] == str(payment.pk)
+        assert (members['max_members'], members['limited_by']['reason'], members['limited_by']['plan_name']) == (
+            5, 'pending_payment', 'Creador',
+        )
+        with pytest.raises(ValidationError, match='«Seguir con Pro» en Planes'):
+            join(reload(workspace), make_user('n0'), status=WorkspaceMember.Status.PENDING)
+        return
+    assert shown is None
+    assert (members['max_members'], members['limited_by']) == (10, None)
+    join(reload(workspace), make_user('n0'), status=WorkspaceMember.Status.PENDING)
+    # Only read: nothing settled it. The beat task rejects it, and nothing changes for the seats.
+    payment.refresh_from_db()
+    assert payment.status == 'pending'
+    with mock.patch.object(SimulatedProvider, 'cancel_checkout'):
+        beat_task()
+    payment.refresh_from_db()
+    assert payment.status == 'rejected'
+    assert reload(workspace).subscription_plan == seeded_plans['Pro']
+    assert WorkspaceMember.objects.filter(workspace=workspace).count() == 6
+
+
+@override_settings(**SIMULATED, PAYMENTS_CHECKOUT_TTL_SECONDS=DAY)
 def test_the_same_plan_past_its_checkout_lifetime_gets_a_new_checkout(owner, seeded_plans):
     """Before the beat runs: an expired checkout is never handed out again (paying it would be a late payment)."""
     user, workspace = owner
