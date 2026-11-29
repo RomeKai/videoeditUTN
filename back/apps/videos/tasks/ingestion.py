@@ -80,6 +80,7 @@ from apps.videos.tasks.shared import (
     _is_current_wait,
     _is_retryable_pipeline_error,
     _llm_demand,
+    _selection_v2_demand,
     _llm_identity,
     _llm_usage_by_model,
     _merge_metadata,
@@ -586,12 +587,14 @@ def _stage_prepare_source(project_id):
     advance(project_id, PipelineStage.UPLOADED, PipelineStage.AUDIO_EXTRACTED)
 
 
-def _reserve_selection(project_id, v2_enabled, duration):
+def _reserve_selection(project_id, v2_enabled, duration, two_pass=False):
     gate = _capacity_gate()
     if gate is None:
         return None, None, []
     models = _selection_models(v2_enabled)
-    reservation = gate.reserve(_llm_demand(models, duration), stage=PipelineStage.CLIPS_SELECTED)
+    # Selection v2 (two_pass) makes more calls: it reserves for them.
+    demand = _selection_v2_demand(models, duration) if two_pass else _llm_demand(models, duration)
+    reservation = gate.reserve(demand, stage=PipelineStage.CLIPS_SELECTED)
     _capacity_granted(project_id, PipelineStage.CLIPS_SELECTED)
     return gate, reservation, models
 
@@ -989,6 +992,7 @@ def _commit_ingestion_reservation(project_id):
 
 
 def _stage_select_clips(project_id):
+    from apps.videos.services.ai.clip_length import METADATA_KEY as CLIP_LENGTH_KEY, selection_v2_enabled
     from apps.videos.services.ai.llm_options import reasoning_effort_setting, reasoning_kwargs
     from apps.videos.services.ai.rollout import v2_enabled_for
 
@@ -1033,7 +1037,15 @@ def _stage_select_clips(project_id):
         # Fixed by the branch that actually executes; never re-read afterwards.
         pipeline_version = AIUsageRecord.PipelineVersion.V2
         identity = _llm_identity(getattr(settings, 'AI_DEFAULT_LLM_MODEL', 'unknown'))
-        gate, reservation, capacity_models = _reserve_selection(project_id, True, duration)
+        # Selection v2 (AI_SELECTION_V2_ENABLED, off by default): more calls to
+        # reserve for, and the clip length the project chose. Off, both the
+        # reservation and the call are the ones of before.
+        selection_v2 = selection_v2_enabled()
+        if selection_v2:
+            selection_kwargs['clip_length'] = metadata.get(CLIP_LENGTH_KEY)
+            gate, reservation, capacity_models = _reserve_selection(project_id, True, duration, two_pass=True)
+        else:
+            gate, reservation, capacity_models = _reserve_selection(project_id, True, duration)
         try:
             result = SelectionEngine.select_viral_clips_detailed(**selection_kwargs)
         except Exception as exc:
@@ -1048,6 +1060,11 @@ def _stage_select_clips(project_id):
                 reservation, _llm_usage_by_model(capacity_models, result.attempts or [result.usage])
             )
         suggestions = [clip.model_dump(include=_CLIP_SUGGESTION_FIELDS) for clip in result.data.clips]
+        # Selection v2: the rubric of each clip (None when it was not scored).
+        rubrics = (result.data.metadata or {}).get('rubrics') or []
+        for suggestion, rubric in zip(suggestions, rubrics):
+            if rubric:
+                suggestion['rubric'] = rubric
         usage = result.usage
         usage_rows = usages_for_success(result)
     else:
@@ -1106,6 +1123,7 @@ def _stage_select_clips(project_id):
                         end_time=data['end'],
                         virality_score=int(data['virality_score']),
                         ai_reasoning=data['reasoning'],
+                        selection_rubric=data.get('rubric'),
                         status=VideoClip.Status.DRAFT,
                     )
                     for data in suggestions

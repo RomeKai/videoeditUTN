@@ -21,6 +21,11 @@ Decisions:
 - **Speaker tracking:** ``speaker_tracking=true`` without a layout in the
   prompt also sets ``render_layout='active'`` (the layout that follows the
   speaker), as the creation request does; an explicit layout still wins.
+- **Clip length (selection v2):** with ``AI_SELECTION_V2_ENABLED``, "clips de
+  30 segundos" sets ``metadata['clip_length']`` (the nearest range) and is no
+  longer listed as unsupported. It does not change what was reserved at
+  creation: the render is priced later by the seconds of the clips, and the
+  review shows that price before the user approves.
 - **What the product cannot do:** an ask no setting covers (background music,
   the brand's logo, a clip length...) is listed in ``ignored`` with reason
   ``unsupported``: the ones the fixed vocabulary names in the prompt
@@ -52,6 +57,7 @@ logger = logging.getLogger(__name__)
 # ProjectConfig fields stored in VideoProject.metadata instead of a column.
 METADATA_FIELDS = frozenset({
     "max_clips", "selection_criteria", "render_resolution", "use_seo", "use_ai_thumbnail",
+    "clip_length",
 })
 # Base the creation price is computed with (the view passes no paid add-ons and
 # no resolution tier PricingEngine knows, i.e. the 720p multiplier).
@@ -82,10 +88,16 @@ def unsupported_entries(prompt: Any, config: ProjectConfig, outcome: ValidationO
       (``config.not_applied``) as ``field='other'`` with their ``text``, but
       only the ones that say something new (``_reported_phrases``).
     """
+    from apps.videos.services.ai.clip_length import selection_v2_enabled
     from apps.videos.services.ai.prompt_hints import unsupported_asks
     from apps.videos.services.ai.prompt_parser import model_not_applied_enabled
 
-    entries = [{"field": key, "reason": UNSUPPORTED_REASON} for key in unsupported_asks(prompt)]
+    asks = unsupported_asks(prompt)
+    if selection_v2_enabled() and "clip_length" in set(outcome.applied) | {item["field"] for item in outcome.ignored}:
+        # Selection v2 has a setting for it, and this request's length was
+        # read: applied, or ignored for its own reason (sent explicitly).
+        asks = [key for key in asks if key != "clip_duration"]
+    entries = [{"field": key, "reason": UNSUPPORTED_REASON} for key in asks]
     if model_not_applied_enabled():
         entries += [
             {"field": OTHER_FIELD, "reason": UNSUPPORTED_REASON, "text": phrase}
@@ -236,6 +248,10 @@ def explicit_config_fields(raw: Any) -> List[str]:
     if layout is not None and str(layout).strip():
         keys.add("render_layout")
     keys -= {name for name in _BLANK_NOT_SENT & keys if _blank(raw.get(name))}
+    from apps.videos.services.ai.clip_length import normalize_clip_length, selection_v2_enabled
+
+    if "clip_length" in keys and not (selection_v2_enabled() and normalize_clip_length(raw.get("clip_length"))):
+        keys.discard("clip_length")  # selection v2 off, or left blank: not sent
     return sorted(name for name in ProjectConfig.model_fields if name in keys)
 
 

@@ -76,6 +76,7 @@ sequenceDiagram
 |---------|--------------------|---------|--------|--------------------|
 | Transcripción con Groq (`_stage_transcribe`) | `groq/<AI_DEFAULT_TRANSCRIPTION_MODEL>` | `_transcription_demand`: `audio_seconds` = duración del video (mínimo 1) y `requests` = un request por ventana de 598 s (600 s menos 2 s de solapamiento) | `_audio_usage`: segundos facturados. `requests` no se ajusta | `transcribed` |
 | Selección V2 (`_stage_select_clips`) | `_selection_models(True)`: el primario y el fallback si es distinto y su proveedor tiene key | `_llm_demand`: `tokens` = `ceil(minutos × AI_CAPACITY_LLM_TOKENS_PER_AUDIO_MINUTE) + AI_CAPACITY_LLM_PROMPT_TOKENS + AI_CAPACITY_LLM_OUTPUT_TOKENS` (mínimo 1 minuto) y `requests` = 1, en cada modelo | `_llm_usage_by_model` con los intentos. Si falla, `_selection_failure_usage` | `clips_selected` |
+| Selección v2 (`_stage_select_clips` con `AI_SELECTION_V2_ENABLED`) | Los mismos de la selección V2 | `_selection_v2_demand`: `tokens` = `2 × ceil(minutos × AI_CAPACITY_LLM_TOKENS_PER_AUDIO_MINUTE) + 3 × (AI_CAPACITY_LLM_PROMPT_TOKENS + AI_CAPACITY_LLM_OUTPUT_TOKENS)` y `requests` = 3 (candidatos, top-up y rúbrica; [03](03-transcripcion-moderacion-seleccion.md#capacidad-uso-y-costo)) | Igual que la selección V2, con todas las llamadas hechas | `clips_selected` |
 | Selección legacy | `_selection_models(False)`: el modelo de `GeminiFlashStrategy` (`AI_DEFAULT_LLM_MODEL`) | Igual que V2, solo en ese modelo | Ninguno: el selector legacy no informa tokens y queda la reserva | `clips_selected` |
 | Lector de prompts (`_PromptParseCapacity`) | `_selection_models(True)` | `ceil(caracteres del prompt / 4) + AI_CAPACITY_LLM_PROMPT_TOKENS + AI_CAPACITY_LLM_OUTPUT_TOKENS` tokens y 1 request | Igual que la selección V2 | La etapa siguiente a la actual |
 | SEO (`_generate_social_metadata`) | `_selection_models(True)` | `_seo_demand`: `ceil((caracteres del transcript del clip + del título) / 4) + AI_CAPACITY_LLM_PROMPT_TOKENS + AI_CAPACITY_LLM_OUTPUT_TOKENS` tokens y 1 request | Igual que la selección V2. Si la moderación frena el post antes del LLM, `_release_seo_capacity` devuelve todo | `seo` |
@@ -355,6 +356,8 @@ Todos los settings de IA de [settings/base.py](../../back/backend/settings/base.
 | `AI_CLIP_MIN_SECONDS` / `AI_CLIP_MAX_SECONDS` | `15.0` / `60.0` | Duración de un clip anclado a palabras |
 | `AI_CLIP_SNAP_TOLERANCE_SECONDS` | `1.0` | Tolerancia para ajustar los bordes a palabras |
 | `AI_CLIP_PAUSE_SECONDS` | `0.5` | Pausa mínima entre palabras que cuenta como borde natural |
+| `AI_SELECTION_V2_ENABLED` | `False` | Selección v2 ([03](03-transcripcion-moderacion-seleccion.md#selección-v2-optativa-apagada-por-defecto)): dos pasadas con rúbrica, cortes refinados, duración de los clips por proyecto y cantidad garantizada. `GET pricing/` lo informa como `clip_length_enabled`. Apagado, la selección, su costo y la API son los de antes |
+| `AI_CLIP_SENTENCE_SNAP_SECONDS` | `3.0` | Solo con selección v2: cuánto puede moverse un borde para caer en un borde de oración |
 | `AI_DEFAULT_TRANSCRIPTION_MODEL` | `whisper-large-v3-turbo` | Modelo de Groq. Su bucket es `groq/<modelo>` |
 | `AI_TRANSCRIPTION_TIMEOUT_SECONDS` | `120.0` | Timeout de cada request a Groq (un chunk de audio); conectar tiene 5 s. Sin reintentos del SDK: el provider reintenta el chunk ante 429, 5xx o conexión, y un timeout es `AITimeoutError` y reintenta Celery |
 | `TRANSCRIPTION_BACKEND` | `groq` | Backend con V2: `groq` o `local`. Sin fallback automático entre ellos |
@@ -544,6 +547,28 @@ Solo mira transacciones `RESERVED` con `created_at` de hace al menos `--min-age-
 - **Restauración.** Después de liquidar un render pedido después (`clip_render`), devuelve como estaban los clips que ese render no renderizó (`_restore_rerendered_clips`). No es parte de la liquidación: si falla (un corte de la base después del commit), la línea dice `result=committed` o `rolled_back` con `restore=error=<clase>`, se loguea `render.clip_restore_failed`, y `recover_stuck_renders` la reintenta en su próxima corrida (`kind=restore`). Antes, ese error se informaba como si la liquidación hubiera fallado.
 - **Errores.** Un error de pago o de base al liquidar se informa en su línea y el barrido sigue. Si hubo alguno, el comando termina con error (código 1) para que un cron lo note. Una restauración que falló no cambia el código de salida: la liquidación quedó, y la restauración la reintenta `recover_stuck_renders`; se cuenta aparte en `restore_errors`.
 - **Lo que queda en reporte.** Un render que sigue `RENDERING` sin worker lo maneja `recover_stuck_renders` (re-encola, falla o reporta), también en un proyecto que ya terminó o falló mientras un clip renderizaba. Una creación cuyo encolado falló ya no deja una: el request falla el proyecto y devuelve la reserva. Si eso también falla por un error de base (`project.not_queued_not_recorded`), queda `uploaded` con la reserva tomada (`in_progress`) y `recover_stuck_renders` lo re-encola a los 30 min, como a cualquier ingesta cuyo mensaje se perdió ([abajo](#ingestas-que-no-avanzan-kindingestion)). Una reserva sin proyecto se revisa con el workspace dueño de la billetera: borrar un proyecto con una reserva `reserved`, o mientras renderiza o procesa, responde 409, así que solo quedan las de antes de esa regla. Un proyecto trabado del todo en `uploaded`, `ingesting` o `rendering` (ningún worker, nada en `RENDER_STUCK_AFTER_SECONDS`, nada entregado) sí se borra: devuelve sus reservas en la misma transacción ([06](06-render-caras-y-hablante.md#renders-que-pide-el-usuario)). La aprobación de una revisión ya no deja una: toma el proyecto, reserva y aprueba en una sola transacción, así que un proceso que muere en el medio no deja nada.
+
+## Operación: comparar la selección v2
+
+Para decidir si prender `AI_SELECTION_V2_ENABLED`, `compare_selection` corre las dos selecciones sobre proyectos que ya existen y las muestra lado a lado. No hace falta prender nada antes.
+
+```bash
+# En la máquina de la demo (alias `demo` de documents/runbooks/demo-en-la-nube.md)
+demo exec web python manage.py compare_selection <id_de_proyecto> [<otro_id> ...]
+# Probar otra duración de clips para la v2
+demo exec web python manage.py compare_selection <id_de_proyecto> --clip-length long
+# Media corrida: los clips que el proyecto ya tiene como «antes»
+demo exec web python manage.py compare_selection <id_de_proyecto> --stored-as-old
+# Terminal angosta: una tabla debajo de la otra
+demo exec web python manage.py compare_selection <id_de_proyecto> --stacked
+```
+
+- El id del proyecto es el de su URL en la web (`/proyectos/<id>`). Tiene que tener transcript guardado: cualquier proyecto que llegó a la revisión.
+- **No escribe nada en el proyecto y no cobra tokens.** Las llamadas al modelo son reales (unos 3,5 centavos de dólar por proyecto de 20 minutos entre las dos selecciones) y pasan por los buckets de capacidad si están prendidos.
+- Cada llamada deja una fila `AIUsageRecord` con etapa `selection_eval`. `export_ai_pilot_metrics --level record` las muestra con esa etapa; `--level project` no las suma al costo del proyecto, que solo cuenta `transcription` y `selection`.
+- La salida tiene títulos y palabras del video: queda en la terminal de quien lo corre, nunca en logs.
+- Qué mirar: si los clips de la v2 abren con una frase que engancha y cierran una idea, si los motivos de la rúbrica coinciden con lo que uno ve, cuántos segundos suman (el render se cobra por segundo) y el costo de las llamadas de cada lado.
+- Para prenderlo después: `AI_SELECTION_V2_ENABLED=True` en el `.env` de `web` y de `worker`, y reiniciar los dos. Para apagarlo, `False` y reiniciar: los proyectos ya seleccionados no cambian.
 
 ## Operación: detener un render
 

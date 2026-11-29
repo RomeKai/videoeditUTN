@@ -6,6 +6,7 @@ from rest_framework import serializers
 from rest_framework.fields import empty
 from rest_framework.exceptions import APIException
 from .models import VideoProject, VideoClip, ClipLayer, BrandKit, normalize_color
+from .services.ai.clip_length import CLIP_LENGTH_VALUES, selection_v2_enabled
 from .services.ai.selection_criteria import (
     MAX_SELECTION_CRITERIA_CHARS,
     normalize_selection_criteria,
@@ -374,6 +375,16 @@ class VideoProjectSerializer(serializers.ModelSerializer):
         required=False, allow_blank=True, write_only=True,
         max_length=MAX_SELECTION_CRITERIA_CHARS,
     )
+    # Selection v2 (AI_SELECTION_V2_ENABLED): how long the clips should be.
+    # Stored in metadata at creation. With the setting off the field does not
+    # exist (get_fields): it is ignored like any unknown one, as before.
+    clip_length = serializers.ChoiceField(
+        choices=CLIP_LENGTH_VALUES, required=False, allow_blank=True, write_only=True,
+        help_text=(
+            "Solo con `Pricing.clip_length_enabled`: `auto` (15 a 60 s, lo de siempre), `short` (15 a 30 s), "
+            "`medium` (30 a 60 s) o `long` (60 a 90 s). El render se cobra por los segundos de los clips."
+        ),
+    )
     # Paid add-on (PricingEngine 'seo_optimization'): captions and hashtags are
     # generated for each ScheduledPost of the project (ADR-013). Creation only.
     use_seo = serializers.BooleanField(required=False, write_only=True)
@@ -410,6 +421,8 @@ class VideoProjectSerializer(serializers.ModelSerializer):
         workspace = self.context.get('workspace')
         if workspace is not None and 'brand_kit' in fields:
             fields['brand_kit'].queryset = BrandKit.objects.filter(workspace=workspace)
+        if not selection_v2_enabled():
+            fields.pop('clip_length', None)
         return fields
 
     def get_proxy_url(self, obj):
@@ -579,6 +592,7 @@ class VideoProjectSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         # The criterion only applies when the project is created (ingestion starts then).
         validated_data.pop('selection_criteria', None)
+        validated_data.pop('clip_length', None)  # read by the selection, at creation only
         validated_data.pop('use_seo', None)  # charged at creation only
         validated_data.pop('render_resolution', None)  # priced at creation only
         # The pipeline and the price depend on it: a link project turned into a
@@ -636,6 +650,7 @@ class VideoProjectSerializer(serializers.ModelSerializer):
 
     def _create(self, validated_data):
         criteria = normalize_selection_criteria(validated_data.pop('selection_criteria', None))
+        clip_length = validated_data.pop('clip_length', None)
         use_seo = validated_data.pop('use_seo', None)
         render_resolution = validated_data.pop('render_resolution', None)
         # Creamos el proyecto normal
@@ -648,6 +663,7 @@ class VideoProjectSerializer(serializers.ModelSerializer):
         
         if raw_numbers.get('max_clips') is not None: project.metadata['max_clips'] = raw_numbers['max_clips']
         if criteria: project.metadata['selection_criteria'] = criteria
+        if clip_length: project.metadata['clip_length'] = clip_length
         if render_resolution: project.metadata['render_resolution'] = render_resolution
         # Prompt-to-Edit (PTE-01b): parsed at the start of ingestion; what the
         # request sets explicitly wins over the parsed config.

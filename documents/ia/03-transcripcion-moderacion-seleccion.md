@@ -18,6 +18,8 @@ Las tres etapas de IA del [pipeline de ingesta](02-pipeline-de-ingesta.md) corre
 | `provider_for_model`, `resolve_api_key` | [services/ai/llm_credentials.py](../../back/apps/videos/services/ai/llm_credentials.py) | Proveedor y key por prefijo del modelo, pasada en cada llamada |
 | `build_timestamped_transcript` | [services/ai/transcript_formatter.py](../../back/apps/videos/services/ai/transcript_formatter.py) | Transcript en líneas `[START-END] texto` |
 | `sanitize_clips`, `ClipRules`, `word_timeline` | [services/ai/clip_validation.py](../../back/apps/videos/services/ai/clip_validation.py) | Validación de cada clip, bordes por palabra y duración objetivo |
+| `TwoPassSelectionProvider`, `parse_rubric`, `choose_clips` | [services/ai/selection_v2.py](../../back/apps/videos/services/ai/selection_v2.py) | [Selección v2](#selección-v2-optativa-apagada-por-defecto), solo con `AI_SELECTION_V2_ENABLED` |
+| `rules_for`, `CLIP_LENGTH_RANGES` | [services/ai/clip_length.py](../../back/apps/videos/services/ai/clip_length.py) | La duración de los clips que eligió la persona, como `ClipRules` del proyecto |
 | `normalize_selection_criteria` | [services/ai/selection_criteria.py](../../back/apps/videos/services/ai/selection_criteria.py) | Limpia el criterio de selección del usuario |
 | `record_usages`, `usages_for_success`, `usages_for_failure` | [services/ai/usage_recorder.py](../../back/apps/videos/services/ai/usage_recorder.py) | Filas de `AIUsageRecord` |
 
@@ -258,6 +260,104 @@ flowchart TD
 
 Con V2 apagado para el proyecto, `_stage_select_clips` llama a `SelectionEngine.select_viral_clips(..., v2_enabled=False)` sin volver a leer el switch. `_select_legacy` usa `GeminiFlashStrategy` (el mismo `AI_DEFAULT_LLM_MODEL`) en una sola llamada `json_object`, sin fallback, con las mismas reglas de aislamiento, criterio, `reasoning_effort` y validación (`sanitize_clips`). Agrega el título aislado al prompt y completa `virality_score=0` y `reasoning="-"` si faltan. Los errores del proveedor pasan por `classify_llm_error`, así que reintenta lo mismo que V2. Una key ausente o una respuesta vacía lanzan `ValueError` (no reintentable). La reserva de capacidad es solo del primario y nunca se ajusta: la llamada legacy no informa tokens.
 
+## Selección v2 (optativa, apagada por defecto)
+
+Con `AI_SELECTION_V2_ENABLED=True` y el proyecto en V2 (`v2_enabled_for`), la selección la hace `TwoPassSelectionProvider` ([services/ai/selection_v2.py](../../back/apps/videos/services/ai/selection_v2.py)) en vez de `LiteLLMSelectionProvider`. **Con el setting en `False` (el default) nada de esta sección corre:** el prompt, la llamada, la reserva de capacidad, las filas de uso y los clips son los de [Flujo: selección de clips](#flujo-selección-de-clips). Lo prueban `FlagOffTests` (la misma llamada y los mismos clips que el código anterior, guardados en `tests/services/golden/selection_flag_off.json`) y `StageOffTests`. El selector legacy no cambia con ningún valor del setting.
+
+```mermaid
+sequenceDiagram
+    participant St as _stage_select_clips
+    participant G as CapacityGate
+    participant V2 as TwoPassSelectionProvider
+    participant LL as litellm
+    participant CV as clip_validation
+
+    St->>G: reserve con _selection_v2_demand (3 requests)
+    St->>V2: select_clips(..., rules=rules_for(clip_length))
+    V2->>LL: pasada 1, candidatos: el doble de clips (primario y, si falla, fallback)
+    LL-->>V2: candidatos
+    V2->>CV: sanitize_clips con cortes refinados
+    opt menos candidatos válidos que clips pedidos y hay lugar en el video
+        V2->>LL: una llamada más por los que faltan, fuera de los rangos tomados
+        opt sigue faltando y hay fallback
+            V2->>LL: una llamada al modelo de fallback
+        end
+    end
+    V2->>LL: pasada 2, rúbrica de cada candidato (primario y, si falla, fallback)
+    LL-->>V2: puntajes y motivos
+    V2->>V2: choose_clips: los mejores, sin solaparse y variados
+    V2-->>St: clips, rubrics, attempts con todas las llamadas
+    St->>G: settle con los tokens reales de cada llamada
+```
+
+### Duración que elige la persona
+
+`clip_length` se guarda en `metadata` y lo lee `rules_for` ([services/ai/clip_length.py](../../back/apps/videos/services/ai/clip_length.py)):
+
+| `clip_length` | Rango | Nota |
+|---------------|-------|------|
+| `auto` o ausente | `AI_CLIP_MIN_SECONDS` a `AI_CLIP_MAX_SECONDS` (15 a 60 s) | Lo de siempre |
+| `short` | 15 a 30 s | |
+| `medium` | 30 a 60 s | |
+| `long` | 60 a 90 s | |
+
+- El rango va al prompt («Each clip should be 60-90 seconds long») y a `ClipRules` del proyecto, así que `sanitize_clips` lo hace cumplir en modo anclado.
+- **Tope del render.** El máximo nunca pasa `max_render_segment_seconds()` (`RENDER_CLIP_SOFT_TIME_LIMIT / RENDER_CLIP_SECONDS_PER_SECOND`, 1800 s por defecto), el mismo tope que revisa la aprobación. Si ese tope queda bajo el mínimo del rango, el mínimo baja con él.
+- **De dónde sale.** Del campo `clip_length` de la creación ([01](01-creacion-de-proyecto.md)) o del prompt ([04](04-prompt-to-edit.md#duración-de-los-clips-con-selección-v2)). No se puede cambiar después: la selección corre una vez.
+- **Candidatos.** La pasada 1 pide el doble de clips hasta lo que el video aguanta (`duración // mínimo`) y hasta 24. Un video de 5 minutos con `long` aguanta 5 clips de 60 s.
+- Con el setting apagado, `rules_for` devuelve los settings aunque el proyecto tenga `clip_length`.
+
+### Cortes: gancho al inicio e idea completa al final
+
+`ClipRules.refined()` prende dos pasos más de `sanitize_clips` en modo anclado, después de `_fit_duration` (`_refine_boundaries`):
+
+1. **Inicio.** Si el clip abre en medio de una oración, el inicio va al inicio de oración más cercano dentro de `AI_CLIP_SENTENCE_SNAP_SECONDS` (3 s). Después se sacan las muletillas del principio (`_FILLERS`: «bueno», «eh», «entonces», «o sea», «a ver», «como les decía»...) mientras el inicio no se mueva más que `AI_CLIP_SNAP_TOLERANCE_SECONDS` (1 s). Una muletilla de varias palabras se saca entera o se deja. Palabras que también son contenido («este», «nada», «y») no están en la lista.
+2. **Fin.** Si el clip termina en medio de una oración, el fin va a un borde natural que el rango permita: primero un final de oración (puntuación) dentro de `AI_CLIP_SENTENCE_SNAP_SECONDS`, después una pausa dentro de ese margen, después el borde natural más cercano. Solo si el rango no tiene ninguno el fin queda donde estaba, y se cuenta (`open_end`): pasa con un transcript sin puntuación ni pausas.
+3. **Lo que no cambia.** Todo borde es el borde de una palabra (sigue el anclaje de #68), la duración queda en el rango y un clip nunca crece sobre otro de mayor puntaje ni sobre un rango ya tomado. Si ninguna variante cumple eso, el clip queda como lo dejó `_fit_duration`.
+4. El prompt de la pasada 1 pide lo mismo al modelo (`_extra_selection_rules`). Se loguean conteos: `selection.clips_refined kept filler_trimmed sentence_snapped open_end`.
+
+### Dos pasadas y rúbrica
+
+1. **Pasada 1.** `LiteLLMSelectionProvider.select_clips` sin cambios (primario y un fallback), con las reglas de corte en el prompt y `target_count` = candidatos.
+2. **Pasada 2.** Una llamada con el texto de cada candidato (`clip_text`, aislado en `<user_input>`) y el schema `_RubricAnswer`. Cinco criterios, cada uno de 0 a 3 con un motivo de una línea en español: `hook` (gancho en los primeros 3 s), `context` (se entiende sin el resto), `payoff` (cierre), `emotion` (emoción o novedad) y `shareability` (se compartiría). También un `topic` de 1 a 3 palabras y, si hay criterio de selección, `matches_preference`.
+3. **`parse_rubric`** lee cada candidato por separado: un puntaje fuera de rango se ajusta, un candidato mal formado se deja afuera, los motivos quedan en una línea de hasta 160 caracteres. Si no se pudo leer ninguno es `AIContractValidationError` y prueba el fallback.
+4. **`choose_clips`** se queda con los mejores `target_count` por total (0 a 15), nunca dos que se solapen. Un candidato sobre lo mismo que uno ya elegido (mismo `topic` o 60 % de las palabras en común) pierde 2 puntos; uno que coincide con el criterio del usuario gana 2. Los elegidos vuelven en el orden del video.
+5. **Qué guarda.** `VideoClip.selection_rubric` = `{version, total, max, criteria: {<criterio>: {score, reason}}, topic, model_score}` y `virality_score` = el total llevado a 0-100 (`model_score` conserva el puntaje de la pasada 1). `ai_rationale_log.raw_ai_output` lleva la misma `rubric`. El serializer de clips la devuelve como `selection_rubric` (`null` en todo clip elegido sin selección v2).
+6. **Si la rúbrica falla** en los dos modelos, los clips conservan el puntaje de la pasada 1 y quedan sin rúbrica: una selección ya pagada no se pierde. Un transcript sin tiempos no pasa por la rúbrica.
+
+### Cantidad garantizada, sin bucles
+
+Si la pasada 1 dio menos candidatos válidos que clips pedidos y el video tiene lugar fuera de lo ya elegido (`room_for_more`), `_top_up` hace **una** llamada más al primario por los que faltan, con los rangos tomados en el prompt («ALREADY TAKEN») y descartando lo que los pise (`sanitize_clips(taken=...)`). Si sigue faltando y hay fallback, **una** llamada al modelo de fallback. Ahí termina, falte lo que falte. Si la pasada 1 ya tuvo que usar el fallback, solo se le pregunta al fallback. Un top-up que falla no hace fallar la selección: queda su intento con el error.
+
+En total son 2 llamadas en el caso normal y 6 como máximo (2 + 2 + 2).
+
+### Capacidad, uso y costo
+
+- **Capacidad.** `_reserve_selection(..., two_pass=True)` reserva `_selection_v2_demand`: 3 requests y `2 × tokens del transcript + 3 × (AI_CAPACITY_LLM_PROMPT_TOKENS + AI_CAPACITY_LLM_OUTPUT_TOKENS)`, en el primario y en el fallback con key. `settle` ajusta con `_llm_usage_by_model` sobre todas las llamadas hechas, igual que antes.
+- **Uso.** Cada llamada es un `ProviderUsage` en `attempts` (o en `usage_attempts` del error) y una fila `AIUsageRecord` de etapa `selection`. `metadata.selection_usage` es la suma de todas (`total_usage`); el costo queda `None` si el de alguna llamada es desconocido.
+- **Soft time limit.** Corta sin más llamadas y el error lleva todo lo gastado hasta ahí.
+- **Costo esperado.** Es una estimación con los precios de `pricing.py`, no una medición. Un video de 20 minutos (unos 9.800 tokens de entrada) que pide 8 clips con `gemini/gemini-3.8-flash` (0,75 / 3,75 USD por millón hasta 2026-12-31):
+
+| | Entrada | Salida | USD |
+|--|---------|--------|-----|
+| Hoy, una llamada | ~9.800 | ~720 | ~0,010 |
+| v2, pasada 1 (16 candidatos) | ~10.000 | ~1.450 | ~0,013 |
+| v2, pasada 2 (rúbrica de 16) | ~5.200 | ~2.250 | ~0,012 |
+| **v2, total** | | | **~0,025** (2,5 veces) |
+| Top-up, cuando hace falta | ~10.000 | ~500 | +0,009 por llamada |
+
+  Son cerca de 1,5 centavos de dólar más por video; con los precios de lista de 2027 (el doble), unos 3. Con `long` la pasada 2 lee más texto (unos 0,003 USD más). El razonamiento del modelo (`AI_LLM_REASONING_EFFORT`) se cobra como salida y no está en la tabla. El costo real de cada corrida lo imprime `compare_selection`.
+
+### Comparar antes de prenderlo: `compare_selection`
+
+`python manage.py compare_selection <id_de_proyecto> [...]` ([management/commands/compare_selection.py](../../back/apps/videos/management/commands/compare_selection.py)) corre la selección de antes y la v2 sobre el transcript guardado de proyectos que ya existen, con las keys de la máquina, y las imprime lado a lado: inicio, fin, duración, puntaje, título y primeras palabras de cada clip, más la rúbrica de la v2 y, por lado, los segundos totales, los tokens de render que costarían y el costo de las llamadas.
+
+- No necesita `AI_SELECTION_V2_ENABLED`: corre la v2 a propósito.
+- **No escribe nada en el proyecto y no cobra nada:** ni clips, ni `metadata`, ni etapa, ni billetera.
+- Las llamadas son reales. Pasan por los buckets de capacidad si están prendidos y cada una deja una fila `AIUsageRecord` con etapa `selection_eval`, que el export por proyecto no suma al costo del proyecto ([07](07-capacidad-costos-y-operacion.md#operación-comparar-la-selección-v2)).
+- Opciones: `--clip-length auto|short|medium|long` (por defecto, la del proyecto), `--max-clips N`, `--stored-as-old` (usa los clips guardados como «antes» y no llama a la selección de antes), `--stacked` (una tabla debajo de la otra) y `--words N`.
+- Un fallo de un lado se informa con la clase del error y el otro lado sigue.
+
 ## Errores, reintentos y casos borde
 
 | Situación | Qué pasa | Dónde |
@@ -286,7 +386,7 @@ Con V2 apagado para el proyecto, `_stage_select_clips` llama a `SelectionEngine.
 
 **`VideoProject`**: `transcript_data` (palabras o segmentos con `start`, `end`, `text`), `ai_rationale_log` (`suggestions_count` y `raw_ai_output` con las sugerencias) y las claves de `metadata` `full_text`, `transcription_usage`, `moderation` (`outcome`, `latency_s`, `checked_at`), `selection_usage` y `selection_reasoning_effort`. Si faltaba, también `duration` y `resolution`.
 
-**`VideoClip`**: una fila por sugerencia, en `draft`.
+**`VideoClip`**: una fila por sugerencia, en `draft`. Con selección v2, `selection_rubric` (si no, `null`).
 
 **`AIUsageRecord`**: una fila por intento ejecutado, solo de inserción. `attempt` es el `pipeline_attempts` del proyecto al escribirla; `success` es `error_code is None`; `error_code` es la clase del error, nunca su mensaje. Precios y export en [07](07-capacidad-costos-y-operacion.md).
 
@@ -301,7 +401,7 @@ Con V2 apagado para el proyecto, `_stage_select_clips` llama a `SelectionEngine.
 
 Una fila de 0 tokens tiene costo 0, salvo con `AITimeoutError`, `AIConnectionError` (menos `AIConnectionNotEstablishedError`), `AIUnexpectedProviderError` o `SoftTimeLimitExceeded`: ahí el cobro es incierto (`is_billing_uncertain`) y el costo queda `None`. Una ejecución repetida (re-entrega o pérdida del proyecto) deja dos filas con el mismo `attempt`: son dos cobros reales.
 
-**Logs** (sin texto del usuario): `transcription.started`, `transcription.completed`, `transcription.chunk_without_speech`, `transcription.chunk_retry`, `transcription.usage_not_attached`, `transcription.local_model_loading`; `moderation.passed`, `moderation.blocked` (con las categorías), `moderation.failed`, `moderation.rate_limit_wait`, `moderation.pass_not_remembered`, `pipeline.moderation_overridden`, `pipeline.moderation_outcome_not_recorded`; `selection.started`, `selection.completed`, `selection.primary_failed`, `selection.fallback_failed`, `selection.no_fallback`, `selection.schema_unsupported`, `selection.ungrounded_transcript`, `selection.duration_inferred_from_transcript`, `selection.clips_sanitized`, `selection.legacy_call`, `selection.legacy_failed`, `llm.reasoning_effort_skipped` y `transcript_formatter.truncated`.
+**Logs** (sin texto del usuario): `transcription.started`, `transcription.completed`, `transcription.chunk_without_speech`, `transcription.chunk_retry`, `transcription.usage_not_attached`, `transcription.local_model_loading`; `moderation.passed`, `moderation.blocked` (con las categorías), `moderation.failed`, `moderation.rate_limit_wait`, `moderation.pass_not_remembered`, `pipeline.moderation_overridden`, `pipeline.moderation_outcome_not_recorded`; `selection.started`, `selection.completed`, `selection.primary_failed`, `selection.fallback_failed`, `selection.no_fallback`, `selection.schema_unsupported`, `selection.ungrounded_transcript`, `selection.duration_inferred_from_transcript`, `selection.clips_sanitized`, `selection.clips_refined`, `selection_v2.completed`, `selection_v2.topped_up`, `selection_v2.top_up_failed`, `selection_v2.rubric_failed`, `selection.legacy_call`, `selection.legacy_failed`, `llm.reasoning_effort_skipped` y `transcript_formatter.truncated`.
 
 ## Configuración
 
@@ -332,6 +432,8 @@ Una fila de 0 tokens tiene costo 0, salvo con `AITimeoutError`, `AIConnectionErr
 | `AI_CLIP_MIN_SECONDS`, `AI_CLIP_MAX_SECONDS` | 15.0, 60.0 | Duración objetivo (prompt y modo anclado) |
 | `AI_CLIP_SNAP_TOLERANCE_SECONDS` | 1.0 | Distancia máxima para mover un borde a una palabra |
 | `AI_CLIP_PAUSE_SECONDS` | 0.5 | Silencio que cuenta como borde natural |
+| `AI_SELECTION_V2_ENABLED` | `False` | [Selección v2](#selección-v2-optativa-apagada-por-defecto): dos pasadas con rúbrica, cortes refinados, `clip_length` y cantidad garantizada. Apagado, todo queda como antes |
+| `AI_CLIP_SENTENCE_SNAP_SECONDS` | 3.0 | Solo con selección v2: cuánto puede moverse un borde para caer en un borde de oración |
 
 ## Referencias
 

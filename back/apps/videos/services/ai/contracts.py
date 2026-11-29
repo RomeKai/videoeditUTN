@@ -144,6 +144,8 @@ SubtitleSizeValue = Literal["small", "medium", "large"]
 SubtitlePositionValue = Literal["top", "center", "bottom"]
 # The resolution tiers PricingEngine and SubscriptionPlan.max_resolution use.
 RenderResolutionValue = Literal["720p", "1080p", "4K"]
+# How long the clips should be (services/ai/clip_length.py; a test keeps both in sync).
+ClipLengthValue = Literal["auto", "short", "medium", "long"]
 
 # Requests the workspace plan may forbid and that change the price. They are
 # never applied as parsed: ConfigValidator (PTE-01b) checks them first.
@@ -183,6 +185,9 @@ class ProjectConfig(BaseModel):
     # Stored in VideoProject.metadata, like the create view does.
     max_clips: Optional[int] = Field(default=None, ge=1, le=PROJECT_CONFIG_MAX_CLIPS)
     selection_criteria: Optional[str] = Field(default=None, max_length=300)
+    # Selection v2 only (AI_SELECTION_V2_ENABLED): off, the parser neither asks
+    # the model for it nor reads it (prompt_parser._request_schema, lenient_config).
+    clip_length: Optional[ClipLengthValue] = None
     # Plan-gated requests (PLAN_GATED_FIELDS), metadata keys the pricing reads.
     render_resolution: Optional[RenderResolutionValue] = None
     use_seo: Optional[bool] = None

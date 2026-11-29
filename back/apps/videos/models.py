@@ -369,6 +369,11 @@ class VideoClip(models.Model):
 
     virality_score = models.IntegerField(default=0)
     ai_reasoning = models.TextField(blank=True)
+    # Selection v2 (AI_SELECTION_V2_ENABLED): how the rubric scored the clip,
+    # ``{version, total, max, criteria: {hook|context|payoff|emotion|shareability:
+    # {score 0-3, reason}}, topic?, model_score}`` (services/ai/selection_v2.py).
+    # None for every clip selected without it, and for one it could not score.
+    selection_rubric = models.JSONField(null=True, blank=True, editable=False)
     
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
     # Which delivery of render_clip_task owns the RENDERING clip: set by the
@@ -567,6 +572,10 @@ class AIUsageRecord(models.Model):
         SELECTION = 'selection', 'Selection'
         SEO = 'seo', 'Social metadata'
         MODERATION = 'moderation', 'Content moderation'
+        # Calls of `manage.py compare_selection`: an internal comparison of the
+        # selection on a project's stored transcript. Never part of what the
+        # project's own pipeline spent.
+        SELECTION_EVAL = 'selection_eval', 'Selection comparison (internal)'
 
     class PipelineVersion(models.TextChoices):
         LEGACY = 'legacy', 'Legacy'
