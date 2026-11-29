@@ -2,7 +2,7 @@
 # Levanta la demo en la nube de punta a punta (documents/runbooks/demo-en-la-nube.md, pasos 4 a 7)
 # en una máquina Ubuntu con Docker. Hace lo mismo que el runbook, sin copiar y pegar bloques:
 #
-#   bash instalar.sh <dominio> <email> [--sin-redes] [--sin-ejemplos | --con-ejemplos] [--tiktok-publico | --tiktok-privado]
+#   bash instalar.sh <dominio> <email> [--sin-redes] [--sin-ejemplos | --con-ejemplos] [--tiktok-publico | --tiktok-privado] [--workers=N | --workers=auto]
 #   bash instalar.sh onecreator-demo.duckdns.org vos@ejemplo.com
 #
 # - Busca el repo en /opt/videoeditUTN o ~/videoeditUTN (si no está, lo clona en ~/videoeditUTN),
@@ -24,16 +24,41 @@
 # - --sin-ejemplos: la cuenta queda sin los dos proyectos [DEMO] ni las notificaciones de ejemplo
 #   (tus proyectos reales no se tocan). Las corridas siguientes la dejan así; --con-ejemplos los
 #   vuelve a crear.
+# - El worker: tantos procesos como aguanta la máquina (DEMO_WORKER_CONCURRENCY en el .env de la
+#   raíz): el menor entre los vCPU y la memoria en GiB dividida 3, entre 1 y 6. Cada proceso
+#   renderiza un clip a la vez, así que una máquina más grande renderiza más clips juntos. Un
+#   número puesto a mano en el .env, o con --workers=N, se conserva en las corridas siguientes;
+#   --workers=auto vuelve a calcularlo.
+# - El render codifica con el preset «veryfast» de x264 y CRF 20 (RENDER_FFMPEG_PRESET y
+#   RENDER_FFMPEG_CRF en back/.env) en lugar de «medium» con CRF 23: la misma calidad o algo más,
+#   con menos CPU por clip y un archivo más grande. Un preset puesto a mano en back/.env se
+#   conserva, con su CRF.
 #
 # Se puede correr de nuevo: actualiza el código y reconstruye, y conserva las keys, la contraseña
 # de la web y la de la base (cambiar esa última después del primer `up` rompe la base).
 set -uo pipefail
+
+# Procesos del worker que el script elige solo: uno cada 3 GiB de memoria (un render de 1080p con
+# su FFmpeg ocupa cerca de 1 GiB, y la máquina también corre la base, la API y la web), nunca más
+# que los vCPU, y entre 1 y WORKERS_MAX. A mano (--workers=N o el .env) se puede pedir hasta
+# WORKERS_TOPE_MANUAL.
+WORKERS_GIB_POR_PROCESO=3
+WORKERS_MAX=6
+WORKERS_TOPE_MANUAL=16
+# El encode del render (RENDER_FFMPEG_PRESET y RENDER_FFMPEG_CRF en back/.env) si nadie puso otro.
+# El código usa el preset «medium» de x264 con su calidad constante por defecto (CRF 23). En una
+# máquina de pocos vCPU, «veryfast» con CRF 20 da una calidad medida (SSIM y PSNR) apenas mayor
+# con menos de la mitad de CPU en el encoder, en un archivo un 30 % más grande
+# (documents/runbooks/demo-en-la-nube.md).
+PRESET_RENDER=veryfast
+CRF_RENDER=20
 
 DOMINIO=""
 EMAIL=""
 SIN_REDES=no
 EJEMPLOS=""
 TIKTOK=""
+WORKERS_PEDIDOS=""
 for arg in "$@"; do
   case "$arg" in
     --sin-redes) SIN_REDES=si ;;
@@ -41,7 +66,13 @@ for arg in "$@"; do
     --con-ejemplos) EJEMPLOS=si ;;
     --tiktok-publico) TIKTOK=publico ;;
     --tiktok-privado) TIKTOK=privado ;;
-    --*) printf 'No conozco la opción %s. Uso: bash instalar.sh <dominio> <email> [--sin-redes] [--sin-ejemplos | --con-ejemplos] [--tiktok-publico | --tiktok-privado]\n' "$arg" >&2; exit 1 ;;
+    --workers=auto) WORKERS_PEDIDOS=auto ;;
+    --workers=*)
+      WORKERS_PEDIDOS="${arg#--workers=}"
+      if ! [[ "$WORKERS_PEDIDOS" =~ ^[1-9][0-9]?$ ]] || (( WORKERS_PEDIDOS > WORKERS_TOPE_MANUAL )); then
+        printf -- '--workers pide un número entre 1 y %s, o auto (vino «%s»).\n' "$WORKERS_TOPE_MANUAL" "$WORKERS_PEDIDOS" >&2; exit 1
+      fi ;;
+    --*) printf 'No conozco la opción %s. Uso: bash instalar.sh <dominio> <email> [--sin-redes] [--sin-ejemplos | --con-ejemplos] [--tiktok-publico | --tiktok-privado] [--workers=N | --workers=auto]\n' "$arg" >&2; exit 1 ;;
     *) if [[ -z "$DOMINIO" ]]; then DOMINIO="$arg"; elif [[ -z "$EMAIL" ]]; then EMAIL="$arg"; fi ;;
   esac
 done
@@ -129,6 +160,21 @@ probar_key() {
 # docker compose lee un `$` de back/.env como el comienzo de una variable y corta el valor.
 con_pesos() { [[ "$1" == *'$'* ]]; }
 
+# Cuántos procesos del worker aguanta esta máquina: min(vCPU, GiB de memoria / 3), entre 1 y WORKERS_MAX.
+# Deja los vCPU y los MiB que encontró en WORKERS_CPUS y WORKERS_MIB, y el resultado en WORKERS_AUTO.
+calcular_workers() {
+  WORKERS_CPUS="$(nproc 2>/dev/null || true)"
+  [[ "$WORKERS_CPUS" =~ ^[0-9]+$ ]] && (( WORKERS_CPUS >= 1 )) || WORKERS_CPUS=1
+  WORKERS_MIB="$(LC_ALL=C free -m 2>/dev/null | awk '/^Mem:/ {print $2; exit}')"
+  [[ "$WORKERS_MIB" =~ ^[0-9]+$ ]] || WORKERS_MIB=0
+  WORKERS_AUTO=$(( WORKERS_MIB / (WORKERS_GIB_POR_PROCESO * 1024) ))
+  # Sin el dato de la memoria, lo de siempre: hasta 2.
+  (( WORKERS_MIB > 0 )) || WORKERS_AUTO=2
+  (( WORKERS_AUTO <= WORKERS_CPUS )) || WORKERS_AUTO=$WORKERS_CPUS
+  (( WORKERS_AUTO <= WORKERS_MAX )) || WORKERS_AUTO=$WORKERS_MAX
+  (( WORKERS_AUTO >= 1 )) || WORKERS_AUTO=1
+}
+
 es_placeholder() { [[ -z "$1" || "$1" == your-* || "$1" == gsk-your* || "$1" == sk-your* || "$1" == xai-your* ]]; }
 
 # ---------------------------------------------------------------------------------------------
@@ -197,6 +243,17 @@ set_env "$ENV_BACK" AI_FALLBACK_LLM_MODEL gemini/gemini-3.1-flash-lite
 set_env "$ENV_BACK" AI_TRANSCRIPTION_LANGUAGE es
 set_env "$ENV_BACK" USE_R2 False
 set_env "$ENV_BACK" MAINTENANCE_MODE False
+# El encode del render: el de la nube si no hay un preset; uno puesto a mano se conserva, con su CRF
+# (sin CRF, el de x264: 23).
+PRESET="$(limpiar "$(get_env "$ENV_BACK" RENDER_FFMPEG_PRESET)")"
+CRF="$(limpiar "$(get_env "$ENV_BACK" RENDER_FFMPEG_CRF)")"
+if [[ -z "$PRESET" ]]; then
+  set_env "$ENV_BACK" RENDER_FFMPEG_PRESET "$PRESET_RENDER"
+  [[ -n "$CRF" ]] || { set_env "$ENV_BACK" RENDER_FFMPEG_CRF "$CRF_RENDER"; CRF="$CRF_RENDER"; }
+  ok "el render codifica con x264 «$PRESET_RENDER» y CRF $CRF (RENDER_FFMPEG_PRESET y RENDER_FFMPEG_CRF en back/.env)"
+else
+  ok "el render codifica con x264 «$PRESET» y CRF ${CRF:-23} (lo que ya estaba en back/.env)"
+fi
 
 # Keys de un archivo, si lo subiste (scp keys.env ubuntu@<IP>:~/).
 KEY_REDES_NUEVA=no
@@ -314,6 +371,30 @@ PG="$(get_env "$ENV_RAIZ" POSTGRES_PASSWORD)"
 if [[ -z "$EJEMPLOS" ]]; then
   if [[ "$(get_env "$ENV_RAIZ" DEMO_SIN_EJEMPLOS)" == 1 ]]; then EJEMPLOS=no; else EJEMPLOS=si; fi
 fi
+# Procesos del worker: lo que pidió esta corrida; si no, un número puesto a mano en el .env (distinto
+# del que este script calculó la vez anterior, que queda en DEMO_WORKER_AUTO); si no, el cálculo.
+calcular_workers
+WORKERS_ANTES="$(limpiar "$(get_env "$ENV_RAIZ" DEMO_WORKER_CONCURRENCY)")"
+WORKERS_AUTO_ANTES="$(limpiar "$(get_env "$ENV_RAIZ" DEMO_WORKER_AUTO)")"
+WORKERS_A_MANO=no
+if [[ -n "$WORKERS_PEDIDOS" && "$WORKERS_PEDIDOS" != auto ]]; then
+  WORKERS="$WORKERS_PEDIDOS"; WORKERS_A_MANO=si
+elif [[ "$WORKERS_PEDIDOS" != auto && -n "$WORKERS_ANTES" && "$WORKERS_ANTES" != "$WORKERS_AUTO_ANTES" ]]; then
+  if [[ "$WORKERS_ANTES" =~ ^[1-9][0-9]?$ ]] && (( WORKERS_ANTES <= WORKERS_TOPE_MANUAL )); then
+    WORKERS="$WORKERS_ANTES"; WORKERS_A_MANO=si
+  else
+    aviso "DEMO_WORKER_CONCURRENCY=«$WORKERS_ANTES» en el .env no es un número entre 1 y $WORKERS_TOPE_MANUAL: lo calculo de nuevo"
+    WORKERS="$WORKERS_AUTO"
+  fi
+else
+  WORKERS="$WORKERS_AUTO"
+fi
+if [[ "$WORKERS_A_MANO" == si ]]; then
+  ok "worker: $WORKERS procesos, puestos a mano (esta máquina: $WORKERS_CPUS vCPU y $WORKERS_MIB MiB; el cálculo daría $WORKERS_AUTO, y --workers=auto lo usa)"
+  if (( WORKERS > WORKERS_AUTO )); then aviso "$WORKERS procesos es más de lo que el cálculo le da a esta máquina ($WORKERS_AUTO): si el worker muere por memoria («Killed» en demo logs worker), volvé con --workers=auto"; fi
+else
+  ok "worker: $WORKERS procesos ($WORKERS_CPUS vCPU y $WORKERS_MIB MiB; cada uno renderiza un clip a la vez; --workers=N lo cambia)"
+fi
 # Con redes reales: la lista por defecto de la demo (una sola copia, la de docker-compose.demo.yml) más REDES_REALES.
 LISTA_REAL=""
 if [[ "$REDES" == si ]]; then
@@ -356,7 +437,10 @@ BASIC_AUTH_USER=demo
 BASIC_AUTH_HASH='$HASH'
 BASIC_AUTH_COOKIE_TOKEN=$COOKIE
 POSTGRES_PASSWORD=$PG
+DEMO_WORKER_CONCURRENCY=$WORKERS
 EOF
+  # Solo para este script: el número de arriba lo calculó él (uno puesto a mano no lleva esta línea).
+  [[ "$WORKERS_A_MANO" == si ]] || printf 'DEMO_WORKER_AUTO=%s\n' "$WORKERS" >> "$ENV_RAIZ"
   # Solo con redes reales: sin la línea, docker-compose.demo.yml usa su lista (Redes y Publicar en mocks).
   [[ -z "$LISTA_REAL" ]] || printf 'DEMO_API_REAL=%s\n' "$LISTA_REAL" >> "$ENV_RAIZ"
   # Solo para este script (docker compose no la usa): la cuenta queda sin los ejemplos.
