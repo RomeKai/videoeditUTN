@@ -28,6 +28,23 @@
 	#   /static/*, /admin/*    el admin de Django, con su propio login.
 	#   /mockServiceWorker.js  el service worker de los mocks: el navegador lo vuelve a pedir solo,
 	#                          sin la página; es un archivo público de MSW.
+	#
+	# Caddy compara esas rutas ya limpias (sin `..` ni `//`) y sin mirar mayúsculas; el nginx y
+	# Django, no. Sin las dos reglas de abajo, `/api/../admin/x` pasaba como `/admin/x` (sin la
+	# cookie) y `/Admin/x` o `/MEDIA/x` pasaban como abiertas y las respondía la web, sin usuario ni
+	# contraseña. Se rechazan antes de todo, mirando la ruta tal como llegó (ya decodificada: un
+	# `%2e%2e` también cuenta):
+	#   - cualquier ruta con un tramo `..`;
+	#   - una ruta que Caddy toma por abierta pero que no empieza, letra por letra, con uno de esos
+	#     prefijos (`/Admin/x`, `//admin/x`, `/./media/x`).
+	@con_puntos vars_regexp {http.request.uri.path} (^|/)\.\.(/|$)
+	respond @con_puntos 400
+	@abierta_torcida {
+		path /api/* /media/* /static/* /admin/* /mockServiceWorker.js
+		not vars_regexp {http.request.uri.path} ^(/(api|media|static|admin)/|/mockServiceWorker\.js$)
+	}
+	respond @abierta_torcida 404
+
 	@protegido not path /api/* /media/* /static/* /admin/* /mockServiceWorker.js
 	route @protegido {
 		basic_auth {
