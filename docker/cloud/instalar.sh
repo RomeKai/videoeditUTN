@@ -2,7 +2,7 @@
 # Levanta la demo en la nube de punta a punta (documents/runbooks/demo-en-la-nube.md, pasos 4 a 7)
 # en una máquina Ubuntu con Docker. Hace lo mismo que el runbook, sin copiar y pegar bloques:
 #
-#   bash instalar.sh <dominio> <email> [--sin-redes] [--sin-ejemplos | --con-ejemplos]
+#   bash instalar.sh <dominio> <email> [--sin-redes] [--sin-ejemplos | --con-ejemplos] [--tiktok-publico | --tiktok-privado]
 #   bash instalar.sh onecreator-demo.duckdns.org vos@ejemplo.com
 #
 # - Busca el repo en /opt/videoeditUTN o ~/videoeditUTN (si no está, lo clona en ~/videoeditUTN),
@@ -14,7 +14,9 @@
 #   solo la saltea) la web manda Redes y Publicar al backend real, y lo que se publique SALE A LA RED.
 #   Sin ella quedan en mocks, como siempre. La key queda en back/.env: las corridas siguientes
 #   siguen con redes reales sin volver a pedirla. --sin-redes la saca y vuelve a los mocks.
-#   Con redes reales, TikTok solo puede publicar en privado (SOCIAL_TIKTOK_PRIVACY_LEVELS=SELF_ONLY).
+#   Con redes reales, TikTok solo puede publicar en privado (SOCIAL_TIKTOK_PRIVACY_LEVELS=SELF_ONLY),
+#   salvo con --tiktok-publico (todas las privacidades); las corridas siguientes lo recuerdan y
+#   --tiktok-privado vuelve a solo «Solo yo».
 # - .env de la raíz: el dominio, el email y una contraseña nueva para entrar a la web, que queda en
 #   ~/demo-clave-web.txt (solo para tu usuario). Con redes reales, también DEMO_API_REAL.
 # - Levanta todo, espera a la API, siembra la cuenta de la demo y comprueba el HTTPS. Vuelve a
@@ -31,12 +33,15 @@ DOMINIO=""
 EMAIL=""
 SIN_REDES=no
 EJEMPLOS=""
+TIKTOK=""
 for arg in "$@"; do
   case "$arg" in
     --sin-redes) SIN_REDES=si ;;
     --sin-ejemplos) EJEMPLOS=no ;;
     --con-ejemplos) EJEMPLOS=si ;;
-    --*) printf 'No conozco la opción %s. Uso: bash instalar.sh <dominio> <email> [--sin-redes] [--sin-ejemplos | --con-ejemplos]\n' "$arg" >&2; exit 1 ;;
+    --tiktok-publico) TIKTOK=publico ;;
+    --tiktok-privado) TIKTOK=privado ;;
+    --*) printf 'No conozco la opción %s. Uso: bash instalar.sh <dominio> <email> [--sin-redes] [--sin-ejemplos | --con-ejemplos] [--tiktok-publico | --tiktok-privado]\n' "$arg" >&2; exit 1 ;;
     *) if [[ -z "$DOMINIO" ]]; then DOMINIO="$arg"; elif [[ -z "$EMAIL" ]]; then EMAIL="$arg"; fi ;;
   esac
 done
@@ -232,6 +237,10 @@ done
 
 # Redes y Publicar: reales con una key de Ayrshare, mocks sin ella.
 REDES=no
+# TikTok: lo que pidió esta corrida, o si no lo que dejó la anterior (DEMO_TIKTOK_PUBLICO en el .env de la raíz).
+if [[ -z "$TIKTOK" ]]; then
+  if [[ "$(get_env .env DEMO_TIKTOK_PUBLICO)" == 1 ]]; then TIKTOK=publico; else TIKTOK=privado; fi
+fi
 valor="$(limpiar "$(get_env "$ENV_BACK" "$KEY_REDES")")"
 if [[ "$SIN_REDES" == si ]]; then
   unset_env "$ENV_BACK" "$KEY_REDES"
@@ -275,11 +284,20 @@ else
     # El tope: si alguien puso otro a mano, se conserva (10 es el valor por defecto del backend).
     TOPE="$(limpiar "$(get_env "$ENV_BACK" SOCIAL_MAX_PROFILES)")"
     if [[ -z "$TOPE" || "$TOPE" == 10 ]]; then set_env "$ENV_BACK" SOCIAL_MAX_PROFILES "$MAX_PERFILES_REDES"; fi
-    # En la demo, TikTok solo en privado: el backend no ofrece ni acepta otra privacidad.
-    set_env "$ENV_BACK" SOCIAL_TIKTOK_PRIVACY_LEVELS "$PRIVACIDAD_TIKTOK"
+    # En la demo, TikTok solo en privado (el backend no ofrece ni acepta otra privacidad), salvo
+    # con --tiktok-publico: sin el setting el backend ofrece todas.
+    if [[ "$TIKTOK" == publico ]]; then
+      unset_env "$ENV_BACK" SOCIAL_TIKTOK_PRIVACY_LEVELS
+    else
+      set_env "$ENV_BACK" SOCIAL_TIKTOK_PRIVACY_LEVELS "$PRIVACIDAD_TIKTOK"
+    fi
     # Si quedó de un ensayo, apuntaría a un doble de Ayrshare.
     unset_env "$ENV_BACK" AYRSHARE_BASE_URL
-    ok "Redes y Publicar van al backend real: lo que se publique SALE A LA RED (TikTok, solo en privado)"
+    if [[ "$TIKTOK" == publico ]]; then
+      ok "Redes y Publicar van al backend real: lo que se publique SALE A LA RED (TikTok: todas las privacidades, también público)"
+    else
+      ok "Redes y Publicar van al backend real: lo que se publique SALE A LA RED (TikTok, solo en privado; --tiktok-publico lo abre)"
+    fi
   else
     unset_env "$ENV_BACK" "$KEY_REDES"
     ok "Redes y Publicar quedan en mocks (sin $KEY_REDES)"
@@ -343,6 +361,8 @@ EOF
   [[ -z "$LISTA_REAL" ]] || printf 'DEMO_API_REAL=%s\n' "$LISTA_REAL" >> "$ENV_RAIZ"
   # Solo para este script (docker compose no la usa): la cuenta queda sin los ejemplos.
   [[ "$EJEMPLOS" == si ]] || printf 'DEMO_SIN_EJEMPLOS=1\n' >> "$ENV_RAIZ"
+  # Solo para este script: TikTok con todas las privacidades (--tiktok-publico).
+  [[ "$TIKTOK" != publico ]] || printf 'DEMO_TIKTOK_PUBLICO=1\n' >> "$ENV_RAIZ"
 )
 chmod 600 "$ENV_RAIZ" "$CLAVE_WEB_FILE"
 if "${DC[@]}" config --quiet 2>&1 | grep -q .; then "${DC[@]}" config --quiet; falla "docker compose se queja de la configuración (arriba)"; fi
@@ -400,12 +420,18 @@ else
   aviso "https://$DOMINIO todavía no responde bien (${code:-sin respuesta}). Lo más común: el dominio no apunta a esta máquina, o los puertos 80 y 443 están cerrados en el security group. Mirá: demo logs caddy --tail 50"
 fi
 
+if [[ "$TIKTOK" == publico ]]; then
+  AVISO_TIKTOK="    - TikTok: todas las privacidades (--tiktok-publico). En «Quién puede ver
+      este video», «Todos» lo publica PÚBLICO. --tiktok-privado vuelve a solo «Solo yo»."
+else
+  AVISO_TIKTOK="    - TikTok: solo en privado. El panel ofrece nada más que «Solo yo» en
+      «Quién puede ver este video» (SOCIAL_TIKTOK_PRIVACY_LEVELS=SELF_ONLY
+      en back/.env). Si ves otras opciones, elegí «Solo yo» igual. --tiktok-publico lo abre."
+fi
 if [[ "$REDES" == si ]]; then
   AVISO_REDES="  REDES Y PUBLICAR SON REALES: lo que publiques SALE A LA RED.
     - Conectá la red en Ajustes > Redes, con una cuenta de prueba.
-    - TikTok: solo en privado. El panel ofrece nada más que «Solo yo» en
-      «Quién puede ver este video» (SOCIAL_TIKTOK_PRIVACY_LEVELS=SELF_ONLY
-      en back/.env). Si ves otras opciones, elegí «Solo yo» igual.
+$AVISO_TIKTOK
     - Instagram y YouTube no tienen esa opción: ahí sale público.
     - Para volver a los mocks: este script con --sin-redes."
 else
