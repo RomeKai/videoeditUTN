@@ -29,9 +29,9 @@ const postsOf = (clipId: string, status: string) => db().posts.filter((post) => 
 const publishButton = (name = 'Publicar') => within(screen.getByRole('region', { name: 'Acciones' })).getByRole('button', { name });
 const whenButton = (name: string) => within(screen.getByRole('group', { name: 'Cuándo publicar' })).getByRole('button', { name });
 
-async function openPanel(clipIds: string[] = [CLIPS.first], scenario?: string, platforms?: Array<'TIKTOK' | 'INSTAGRAM_REELS' | 'YOUTUBE_SHORTS'>) {
+async function openPanel(clipIds: string[] = [CLIPS.first], scenario?: string, platforms?: Array<'TIKTOK' | 'INSTAGRAM_REELS' | 'YOUTUBE_SHORTS'>, prepare?: () => void) {
   const onClose = vi.fn();
-  const view = renderScenario(<PublishPanel clipIds={clipIds} platforms={platforms} onClose={onClose} />, { scenario });
+  const view = renderScenario(<PublishPanel clipIds={clipIds} platforms={platforms} onClose={onClose} />, { scenario, prepare });
   const panel = await screen.findByRole('dialog', { name: clipIds.length > 1 ? `Publicar ${clipIds.length} clips` : 'Publicar clip' });
   await within(panel).findByRole('heading', { name: 'Redes' });
   return { onClose, panel, client: view.queryClient, ...view };
@@ -133,6 +133,31 @@ describe('E1 · Publicar', () => {
     expect(within(panel).getByRole('tab', { name: /TikTok/ })).toHaveTextContent('Sobran 141');
     expect(within(panel).getByText('Acortá el texto de TikTok: sobran 141')).toBeInTheDocument();
     expect(publishButton()).toBeDisabled();
+  });
+
+  it('pide aceptar el recorte por red y publica con el caption editado', async () => {
+    const { panel, onClose } = await openPanel([CLIPS.first], 'estudio-norte', ['INSTAGRAM_REELS'], () => {
+      const data = db();
+      const instagram = data.socialAccounts.find((account) => account.platform === 'INSTAGRAM_REELS' && account.status === 'connected');
+      const project = data.projects.find((item) => item.clips.some((clip) => clip.id === CLIPS.first));
+      if (!instagram || !project) throw new Error('faltan la cuenta o el proyecto de la prueba');
+      instagram.limits.max_duration_seconds = 10;
+      project.metadata.use_seo = false;
+      saveDb(data);
+    });
+
+    const checkbox = await within(panel).findByRole('checkbox', { name: /Recortar automáticamente/ });
+    expect(checkbox).not.toBeChecked();
+    expect(publishButton()).toBeDisabled();
+    fireEvent.change(within(panel).getByLabelText('Caption'), { target: { value: 'Caption propio para el recorte' } });
+    fireEvent.click(checkbox);
+    expect(publishButton()).toBeEnabled();
+    fireEvent.click(publishButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
+    expect(postsOf(CLIPS.first, 'QUEUED')).toContainEqual(expect.objectContaining({
+      platform: 'INSTAGRAM_REELS', trim_limit_seconds: 10, caption: 'Caption propio para el recorte',
+    }));
   });
 
   it('plan Gratis: una red sin conectar muestra el candado del plan que conecta, sin «Conectar»', async () => {

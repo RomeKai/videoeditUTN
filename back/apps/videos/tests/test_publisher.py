@@ -127,6 +127,22 @@ class DirectPublishingTests(PublisherHarness, TestCase):
 
 
 class WhatGoesOutTests(PublisherHarness, TestCase):
+    def test_consented_clip_is_sent_using_only_the_trimmed_variant(self):
+        post = self.make_post(Platform.YOUTUBE_SHORTS, trim_limit_seconds=180)
+        VideoClip.objects.filter(pk=self.clip.pk).update(end_time=190)
+        VideoProject.objects.filter(pk=self.project.pk).update(transcript_data=[
+            {'start': 0.1, 'end': 178, 'text': 'primero'},
+            {'start': 179, 'end': 189, 'text': 'segundo'},
+        ])
+        with patch(PUBLISH, return_value=PUBLISHED) as publish, patch(
+            'apps.videos.services.publish_variants.trimmed_media_url', return_value='https://r2.test/variant.mp4',
+        ) as variant:
+            self.run_task(post)
+        variant.assert_called_once_with('clips/a.mp4', Platform.YOUTUBE_SHORTS, 178.88, 180)
+        self.assertEqual(self.sent(publish)[0].media_url, 'https://r2.test/variant.mp4')
+        self.clip.refresh_from_db()
+        self.assertEqual(self.clip.s3_object_key, 'clips/a.mp4')
+
     def test_a_queued_post_fails_without_publishing_if_its_clip_grew_past_the_network_limit(self):
         post = self.make_post(Platform.YOUTUBE_SHORTS)
         VideoClip.objects.filter(pk=self.clip.pk).update(end_time=181)

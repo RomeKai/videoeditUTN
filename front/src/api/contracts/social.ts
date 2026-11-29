@@ -62,6 +62,8 @@ export const ScheduledPost = z.object({
   /** Raw exception text. Not shown: the UI uses `error_message`. */
   error_log: z.string().nullable(),
   retry_count: z.number().int().nonnegative(),
+  /** Maximum for the agreed trim. Null/absent means the original clip is used. */
+  trim_limit_seconds: z.number().int().positive().nullable().optional(),
   generated_caption: z.string().nullable(),
   generated_hashtags: z.array(z.string()).nullable(),
   created_at: IsoDateTime,
@@ -96,8 +98,8 @@ export const ScheduledPost = z.object({
   /**
    * Only when `FAILED`. Of the AI text: the `seo_*`, `moderation_*` and `content_blocked` codes. Of publishing:
    * `account_not_connected` and `account_expired` (reconnect, then retry), `tiktok_options_missing`, `quota_exceeded`,
-   * `clip_too_long` (shorten the clip, then retry), `clip_render_outdated` (its trim was saved without rendering:
-   * render it again, then retry),
+   * `clip_too_long` and `clip_trim_unavailable` (shorten the clip, then retry), `clip_render_outdated` (its trim was
+   * saved without rendering: render it again, then retry),
    * `duplicate_content` and `outcome_unknown` (it may be out already: check the network before retrying),
    * `provider_rejected`, `provider_unavailable`, and `publish_failed` for anything else.
    */
@@ -131,6 +133,8 @@ export const CreatePostInput = z.object({
    * the hourly limit included). Without it that is a 400 `post_text_missing`: E1 asks before sending it.
    */
   allow_empty_text: z.boolean().optional(),
+  /** Opt in to a safe trim when the original clip exceeds the network limit. */
+  auto_trim: z.boolean().optional(),
 });
 export type CreatePostInput = z.infer<typeof CreatePostInput>;
 
@@ -154,6 +158,7 @@ export const UpdatePostRequest = z
     tiktok: TikTokOptions,
     /** As in CreatePostInput: sending a post whose AI text failed with no text at all, on purpose. */
     allow_empty_text: z.boolean(),
+    auto_trim: z.boolean(),
     /**
      * True: the person wrote this `caption` and `hashtags` over the AI text the screen showed, so an empty one
      * removes the AI's (it goes out without it). Without it an empty one keeps the meaning it had: «the AI's», as a
@@ -200,7 +205,7 @@ export const listSocialAccounts = defineEndpoint({
     status: 'exists',
     source: 'back/apps/videos/views_social_accounts.py · SocialAccountListView + apps/integrations/social/accounts.py · accounts',
     note:
-      'Cualquier miembro del espacio activo (`X-Workspace-Id`). Siempre las tres redes, en ese orden. Sin perfil en el proveedor, las tres `disconnected` sin preguntarle. Con perfil, el estado y el nombre son los del proveedor, leídos a lo sumo cada 15 s (conectar y desconectar borran esa copia): `expired` es una cuenta que la red pide autorizar de nuevo. `username` y `connected_at` son `null` si está desconectada. `limits` son las reglas del backend: `caption_max_chars` el mismo límite con el que valida el texto (TikTok e Instagram 2200, YouTube 5000), `hashtags_max` 30, 30 y 15, `max_duration_seconds` 600, 900 y 180, `aspect_ratios` `["9:16"]`. `tiktok`: el proveedor no da las opciones del creador, así que va un valor seguro para toda cuenta (`PUBLIC_TO_EVERYONE`, `MUTUAL_FOLLOW_FRIENDS` y `SELF_ONLY`; nada apagado) mientras TikTok no esté desconectada. Cada lectura queda guardada en el perfil: con ella el backend decide `account_not_connected` al publicar y el paso de onboarding `has_social_account`. Una sola lectura por espacio a la vez (los demás pedidos reciben la última conocida), con un tiempo corto para el proveedor; si falla, no se le vuelve a preguntar por 15 s y mientras tanto va la última lectura, o el 502 si no hay ninguna. Una red desconectada hace menos de 60 s sigue `disconnected` aunque el proveedor todavía la liste. Si el proveedor ya no conoce el perfil, las tres quedan `disconnected` (sin borrar el perfil: eso lo hace conectar de nuevo).',
+      'Cualquier miembro del espacio activo (`X-Workspace-Id`). Siempre las tres redes, en ese orden. Sin perfil en el proveedor, las tres `disconnected` sin preguntarle. Con perfil, el estado y el nombre son los del proveedor, leídos a lo sumo cada 15 s (conectar y desconectar borran esa copia): `expired` es una cuenta que la red pide autorizar de nuevo. `username` y `connected_at` son `null` si está desconectada. `limits` son las reglas del backend: `caption_max_chars` el mismo límite con el que valida el texto (TikTok e Instagram 2200, YouTube 5000), `hashtags_max` 30, 30 y 15, `max_duration_seconds` 600, 900 y 180 con intermediarios o el tope de DIST-02 con una cuenta directa, `aspect_ratios` `["9:16"]`. `tiktok`: el proveedor no da las opciones del creador, así que va un valor seguro para toda cuenta (`PUBLIC_TO_EVERYONE`, `MUTUAL_FOLLOW_FRIENDS` y `SELF_ONLY`; nada apagado) mientras TikTok no esté desconectada. Cada lectura queda guardada en el perfil: con ella el backend decide `account_not_connected` al publicar y el paso de onboarding `has_social_account`. Una sola lectura por espacio a la vez (los demás pedidos reciben la última conocida), con un tiempo corto para el proveedor; si falla, no se le vuelve a preguntar por 15 s y mientras tanto va la última lectura, o el 502 si no hay ninguna. Una red desconectada hace menos de 60 s sigue `disconnected` aunque el proveedor todavía la liste. Si el proveedor ya no conoce el perfil, las tres quedan `disconnected` (sin borrar el perfil: eso lo hace conectar de nuevo).',
   },
   screens: ['H3', 'E1', 'B2'],
 });
@@ -252,7 +257,7 @@ export const disconnectSocialAccount = defineEndpoint({
 
 /** What the read endpoints still miss (DIST-03). */
 const PARTIAL_NOTE =
-  'Lectura lista: paginada (25, máximo 100), orden por `publish_at`, filtros `status`, `platform`, `from`, `to`, `project` y `clip`, y `status_counts` (cuenta todos los estados con los demás filtros). Solo trae los posts del workspace activo (`X-Workspace-Id`; 404 si el post es de otro). `caption`, `hashtags`, `seo_status`, `error_code` y `error_message` se derivan de lo que ya guarda el modelo. Si al publicar el clip supera el límite de la red, queda `FAILED` sin enviar al proveedor, con `error_code: "clip_too_long"`: hay que acortar el clip y reintentar. `clip.thumbnail_url` es la miniatura del clip (URL temporal de 1 h; `null` si no tiene). `post_url` lo guarda el publicador al publicar; en TikTok queda `null`, porque TikTok procesa el video después de aceptarlo (el link llega más tarde y todavía no se lee). Una publicación «ahora» queda `SCHEDULED` con `publish_at` en el pasado hasta que el despachador la toma (enseguida después del pedido; si no, el beat, hasta 5 min): la UI la consulta como si estuviera en cola.';
+  'Lectura lista: paginada (25, máximo 100), orden por `publish_at`, filtros `status`, `platform`, `from`, `to`, `project` y `clip`, y `status_counts` (cuenta todos los estados con los demás filtros). Solo trae los posts del workspace activo (`X-Workspace-Id`; 404 si el post es de otro). `caption`, `hashtags`, `seo_status`, `error_code` y `error_message` se derivan de lo que ya guarda el modelo. Si al publicar el clip supera el límite de la red sin consentimiento de recorte, queda `FAILED` sin enviar al proveedor, con `error_code: "clip_too_long"`: hay que acortar el clip y reintentar. `clip.thumbnail_url` es la miniatura del clip (URL temporal de 1 h; `null` si no tiene). `post_url` lo guarda el publicador al publicar; en TikTok queda `null`, porque TikTok procesa el video después de aceptarlo (el link llega más tarde y todavía no se lee). Una publicación «ahora» queda `SCHEDULED` con `publish_at` en el pasado hasta que el despachador la toma (enseguida después del pedido; si no, el beat, hasta 5 min): la UI la consulta como si estuviera en cola.';
 
 export const listPosts = defineEndpoint({
   id: 'social.posts',
@@ -290,6 +295,7 @@ export const createPost = defineEndpoint({
     note:
       'Crear solo guarda: un borrador queda `DRAFT` y lo demás `SCHEDULED` (ahora, o la fecha pedida), y la publicación en la red la hace el worker después de que el despachador la encola. La respuesta de una publicación para ahora suele decir `SCHEDULED`, y puede decir `QUEUED` si el despachador ya la tomó. ' +
       QUEUE_ONLY +
+      ' `auto_trim: true` autoriza recortar en una pausa de la transcripción cuando el clip excede el máximo de la red. Si falta una pausa segura, responde 400 con `video_clip`. `trim_limit_seconds` indica el máximo aprobado para la variante. ' +
       ' El clip tiene que ser del espacio activo y estar renderizado. Los límites del plan se miran en el servidor: programar pide `allow_scheduling`; sin `allow_crossposting` un clip sale en una sola red, contando sus publicaciones programadas, en cola, publicando o publicadas (no los borradores ni las fallidas). Sin plan no hay límites. La cuenta, red por red, con lo que dijo el proveedor la última vez que se leyó (`social.accounts`), sin llamarlo: desconectada es 409 `account_not_connected` («La cuenta de X no está conectada. Conectala para publicar.») y vencida también, con «está vencida. Reconectala para publicar.». Un perfil copiado de antes que nunca se leyó cuenta como conectado. Un borrador no la pide. Acepta `Idempotency-Key` (hasta 255 caracteres): el backend guarda por clave y workspace, durante 24 h, qué publicaciones creó; la misma clave devuelve esas publicaciones (tal como están ahora) sin crear nada, con otro cuerpo es 409, y una respuesta de error no se guarda. Al crear el post se pide el SEO (`seo_status: "pending"`). ' + AI_TEXT_COST + ' Si la generación falla en un borrador, o en una publicación con caption propio, el estado no cambia y queda `seo_status: "failed"`. Lo que sale es lo que muestra la API: `caption` y `hashtags`, cada uno por su lado (los del usuario o, si no hay, los de la IA; uno que el usuario vació sobre el de la IA sale vacío), con las opciones de `tiktok`. Pendiente: los borradores que nadie manda no se borran solos.',
   },
   screens: ['E1'],
@@ -351,7 +357,7 @@ export const updatePost = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views_social.py · ScheduledPostViewSet.partial_update + services/scheduled_posts.py · update_post',
-    note: 'Solo `DRAFT` y `SCHEDULED`: un post `QUEUED` ya tiene su tarea en el broker con la hora vieja. `publish_at` con fecha programa o reprograma; `null` (o dentro de un minuto) lo deja `SCHEDULED` para ahora; sin el campo, un borrador sigue borrador. Al mandarlo se miran el clip, el plan, la cuenta y TikTok como al crear. Si su texto con IA falló y no tiene caption ni hashtags (ni propios ni de la IA), mandar el borrador o cambiarle el texto es 400 `post_text_missing` y no cambia nada, salvo que el pedido traiga `allow_empty_text: true`: así nunca sale vacío sin que nadie lo haya elegido (en YouTube el título sale igual, el del clip). Mover a otra hora una publicación ya programada (solo `publish_at`, el arrastre del calendario) no pregunta: sale con el texto con el que se aceptó. Un texto todavía en camino (un «Regenerar» después de la falla) no es una falla: la publicación lo espera. Al mandarlo se borra la falla del texto del borrador. Un `caption` o unos `hashtags` vacíos con `replaces_ai_text: true`, sobre una publicación que tiene el texto de la IA, lo quitan: sale sin esa parte, como lo muestra la respuesta (el ensayo 8 quitó los 7 hashtags y salieron igual). Sin `replaces_ai_text`, o antes de que llegue el texto con IA, un vacío conserva lo que era: «el de la IA» si no se había quitado, así un formulario que se abrió mientras se generaba el texto no lo borra (la revisión del PR #214: mover solo la hora lo mandaba sin texto); quitado si ya se había quitado, así una pestaña con la web anterior, que manda las dos partes en cada edición, no lo trae de vuelta. E2 manda solo lo que la persona cambió. Un «Regenerar» que reemplaza el texto lo vuelve a traer, y un reintento de una publicación que la persona dejó sin texto sale así, sin preguntar. Guardar el texto mientras un «Regenerar» está en camino no lo cancela (sigue `pending` y sigue contando en el límite del espacio), pero el texto del usuario queda cuando llega el de la IA (`text_edited_at`). ' + QUEUE_ONLY,
+    note: 'Solo `DRAFT` y `SCHEDULED`: un post `QUEUED` ya tiene su tarea en el broker con la hora vieja. `publish_at` con fecha programa o reprograma; `null` (o dentro de un minuto) lo deja `SCHEDULED` para ahora; sin el campo, un borrador sigue borrador. Al mandarlo se miran el clip, el plan, la cuenta y TikTok como al crear. Si su texto con IA falló y no tiene caption ni hashtags (ni propios ni de la IA), mandar el borrador o cambiarle el texto es 400 `post_text_missing` y no cambia nada, salvo que el pedido traiga `allow_empty_text: true`: así nunca sale vacío sin que nadie lo haya elegido (en YouTube el título sale igual, el del clip). Se puede autorizar el recorte opcional con auto_trim. Mover a otra hora una publicación ya programada (solo `publish_at`, el arrastre del calendario) no pregunta: sale con el texto con el que se aceptó. Un texto todavía en camino (un «Regenerar» después de la falla) no es una falla: la publicación lo espera. Al mandarlo se borra la falla del texto del borrador. Un `caption` o unos `hashtags` vacíos con `replaces_ai_text: true`, sobre una publicación que tiene el texto de la IA, lo quitan: sale sin esa parte, como lo muestra la respuesta (el ensayo 8 quitó los 7 hashtags y salieron igual). Sin `replaces_ai_text`, o antes de que llegue el texto con IA, un vacío conserva lo que era: «el de la IA» si no se había quitado, así un formulario que se abrió mientras se generaba el texto no lo borra (la revisión del PR #214: mover solo la hora lo mandaba sin texto); quitado si ya se había quitado, así una pestaña con la web anterior, que manda las dos partes en cada edición, no lo trae de vuelta. E2 manda solo lo que la persona cambió. Un «Regenerar» que reemplaza el texto lo vuelve a traer, y un reintento de una publicación que la persona dejó sin texto sale así, sin preguntar. Guardar el texto mientras un «Regenerar» está en camino no lo cancela (sigue `pending` y sigue contando en el límite del espacio), pero el texto del usuario queda cuando llega el de la IA (`text_edited_at`). ' + QUEUE_ONLY,
   },
   screens: ['E2'],
 });

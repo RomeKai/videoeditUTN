@@ -17,7 +17,7 @@ from apps.integrations.models import SocialProfile
 from apps.integrations.tests.helpers import PUBLISH, PUBLISHED
 from apps.videos.models import ScheduledPost, VideoClip, VideoProject
 from apps.videos.services.scheduled_posts import (
-    CLIP_RENDER_OUTDATED, PostRefused, _check_duration, overlong_clip_duration, render_outdated,
+    CLIP_RENDER_OUTDATED, MAX_DURATION_SECONDS, PostRefused, _check_duration, overlong_clip_duration, render_outdated,
 )
 from apps.videos.tasks import render_clip_task
 from apps.videos.tasks.shared import PostConfigurationError
@@ -194,6 +194,8 @@ class DurationMessageTests(RenderedClipHarness, TestCase):
         self.rendered(10.0, 190.4)
 
         with self.assertRaises(PostRefused) as refused:
-            _check_duration(self.clip, Platform.YOUTUBE_SHORTS)
+            _check_duration(
+                self.clip, self.clip.project, Platform.YOUTUBE_SHORTS, MAX_DURATION_SECONDS[Platform.YOUTUBE_SHORTS],
+            )
 
         self.assertEqual(refused.exception.body, {"video_clip": ["El clip dura 3:01 y YouTube Shorts acepta hasta 3:00."]})

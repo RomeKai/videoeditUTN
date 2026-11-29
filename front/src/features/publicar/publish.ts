@@ -109,20 +109,22 @@ export interface CheckInput {
   /** Text of each clip for this network. */
   textOf: (clipId: string) => TextValue;
   tiktok: TikTokForm;
+  autoTrim?: boolean;
 }
 
 /** The short list of what the clip must meet for one network (map E1.5). TikTok's privacy counts as a requirement. */
-export function checkNetwork({ platform, account, clips, textOf, tiktok }: CheckInput): NetworkCheck {
+export function checkNetwork({ platform, account, clips, textOf, tiktok, autoTrim }: CheckInput): NetworkCheck {
   const noun = NETWORK_NOUN[platform];
   const many = clips.length > 1;
   const limits = account?.limits ?? { caption_max_chars: 2200, hashtags_max: 30, max_duration_seconds: 600, aspect_ratios: ['9:16'] };
   const requirements: Requirement[] = [];
 
-  const offFormat = clips.find((clip) => !limits.aspect_ratios.includes(clip.aspectRatio));
+  const wrongFormat = clips.filter((clip) => !limits.aspect_ratios.includes(clip.aspectRatio));
+  const offFormat = wrongFormat.find((clip) => !(autoTrim && clip.duration > limits.max_duration_seconds));
   requirements.push({
     key: 'format',
     ok: !offFormat,
-    met: `formato ${clips[0]?.aspectRatio ?? '9:16'}`,
+    met: wrongFormat.length && !offFormat ? 'el recorte se prepara en 9:16' : `formato ${clips[0]?.aspectRatio ?? '9:16'}`,
     missing: offFormat ? `${many ? `«${offFormat.title}» está` : 'el clip está'} en ${offFormat.aspectRatio} y ${noun} pide ${limits.aspect_ratios.join(' o ')}` : '',
     action: `${noun} pide el formato ${limits.aspect_ratios.join(' o ')}`,
     severe: true,
@@ -134,8 +136,10 @@ export function checkNetwork({ platform, account, clips, textOf, tiktok }: Check
   const max = formatDuration(limits.max_duration_seconds);
   requirements.push({
     key: 'duration',
-    ok: !tooLong,
-    met: many ? `de ${formatDuration(Math.min(...durations))} a ${formatDuration(Math.max(...durations))}, máximo ${max}` : `${formatDuration(durations[0] ?? 0)} de ${max}`,
+    ok: !tooLong || Boolean(autoTrim),
+    met: tooLong && autoTrim
+      ? `recorte automático hasta ${max}`
+      : many ? `de ${formatDuration(Math.min(...durations))} a ${formatDuration(Math.max(...durations))}, máximo ${max}` : `${formatDuration(durations[0] ?? 0)} de ${max}`,
     // Rounded up, as the backend says it (scheduled_posts._check_duration): 180.4 s over a 3:00 limit is
     // «3:01», never «dura 3:00 y acepta hasta 3:00».
     missing: tooLong ? `${many ? `«${tooLong.title}» dura` : 'el clip dura'} ${formatDuration(Math.ceil(tooLong.duration))} y ${noun} acepta hasta ${max}` : '',
@@ -227,24 +231,27 @@ export interface SubmissionInput {
    * other pair it would let a text that fails later go out empty without asking.
    */
   allowEmptyText?: (clipId: string, platform: Platform) => boolean;
+  autoTrim?: (clipId: string, platform: Platform) => boolean;
 }
 
 /** The post already has the AI's text (a caption or hashtags): what the person sees was written over it. */
 export const hasAiText = (post: Pick<ScheduledPost, 'generated_caption' | 'generated_hashtags'>): boolean =>
   Boolean(post.generated_caption) || Boolean(post.generated_hashtags?.length);
 
-export function buildSubmission({ pairs, dates, textOf, hasText, draftOf, tiktok, allowEmptyText }: SubmissionInput): Submission {
+export function buildSubmission({ pairs, dates, textOf, hasText, draftOf, tiktok, allowEmptyText, autoTrim }: SubmissionInput): Submission {
   const creates: CreatePostInput[] = [];
   const updates: Submission['updates'] = [];
   for (const { clipId, platform } of pairs) {
     const date = dates.get(clipId) ?? null;
     const publishAt = date ? date.toISOString() : null;
     const text = hasText(clipId, platform) ? { caption: textOf(clipId, platform).caption, hashtags: textOf(clipId, platform).hashtags } : {};
+    const draft = draftOf(clipId, platform);
+    const trim = Boolean(autoTrim?.(clipId, platform));
     const extra = {
       ...(platform === 'TIKTOK' && tiktok ? { tiktok } : {}),
       ...(allowEmptyText?.(clipId, platform) ? { allow_empty_text: true } : {}),
+      ...(trim || draft?.trim_limit_seconds != null ? { auto_trim: trim } : {}),
     };
-    const draft = draftOf(clipId, platform);
     // The panel showed this text over the draft's AI text: an empty caption or hashtags removes the AI's
     // (the backend's `caption_cleared`, `hashtags_cleared`) instead of falling back to it (rehearsal 8).
     const overAi = 'caption' in text && draft && hasAiText(draft) ? { replaces_ai_text: true } : {};

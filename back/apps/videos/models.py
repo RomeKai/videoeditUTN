@@ -378,6 +378,8 @@ class ScheduledPost(models.Model):
     # Retries stick to the same route. A lost response must never lead to
     # another upload through a different provider.
     publish_route = models.CharField(max_length=12, default='', db_default='', editable=False)
+    # Maximum seconds explicitly approved for an automatically trimmed variant.
+    trim_limit_seconds = models.PositiveIntegerField(null=True, blank=True, editable=False)
     # TikTok direct-post options (privacy_level, allow_comment, ...); null for other platforms.
     tiktok = models.JSONField(null=True, blank=True)
     # When the API asked for the AI text (a post created with SEO, or "Regenerar"),
@@ -411,15 +413,20 @@ class ScheduledPost(models.Model):
     # What goes out. The one rule the API (ScheduledPostSerializer) and the publisher
     # (upload_to_social_network) share: the user's text, or else the AI's, each part on its own.
     # A part the user emptied over the AI's (`*_cleared`) is theirs: it goes out empty.
+    def text_to_publish(self):
+        from .services.seo_engine import fit_generated_text
+
+        return fit_generated_text(
+            self.platform, self.caption, self.hashtags,
+            '' if self.caption_cleared else self.generated_caption,
+            [] if self.hashtags_cleared else self.generated_hashtags,
+        )
+
     def caption_to_publish(self):
-        if self.caption or self.caption_cleared:
-            return self.caption
-        return self.generated_caption or ''
+        return self.text_to_publish()[0]
 
     def hashtags_to_publish(self):
-        if self.hashtags or self.hashtags_cleared:
-            return self.hashtags
-        return self.generated_hashtags or []
+        return self.text_to_publish()[1]
 
 
 class PostIdempotencyKey(models.Model):

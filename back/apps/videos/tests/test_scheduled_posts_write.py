@@ -121,6 +121,34 @@ class PostsWriteHarness(APITestCase):
 
 
 class CreateTests(PostsWriteHarness):
+    def test_trim_requires_consent_and_stays_with_the_draft(self):
+        self.set_clip_duration(181)
+        VideoProject.objects.filter(pk=self.project.pk).update(transcript_data=[
+            {'start': 170, 'end': 180, 'text': 'final'},
+            {'start': 189, 'end': 191, 'text': 'extra'},
+        ])
+        missing = self.create(platform=Platform.YOUTUBE_SHORTS, draft=True, caption='Texto propio')
+        self.assertEqual(missing.status_code, 400)
+
+        response = self.create(platform=Platform.YOUTUBE_SHORTS, draft=True, caption='Texto propio', auto_trim=True)
+        self.assertEqual(response.status_code, 201, response.content)
+        post = ScheduledPost.objects.get(pk=response.json()['id'])
+        self.assertEqual(post.trim_limit_seconds, 180)
+        self.assertEqual(response.json()['caption'], 'Texto propio')
+
+        revoked = self.patch_post(post, publish_at=self.later.isoformat(), auto_trim=False)
+        self.assertEqual(revoked.status_code, 400)
+        sent = self.patch_post(post, publish_at=self.later.isoformat())
+        self.assertEqual(sent.status_code, 200)
+        self.assertEqual(sent.json()['trim_limit_seconds'], 180)
+
+    def test_trim_refuses_a_clip_without_safe_transcript_timestamps(self):
+        self.set_clip_duration(181)
+        response = self.create(platform=Platform.YOUTUBE_SHORTS, draft=True, auto_trim=True)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('recorte seguro', response.json()['video_clip'][0])
+        self.assertFalse(ScheduledPost.objects.exists())
+
     def test_clip_over_the_network_limit_is_rejected(self):
         self.set_clip_duration(181)
 

@@ -72,6 +72,9 @@ describe('requisitos por red', () => {
     const check = checkNetwork({ platform: 'YOUTUBE_SHORTS', account: account('YOUTUBE_SHORTS', { max_duration_seconds: 60 }), clips: [clip('a', 45), clip('b', 80)], textOf: short, tiktok: EMPTY_TIKTOK });
     expect(check.failing?.key).toBe('duration');
     expect(check.failing?.missing).toBe('«Clip b» dura 1:20 y YouTube acepta hasta 1:00');
+    const trimmed = checkNetwork({ platform: 'YOUTUBE_SHORTS', account: account('YOUTUBE_SHORTS', { max_duration_seconds: 60 }), clips: [clip('b', 80)], textOf: short, tiktok: EMPTY_TIKTOK, autoTrim: true });
+    expect(trimmed.ok).toBe(true);
+    expect(trimmed.requirements.find((item) => item.key === 'duration')?.met).toBe('recorte automático hasta 1:00');
   });
 
   it('un clip apenas más largo que el límite nunca dice la misma duración dos veces', () => {
@@ -171,6 +174,20 @@ describe('lo que se envía', () => {
     });
     expect(creates).toEqual([]);
     expect(updates.map((item) => item.request.id)).toEqual(['draft-1']);
+  });
+
+  it('envía el recorte solo para los pares aceptados y puede revocar el de un borrador', () => {
+    const { creates, updates } = buildSubmission({
+      ...base,
+      pairs: [...all],
+      dates: scheduleFor(['a', 'b'], 'now', null, 'together'),
+      hasText: () => true,
+      draftOf: (id, platform) => id === 'a' && platform === 'INSTAGRAM_REELS' ? { ...draft, trim_limit_seconds: 90 } : undefined,
+      autoTrim: (id, platform) => id === 'b' && platform === 'TIKTOK',
+    });
+    expect(updates[0]?.request.auto_trim).toBe(false);
+    expect(creates.filter((post) => post.auto_trim).map((post) => [post.video_clip, post.platform])).toEqual([['b', 'TIKTOK']]);
+    expect(creates.find((post) => post.auto_trim)?.caption).toBe('Hola');
   });
 
   it('si el texto de la IA todavía no llegó, no se manda texto: lo completa el backend', () => {

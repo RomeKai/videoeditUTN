@@ -56,7 +56,7 @@ READ_FAILED = "No pudimos leer las redes conectadas. Probá de nuevo en unos min
 WORKSPACE_GONE = "Este espacio ya no existe."
 
 
-def account_body(account):
+def account_body(account, *, duration_limit=None):
     """SocialAccount of the contract: status and name from the provider, limits from our own rules."""
     platform = account.platform
     linked = account.status != social.AccountStatus.DISCONNECTED
@@ -68,7 +68,7 @@ def account_body(account):
         'limits': {
             'caption_max_chars': caption_limit(platform),
             'hashtags_max': scheduled_posts.HASHTAGS_MAX[platform],
-            'max_duration_seconds': MAX_DURATION_SECONDS[platform],
+            'max_duration_seconds': duration_limit if duration_limit is not None else MAX_DURATION_SECONDS[platform],
             'aspect_ratios': list(ASPECT_RATIOS),
         },
         'tiktok': _tiktok_creator(account) if platform == ScheduledPost.Platform.TIKTOK and linked else None,
@@ -126,7 +126,10 @@ class SocialAccountListView(_SocialAccountsBase):
             found = social_accounts.accounts(workspace)
         except SocialProviderError as exc:
             return _provider_failure(exc)
-        return Response([account_body(account) for account in found])
+        return Response([
+            account_body(account, duration_limit=scheduled_posts.workspace_duration_limit(workspace.pk, account.platform))
+            for account in found
+        ])
 
 
 class ConnectRequestSerializer(serializers.Serializer):

@@ -7,7 +7,7 @@ import type { PostsQuery, ScheduledPost } from '@/api/contracts/social';
 import { seoPending, useActiveWorkspaceId, usePostActions } from '@/api/hooks';
 import { keys } from '@/api/query';
 import { TOUCH_DRAFTS_MS, forgetDraft, holdDraft, isRemembered, releaseDraft, touchDrafts } from './draftRegistry';
-import { pairKey, type PairKey } from './publish';
+import { pairKey } from './publish';
 
 /** While a draft waits for its AI text the panel asks again this often. */
 const DRAFT_POLL_MS = 2_000;
@@ -22,6 +22,7 @@ interface DraftPage {
 export interface PanelPair {
   clipId: string;
   platform: Platform;
+  autoTrim?: boolean;
 }
 
 export interface PanelDrafts {
@@ -71,7 +72,7 @@ export function usePanelDrafts({ clipIds, wanted, enabled }: { clipIds: string[]
   const loaded = Boolean(workspaceId) && queries.every((query) => query.isFetchedAfterMount);
 
   /** Pairs already asked for, so none is asked twice; drafts this panel may discard (id → clip and workspace). */
-  const requested = useRef(new Set<PairKey>());
+  const requested = useRef(new Set<string>());
   const mine = useRef(new Map<string, { clip: string; workspace: string }>());
   const closed = useRef(false);
   const queue = useRef<Promise<void>>(Promise.resolve());
@@ -151,11 +152,11 @@ export function usePanelDrafts({ clipIds, wanted, enabled }: { clipIds: string[]
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listed, workspaceId]);
 
-  const wantedKey = wanted.map((pair) => pairKey(pair.clipId, pair.platform)).join(',');
+  const wantedKey = wanted.map((pair) => pairKey(pair.clipId, pair.platform) + (pair.autoTrim ? ':trim' : '')).join(',');
   useEffect(() => {
     if (!enabled || !loaded || !workspaceId) return;
-    for (const { clipId, platform } of wanted) {
-      const key = pairKey(clipId, platform);
+    for (const { clipId, platform, autoTrim } of wanted) {
+      const key = pairKey(clipId, platform) + (autoTrim ? ':trim' : '');
       if (requested.current.has(key) || read(clipId, platform)) continue;
       requested.current.add(key);
       // One at a time: each draft is a write, and none is urgent.
@@ -164,7 +165,7 @@ export function usePanelDrafts({ clipIds, wanted, enabled }: { clipIds: string[]
         if (closed.current) return;
         let post: ScheduledPost;
         try {
-          post = await actions.create({ video_clip: clipId, platform, draft: true });
+          post = await actions.create({ video_clip: clipId, platform, draft: true, ...(autoTrim ? { auto_trim: true } : {}) });
         } catch {
           // Without a draft there is no suggestion: the user writes the text.
           return;

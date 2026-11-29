@@ -31,6 +31,7 @@ SEO_ERROR_FALLBACK = "No pudimos generar el texto. Escribilo vos."
 PUBLISH_ERROR_MESSAGES = {
     'account_not_connected': "La cuenta de {network} no está conectada. Conectala y reintentá.",
     'clip_too_long': "El clip dura más de lo que acepta {network}. Acortalo y reintentá.",
+    'clip_trim_unavailable': "No encontramos un punto de recorte seguro para {network}. Acortá el clip en el editor.",
     'clip_render_outdated': "El recorte guardado del clip todavía no se renderizó. Volvé a renderizarlo y reintentá.",
     'account_expired': "La cuenta de {network} venció. Reconectala y reintentá.",
     'quota_exceeded': "Se alcanzó el límite de publicaciones de este mes. Probá de nuevo más adelante.",
@@ -87,7 +88,7 @@ class ScheduledPostSerializer(serializers.ModelSerializer):
     class Meta:
         model = ScheduledPost
         fields = (
-            'id', 'video_clip', 'platform', 'publish_at', 'status', 'error_log', 'retry_count',
+            'id', 'video_clip', 'platform', 'publish_at', 'status', 'error_log', 'retry_count', 'trim_limit_seconds',
             'generated_caption', 'generated_hashtags', 'created_at', 'updated_at',
             'caption', 'hashtags', 'seo_status', 'clip', 'post_url',
             'error_message', 'error_code', 'tiktok',
@@ -233,6 +234,7 @@ class _PostTextFields(serializers.Serializer):
     # True: the post may go out with no text after its AI text failed; without it that is a 400
     # `post_text_missing` (services/scheduled_posts._check_has_text). It changes nothing else.
     allow_empty_text = serializers.BooleanField(required=False)
+    auto_trim = serializers.BooleanField(required=False)
 
     def validate_hashtags(self, value):
         return clean_hashtags(value)
