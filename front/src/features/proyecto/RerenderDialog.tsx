@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import type { EditingStyle, Project, SubtitleSize } from '@/api/contracts/projects';
 import { usePricing, useRerenderProject, useWallet } from '@/api/hooks';
 import { ConfirmCostDialog, useBillingDialogs } from '@/dialogs';
-import { BRAND_KIT_RERENDER_NOTE, RERENDER_APPLIES_SAVED } from '@/lib/brand-kit';
+import { BrandKitRenderNote } from '@/features/brand-kits/KitUnusable';
+import { RERENDER_APPLIES_SAVED } from '@/lib/brand-kit';
 import { errorMessage } from '@/lib/error-messages';
 import { estimateCost } from '@/lib/pricing';
 import { LABELS } from '@/lib/project-status';
@@ -139,7 +140,7 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
         {/* Nothing changed here is still another video when the clips lack the saved style (a kit saved or edited since). */}
         {!changed ? <p className="t-small muted">{project.render_outdated ? RERENDER_APPLIES_SAVED : 'Todavía no cambiaste nada: saldría el mismo video.'}</p> : null}
         {/* The kit is not chosen here: this render draws the one the project has (its PATCH saves it for free). */}
-        <p className="t-small muted">{BRAND_KIT_RERENDER_NOTE}</p>
+        <BrandKitRenderNote kitId={project.brand_kit} />
       </div>
     </Dialog>
   );

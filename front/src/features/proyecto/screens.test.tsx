@@ -4,7 +4,18 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { MockDb, MockProject } from '@/api/mocks/db';
 import { server } from '@/api/mocks/server';
 import { loadDb, saveDb } from '@/api/mocks/state';
-import { BRAND_KIT_APPLIES, BRAND_KIT_FREE, BRAND_KIT_PENDING, BRAND_KIT_RERENDER_NOTE, BRAND_KIT_WAITS_RENDER, RERENDER_APPLIES_SAVED } from '@/lib/brand-kit';
+import { serializeProject } from '@/api/mocks/serialize';
+import { renderStyle } from '@/api/mocks/style';
+import {
+  BRAND_KIT_APPLIES,
+  BRAND_KIT_FREE,
+  BRAND_KIT_LOGO_UNUSABLE,
+  BRAND_KIT_PENDING,
+  BRAND_KIT_RERENDER_NOTE,
+  BRAND_KIT_RERENDER_NOTE_PARTIAL,
+  BRAND_KIT_WAITS_RENDER,
+  RERENDER_APPLIES_SAVED,
+} from '@/lib/brand-kit';
 import { formatTime } from '@/lib/format';
 import { ActivityScreen } from './ActivityScreen';
 import { ClipsScreen } from './ClipsScreen';
@@ -1088,6 +1099,36 @@ describe('Brand kit del proyecto: el render lo aplica, guardarlo es gratis y los
     await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
     const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
     expect(within(style).getByText('Todavía no cambiaste nada: saldría el mismo video.')).toBeInTheDocument();
+  });
+
+  /** Its kit has a logo no render can draw (too large to decode): the render marked it. */
+  const logoUnusable = (project: MockProject, db: MockDb) => {
+    for (const kit of db.brandKits) if (kit.id === project.brand_kit) kit.logo_unusable = true;
+    // Rendered since, without the logo: the style its file has is the one the project reads.
+    for (const clip of project.clips) if (clip.s3_object_key) clip._renderedStyle = renderStyle(project, db.brandKits);
+  };
+
+  it('un logo que no se puede dibujar: el proyecto lo dice junto al kit, y volver a renderizar no promete aplicarlo', async () => {
+    const { user, id } = open('Tutorial de Notion', 'resultado', 'estudio-norte', 'lucia', logoUnusable);
+    const details = await screen.findByRole('region', { name: 'Detalles' });
+    expect(await within(details).findByText(BRAND_KIT_LOGO_UNUSABLE)).toBeInTheDocument();
+    // The clip is not outdated for a logo no render can give it.
+    expect(within(details).queryByText(new RegExp(BRAND_KIT_PENDING.slice(0, 40)))).toBeNull();
+    expect(serializeProject(loadDb(), loadDb().projects.find((item) => item.id === id) as MockProject, { full: false }).render_outdated).toBe(false);
+
+    await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
+    const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
+    expect(await within(style).findByText(BRAND_KIT_LOGO_UNUSABLE)).toBeInTheDocument();
+    expect(within(style).getByText(BRAND_KIT_RERENDER_NOTE_PARTIAL)).toBeInTheDocument();
+    expect(within(style).queryByText(BRAND_KIT_RERENDER_NOTE)).toBeNull();
+    expect(within(style).queryByText(RERENDER_APPLIES_SAVED)).toBeNull();
+    expect(within(style).getByText('Todavía no cambiaste nada: saldría el mismo video.')).toBeInTheDocument();
+  });
+
+  it('D1: el logo que no se puede dibujar también se dice en la configuración aplicada', async () => {
+    open('Vlog Mendoza', '', 'estudio-norte', 'lucia', logoUnusable);
+    const config = await screen.findByRole('region', { name: 'Configuración aplicada' });
+    expect(await within(config).findByText(BRAND_KIT_LOGO_UNUSABLE)).toBeInTheDocument();
   });
 
   const rendering = (project: MockProject) => {

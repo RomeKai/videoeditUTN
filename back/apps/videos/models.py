@@ -65,6 +65,12 @@ class BrandKit(models.Model):
     watermark_logo = models.ImageField(upload_to=kit_logo_path, null=True, blank=True)
     intro_video = models.FileField(upload_to=kit_video_path, null=True, blank=True)
     outro_video = models.FileField(upload_to=kit_video_path, null=True, blank=True)
+    # Set by a render that could not draw the stored file (a font PIL cannot read, a logo too
+    # large to decode: services/brand_kit_render.py), cleared when the file is uploaded again
+    # or removed. An asset that cannot be drawn is not part of the style (kit_render_style):
+    # no clip is outdated for lacking it, and the screens say «subilo de nuevo».
+    font_unusable = models.BooleanField(default=False, db_default=False, editable=False)
+    logo_unusable = models.BooleanField(default=False, db_default=False, editable=False)
     
     is_default = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -284,11 +290,12 @@ class VideoProject(models.Model):
         """What a render applies of ``kit`` (KIT_STYLE_FIELDS); every value empty for None."""
         if kit is None:
             return dict.fromkeys(cls.KIT_STYLE_FIELDS, '')
+        # Only what can be drawn: a font or a logo marked unusable counts as none.
         return {
-            'kit_font': kit.primary_font.name if kit.primary_font else '',
+            'kit_font': kit.primary_font.name if kit.primary_font and not kit.font_unusable else '',
             'kit_primary_color': normalize_color(kit.primary_color) or '',
             'kit_secondary_color': normalize_color(kit.secondary_color) or '',
-            'kit_logo': kit.watermark_logo.name if kit.watermark_logo else '',
+            'kit_logo': kit.watermark_logo.name if kit.watermark_logo and not kit.logo_unusable else '',
         }
 
     def render_style(self, changes=None):

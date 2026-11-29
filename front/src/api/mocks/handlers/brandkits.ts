@@ -43,8 +43,12 @@ function apply(kit: BrandKit, form: FormData, { partial }: { partial: boolean })
     const value = form.get(field);
     if (value === null) continue;
     if (typeof value === 'string') {
-      // An empty value clears the file.
-      if (value === '') kit[field] = null;
+      // An empty value clears the file, and with it the mark of one a render could not draw.
+      if (value === '') {
+        kit[field] = null;
+        if (field === 'primary_font') kit.font_unusable = false;
+        if (field === 'watermark_logo') kit.logo_unusable = false;
+      }
       continue;
     }
     const file = value as File;
@@ -56,6 +60,9 @@ function apply(kit: BrandKit, form: FormData, { partial }: { partial: boolean })
     if (field === 'watermark_logo' && !/\.png$/i.test(file.name)) throw badRequest({ [field]: ['Subí una imagen PNG.'] });
     // A folder per kit and one per upload (models._kit_file_path): a storage name is never used twice, the file keeps its name.
     kit[field] = `/media/${FILE_DIR[field]}/${kit.id}/${newId().replace(/-/g, '').slice(0, 12)}/${file.name}`;
+    // A file uploaded again is no longer the one a render could not draw (BrandKitSerializer.validate).
+    if (field === 'primary_font') kit.font_unusable = false;
+    if (field === 'watermark_logo') kit.logo_unusable = false;
   }
   const position = form.get('watermark_position');
   if (typeof position === 'string') {

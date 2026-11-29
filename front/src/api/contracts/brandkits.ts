@@ -25,6 +25,13 @@ export const BrandKit = z.object({
   created_at: IsoDateTime,
   /** Proposed (map F2, "con posición de muestra"): corner of the frame where the watermark goes. Absent today: the UI assumes bottom right. */
   watermark_position: WatermarkPosition.optional(),
+  /**
+   * True when a render could not draw the stored font / logo (PIL cannot read it, the logo is too large to
+   * decode, the file is gone): it is not applied to the clips, and no clip is outdated for lacking it, until it
+   * is uploaded again (or removed). Read-only; optional for backends from before they existed.
+   */
+  font_unusable: z.boolean().optional(),
+  logo_unusable: z.boolean().optional(),
 });
 export type BrandKit = z.infer<typeof BrandKit>;
 
@@ -78,7 +85,7 @@ export const listBrandKits = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · BrandKitViewSet.list + BrandKitSerializer',
-    note: 'Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. Ningún render, layout ni subtítulo lee el kit de un proyecto todavía: se guarda con el proyecto, elegirlo o cambiarlo es gratis (`projects.update`) y cada pantalla que lo elige o lo muestra lo avisa (`lib/brand-kit.ts`).',
+    note: 'Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. El render aplica la fuente principal, los colores de texto y de fondo y el logo del kit del proyecto; guardarlo en un proyecto es gratis (`projects.update`) y cada pantalla que lo elige o lo muestra dice qué aplica (`lib/brand-kit.ts`). `font_unusable` y `logo_unusable` dicen que el archivo guardado no se puede dibujar: la pantalla pide subirlo de nuevo.',
   },
   screens: ['F1', 'C1', 'B2', 'D5'],
 });

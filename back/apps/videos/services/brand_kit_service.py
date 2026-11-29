@@ -1,6 +1,7 @@
 """Brand kit rules that touch more than one row or the stored files."""
 import logging
 import os
+import re
 import uuid
 
 from django.db import models, transaction
@@ -15,6 +16,7 @@ logger = logging.getLogger(__name__)
 COPY_NAME_PREFIX = "Copia de "
 # Never copied: the copy gets its own, or the value of the request.
 _NOT_COPIED = {'id', 'workspace', 'user', 'name', 'is_default', 'created_at'}
+
 
 
 class BrandKitCopyError(Exception):
@@ -60,10 +62,23 @@ DRAWN_FIELDS = ('primary_font', 'primary_color', 'secondary_color', 'watermark_l
 
 
 def used_by_a_render(kit: BrandKit) -> bool:
-    """True while a project that uses ``kit`` renders: its clips read the kit one by one."""
+    """
+    True while a project that uses ``kit`` renders: its clips read the kit one by one.
+
+    Call it in the transaction that changes the kit: the rows of the projects that use it
+    are locked until it commits, the lock every start of a render takes first
+    (views_clips._start_paid_render, the approval, the project's PATCH). A render that
+    starts meanwhile waits and reads the new kit; one that started first is seen here.
+    Lock order: the workspace (only when the default changes), the kit, its projects by
+    id. Nothing locks a kit while holding a project.
+    """
     from apps.videos.models import VideoProject
 
-    return VideoProject.objects.filter(brand_kit=kit, status=VideoProject.Status.RENDERING).exists()
+    statuses = list(
+        VideoProject.objects.select_for_update(of=('self',)).filter(brand_kit=kit).order_by('pk')
+        .values_list('status', flat=True)
+    )
+    return VideoProject.Status.RENDERING in statuses
 
 
 def changes_what_is_drawn(kit: BrandKit, changes: dict) -> bool:
@@ -93,6 +108,7 @@ def _delete_copies(copies, source_names=()) -> None:
             continue
         try:
             storage.delete(name)
+            _remove_upload_folder(storage, name)
         except Exception as exc:
             logger.warning("brand_kit.copy_cleanup_failed error=%s", type(exc).__name__)
 
@@ -111,6 +127,28 @@ def _is_referenced(name: str) -> bool:
     for field in _file_fields():
         query |= models.Q(**{field.name: name})
     return BrandKit.objects.filter(query).exists()
+
+
+_UPLOAD_FOLDER = re.compile(r'[0-9a-f]{12}')
+
+
+def _remove_upload_folder(storage, name) -> None:
+    """
+    The folder of one upload (``<kit>/<12 hex>/``, models._kit_file_path) goes with its file,
+    and the kit's with its last one, when they are left empty. Local storage only: an object
+    storage has no folders. Best effort.
+    """
+    try:
+        folder = os.path.dirname(storage.path(name))
+    except (NotImplementedError, AttributeError, ValueError):
+        return
+    if not _UPLOAD_FOLDER.fullmatch(os.path.basename(folder)):
+        return
+    for path in (folder, os.path.dirname(folder)):
+        try:
+            os.rmdir(path)  # only an empty one
+        except OSError:
+            return
 
 
 def delete_files_on_commit(kit_id, files) -> None:
@@ -133,6 +171,7 @@ def delete_files_on_commit(kit_id, files) -> None:
                     continue
                 storage.delete(name)
                 deleted += 1
+                _remove_upload_folder(storage, name)
             except Exception as exc:
                 logger.warning("brand_kit.file_cleanup_failed brand_kit_id=%s error=%s", kit_id, type(exc).__name__)
         logger.info("brand_kit.files_deleted brand_kit_id=%s files=%d", kit_id, deleted)

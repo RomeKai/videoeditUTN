@@ -1075,7 +1075,7 @@ Brand kits del workspace.
 |---|---|
 | Id | `brandKits.list` |
 | Backend | ✅ existe · `back/apps/videos/views.py · BrandKitViewSet.list + BrandKitSerializer` |
-| Nota | Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. Ningún render, layout ni subtítulo lee el kit de un proyecto todavía: se guarda con el proyecto, elegirlo o cambiarlo es gratis (`projects.update`) y cada pantalla que lo elige o lo muestra lo avisa (`lib/brand-kit.ts`). |
+| Nota | Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. El render aplica la fuente principal, los colores de texto y de fondo y el logo del kit del proyecto; guardarlo en un proyecto es gratis (`projects.update`) y cada pantalla que lo elige o lo muestra dice qué aplica (`lib/brand-kit.ts`). `font_unusable` y `logo_unusable` dicen que el archivo guardado no se puede dibujar: la pantalla pide subirlo de nuevo. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 200 | BrandKit[] |
 | Pantallas | F1, C1, B2, D5 |
@@ -2522,6 +2522,8 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `is_default` | boolean |
 | `created_at` | IsoDateTime |
 | `watermark_position` (opcional) | WatermarkPosition |
+| `font_unusable` (opcional) | boolean |
+| `logo_unusable` (opcional) | boolean |
 
 **BrandKitInput**
 

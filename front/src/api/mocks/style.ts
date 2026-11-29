@@ -41,10 +41,10 @@ export function storedStyle<T extends Record<string, unknown>>(style: T): T {
 export function kitRenderStyle(kit: BrandKit | null | undefined): RenderStyle {
   if (!kit) return Object.fromEntries(KIT_STYLE_FIELDS.map((name) => [name, '']));
   return {
-    kit_font: kit.primary_font ?? '',
+    kit_font: kit.font_unusable ? '' : (kit.primary_font ?? ''),
     kit_primary_color: normalizeColor(kit.primary_color) ?? '',
     kit_secondary_color: normalizeColor(kit.secondary_color) ?? '',
-    kit_logo: kit.watermark_logo ?? '',
+    kit_logo: kit.logo_unusable ? '' : (kit.watermark_logo ?? ''),
   };
 }
 

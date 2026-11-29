@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { useBrandKit } from '@/api/hooks';
+import { KitUnusableNote } from '@/features/brand-kits/KitUnusable';
 import { BRAND_KIT_APPLIES, BRAND_KIT_PENDING, BRAND_KIT_WAITS_RENDER } from '@/lib/brand-kit';
 import { LABELS } from '@/lib/project-status';
 import { usePermissions } from '@/shell/session';
@@ -243,6 +244,7 @@ export function ResultScreen({ projectId }: { projectId: string }) {
                     Cambiar
                   </Button>
                   <small>{project.render_outdated ? `${BRAND_KIT_APPLIES} ${BRAND_KIT_PENDING}` : BRAND_KIT_APPLIES}</small>
+                  <KitUnusableNote kitId={project.brand_kit} />
                 </dd>
               </div>
               <div>

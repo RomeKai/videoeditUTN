@@ -1011,8 +1011,11 @@ def _render_final_edit(project_id, lock, attempt):
                     with kit_font(kit, project) as kit_font_path:
                         sub_config = StyleConfig(
                             font_size_percent=size_map.get(project.subtitle_size, 0.06),
-                            y_position_percent=pos_map.get(project.subtitle_position, 0.85),
-                            **subtitle_look(project, kit, kit_font_path),
+                            **subtitle_look(
+                                project, kit, kit_font_path,
+                                y_position_percent=pos_map.get(project.subtitle_position, 0.85),
+                                frame_size=video_layout_processed.size,
+                            ),
                         )
                         final_clip = SubtitleEngine(style_config=sub_config).add_subtitles(
                             video_layout_processed, final_segments,

@@ -69,8 +69,10 @@ def _not_drawn(project, name):
 def drawn_style(project):
     """
     The style a render that used ``project`` records with its file (VideoClip.rendered_style):
-    the project's, without the font or the logo of the kit that could not be read. The clip
-    then reads ``style_outdated`` instead of claiming a kit it does not show.
+    the project's, without the font or the logo of the kit that the storage did not give this
+    time (the clip then reads ``style_outdated``, and another render draws it). One that can
+    never be drawn was marked on the kit (_mark_unusable) and is not in the project's style
+    any more, so the clip is the saved style.
     """
     style = project.render_style()
     for name in project.__dict__.get('_kit_not_drawn', ()):
@@ -78,9 +80,41 @@ def drawn_style(project):
     return style
 
 
+class _Missing(Exception):
+    """The stored file could not be read now (the storage did not answer): nothing says it never will."""
+
+
+def _mark_unusable(kit, flag, field_file):
+    """
+    The stored file can never be drawn (PIL cannot read the font, the logo is too large or not
+    an image, the file is gone): the kit says so (``font_unusable`` / ``logo_unusable``) until
+    it is uploaded again. From then on it is not part of the style of its projects
+    (VideoProject.kit_render_style), so no clip is outdated for an asset no render can give
+    it, and nobody pays a render again to get it. Only while the kit still has that file.
+    """
+    from apps.videos.models import BrandKit
+
+    setattr(kit, flag, True)
+    field = 'primary_font' if flag == 'font_unusable' else 'watermark_logo'
+    try:
+        BrandKit.objects.filter(pk=kit.pk, **{field: field_file.name}).update(**{flag: True})
+    except Exception as exc:
+        logger.warning("render.kit_flag_not_saved brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)
+
+
+def _open(field_file):
+    """The stored file, open. _Missing when the storage fails for another reason than the file not being there."""
+    try:
+        return field_file.storage.open(field_file.name, 'rb')
+    except FileNotFoundError:
+        raise
+    except Exception as exc:
+        raise _Missing(type(exc).__name__) from exc
+
+
 def _copy_to(field_file, path):
     """The stored file in ``path`` on this disk (any storage: local or R2)."""
-    with field_file.storage.open(field_file.name, 'rb') as source, open(path, 'wb') as target:
+    with _open(field_file) as source, open(path, 'wb') as target:
         shutil.copyfileobj(source, target)
 
 
@@ -91,7 +125,7 @@ def kit_font(kit, project=None):
     kit has none or it cannot be used (noted on ``project``: drawn_style). A copy of its own
     per render: the fonts are cached by path (subtitle_engine._load_font).
     """
-    if kit is None or not kit.primary_font:
+    if kit is None or not kit.primary_font or kit.font_unusable:
         yield None
         return
     work_dir = tempfile.mkdtemp(prefix='kit_font_')
@@ -100,9 +134,14 @@ def kit_font(kit, project=None):
         try:
             _copy_to(kit.primary_font, path)
             ImageFont.truetype(path, 24).getbbox("Ag")
+        except _Missing as exc:
+            # Not drawn this time: the clip says it lacks the font, and a later render gives it.
+            logger.warning("render.kit_font_unavailable brand_kit_id=%s error=%s", kit.pk, exc)
+            _not_drawn(project, 'kit_font')
+            path = None
         except Exception as exc:
             logger.warning("render.kit_font_unusable brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)
-            _not_drawn(project, 'kit_font')
+            _mark_unusable(kit, 'font_unusable', kit.primary_font)
             path = None
         yield path
     finally:
@@ -132,15 +171,38 @@ def readable_outline(text_color, outline_color):
     return '#000000' if luminance >= 128 else '#FFFFFF'
 
 
-def subtitle_look(project, kit, font_path=None):
+def subtitles_top(project, kit, frame_size, y_position_percent):
+    """
+    Where the block of subtitles starts, as a share of the height: the position the project
+    chose, or just below the logo when the logo is in their way. That only happens with the
+    text of the «trending» layout, which sends the logo down into the video (logo_inset), and
+    the subtitles on top: they start under the square the logo may take, so neither covers
+    the other. fit_subtitle gets the room that is left, as for any position.
+    """
+    if kit is None or not kit.watermark_logo or kit.logo_unusable or not frame_size:
+        return y_position_percent
+    frame_w, frame_h = frame_size
+    _inset_x, inset_y = logo_inset(project, frame_w, frame_h)
+    if not inset_y:
+        return y_position_percent
+    short = min(frame_w, frame_h)
+    below_logo = inset_y + round(short * LOGO_MARGIN_RATIO) * 2 + round(short * LOGO_SIZE_RATIO)
+    return max(y_position_percent, min(below_logo / frame_h, 1.0))
+
+
+def subtitle_look(project, kit, font_path=None, y_position_percent=None, frame_size=None):
     """
     How the subtitles are drawn, as StyleConfig takes it: ``font_path``, ``primary_color``,
-    ``stroke_color`` and ``stroke_ratio``. Without a kit, what every render used before.
+    ``stroke_color`` and ``stroke_ratio``, and ``y_position_percent`` when it is given (the
+    position the project chose, moved below the logo if it must: subtitles_top). Without a
+    kit, what every render used before.
     """
     look = {
         'font_path': os.path.join(settings.FONTS_DIR, DEFAULT_FONT),
         'primary_color': project.subtitle_color,
     }
+    if y_position_percent is not None:
+        look['y_position_percent'] = subtitles_top(project, kit, frame_size, y_position_percent)
     if kit is None:
         return look
     from apps.videos.models import VideoProject, normalize_color
@@ -176,18 +238,23 @@ def load_logo(kit, project=None):
     The kit's logo as an RGBA image, or None when it has none or it cannot be used (noted on
     ``project``: drawn_style). The size is read from the header before any pixel is decoded.
     """
-    if kit is None or not kit.watermark_logo:
+    if kit is None or not kit.watermark_logo or kit.logo_unusable:
         return None
     try:
-        with kit.watermark_logo.storage.open(kit.watermark_logo.name, 'rb') as source:
+        with _open(kit.watermark_logo) as source:
             image = Image.open(source)
             if logo_too_large(*image.size):
                 raise ValueError("logo too large")
             image.load()
         return _as_rgba(image)
+    except _Missing as exc:
+        # Not drawn this time: the clip says it lacks the logo, and a later render gives it.
+        logger.warning("render.kit_logo_unavailable brand_kit_id=%s error=%s", kit.pk, exc)
+        _not_drawn(project, 'kit_logo')
+        return None
     except Exception as exc:
         logger.warning("render.kit_logo_unusable brand_kit_id=%s error=%s", kit.pk, type(exc).__name__)
-        _not_drawn(project, 'kit_logo')
+        _mark_unusable(kit, 'logo_unusable', kit.watermark_logo)
         return None
 
 

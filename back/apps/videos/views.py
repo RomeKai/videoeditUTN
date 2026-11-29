@@ -132,13 +132,14 @@ class BrandKitViewSet(ActiveWorkspaceMixin, viewsets.ModelViewSet):
             except BrandKit.DoesNotExist:
                 raise exceptions.NotFound()  # deleted by another request meanwhile
             before = brand_kit_service.stored_files(instance)
-            if brand_kit_service.changes_what_is_drawn(instance, serializer.validated_data) and (
-                brand_kit_service.used_by_a_render(instance)
-            ):
-                # One paid render never mixes two versions of the kit across its clips.
-                raise KitRenderingError()
-            # The render reads the kit: the clips its projects delivered keep the style they have.
-            brand_kit_service.keep_rendered_style_of_projects(instance)
+            if brand_kit_service.changes_what_is_drawn(instance, serializer.validated_data):
+                # One paid render never mixes two versions of the kit across its clips. The
+                # projects that use it stay locked until this commits (used_by_a_render).
+                if brand_kit_service.used_by_a_render(instance):
+                    raise KitRenderingError()
+                # The render reads the kit: the clips its projects delivered keep the style
+                # they have. Only for what is drawn: a new name leaves every clip as it was.
+                brand_kit_service.keep_rendered_style_of_projects(instance)
             self._save_one_default(serializer, instance.workspace_id)
             kept = {name for _, name in brand_kit_service.stored_files(serializer.instance)}
             brand_kit_service.delete_files_on_commit(

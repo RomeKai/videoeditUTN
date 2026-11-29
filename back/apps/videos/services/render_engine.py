@@ -127,8 +127,10 @@ class RenderEngine:
         with kit_font(kit, project) as font_path:
             config = StyleConfig(
                 font_size_percent=size_map.get(project.subtitle_size, 0.06),
-                y_position_percent=pos_map.get(project.subtitle_position, 0.85),
-                **subtitle_look(project, kit, font_path),
+                **subtitle_look(
+                    project, kit, font_path,
+                    y_position_percent=pos_map.get(project.subtitle_position, 0.85), frame_size=video.size,
+                ),
             )
             return SubtitleEngine(style_config=config).add_subtitles(video, segments)
 

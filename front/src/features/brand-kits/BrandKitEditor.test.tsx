@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { http, HttpResponse } from 'msw';
 import { server } from '@/api/mocks/server';
 import { loadDb } from '@/api/mocks/state';
+import { BRAND_KIT_FONT_UNUSABLE, BRAND_KIT_LOGO_UNUSABLE } from '@/lib/brand-kit';
 import real from '@/api/contracts/drf/responses.json';
 import { EXAMPLE_IDS } from '@/dev/screens';
 import { useGuardedNavigation, type GuardedNavigation } from '@/shell/leaveGuard';
@@ -274,6 +275,23 @@ describe('F2 · Editar brand kit', () => {
       watermark_position: 'bottom_right',
       is_default: true,
     });
+  });
+
+  it('un archivo guardado que ningún render puede dibujar: lo dice y pide subirlo de nuevo', async () => {
+    server.use(
+      http.get('http://localhost:8000/api/v1/brand-kits/:id/', ({ params }) =>
+        HttpResponse.json({ ...loadDb().brandKits.find((kit) => kit.id === params.id), font_unusable: true, logo_unusable: true }),
+      ),
+    );
+    await open();
+    expect(await screen.findByText(BRAND_KIT_FONT_UNUSABLE)).toBeInTheDocument();
+    expect(screen.getByText(BRAND_KIT_LOGO_UNUSABLE)).toBeInTheDocument();
+  });
+
+  it('un kit sano no muestra esos avisos', async () => {
+    await open();
+    expect(screen.queryByText(BRAND_KIT_FONT_UNUSABLE)).toBeNull();
+    expect(screen.queryByText(BRAND_KIT_LOGO_UNUSABLE)).toBeNull();
   });
 
   it('plan Gratis: avisa que el plan agrega su marca de agua, y dice qué aplica el kit', async () => {

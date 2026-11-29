@@ -124,7 +124,8 @@ class DuplicateBrandKitTests(MediaRootHarness):
         # Every model field is either copied or set on purpose: a new field is copied without touching the service.
         self.assertEqual(
             {f.name for f in BrandKit._meta.concrete_fields} - brand_kit_service._NOT_COPIED,
-            {"description", "primary_color", "secondary_color", "accent_color", *FILE_FIELDS},
+            # The marks of a file a render could not draw go with the copy of that file.
+            {"description", "primary_color", "secondary_color", "accent_color", "font_unusable", "logo_unusable", *FILE_FIELDS},
         )
 
     def test_a_kit_without_files_and_a_long_name(self):

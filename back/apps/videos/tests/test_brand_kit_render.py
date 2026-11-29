@@ -182,10 +182,10 @@ class KitSubtitlesTests(KitRenderHarness):
         self.assertTrue(np.array_equal(self.frame(project, clip), before))
 
     def test_a_font_that_cannot_be_read_falls_back_to_the_default_one(self):
-        kit = self.kit(logo=False)
         expected = self.frame(*self.project(self.kit(font=False, logo=False)))
         for broken in ("not a font", None):
             with self.subTest(broken=broken):
+                kit = self.kit(logo=False)
                 path = kit.primary_font.path
                 os.remove(path)
                 if broken:
@@ -195,6 +195,8 @@ class KitSubtitlesTests(KitRenderHarness):
                     frame = self.frame(*self.project(kit))
                 self.assertTrue(any("render.kit_font_unusable" in line for line in logs.output))
                 self.assertTrue(np.array_equal(frame, expected))  # the kit's colors, the app's font
+                kit.refresh_from_db()
+                self.assertTrue(kit.font_unusable)  # the kit says so until the font is uploaded again
 
     def test_an_outline_of_the_color_of_the_text_becomes_one_that_shows_it(self):
         """Review of #230: a kit with the same text and background color drew blobs nobody could read."""
@@ -307,6 +309,8 @@ class KitLogoTests(KitRenderHarness):
         self.assertTrue(any("render.kit_logo_unusable" in line and "ValueError" in line for line in logs.output))
         self.assertEqual(count(frame, BACKGROUND, tolerance=0), 406 * 720)
         self.assertEqual(brand_kit_render.drawn_style(project)["kit_logo"], "")
+        kit.refresh_from_db()
+        self.assertTrue(kit.logo_unusable)
         for width, height, refused in ((4096, 3906, False), (4097, 10, True), (10, 4097, True), (4096, 4096, True)):
             self.assertIs(brand_kit_render.logo_too_large(width, height), refused, (width, height))
 
@@ -384,9 +388,9 @@ class KitLogoTests(KitRenderHarness):
         self.assertEqual(count(base.get_frame(0.5), BACKGROUND, tolerance=0), 406 * 720)
 
     def test_a_logo_that_is_gone_or_broken_never_breaks_the_render(self):
-        kit = self.kit(font=False)
         for broken in (b"not an image", None):
             with self.subTest(broken=broken):
+                kit = self.kit(font=False)
                 path = kit.watermark_logo.path
                 os.remove(path)
                 if broken:
@@ -397,6 +401,69 @@ class KitLogoTests(KitRenderHarness):
                     frame = self.frame(project, clip)
                 self.assertTrue(any("render.kit_logo_unusable" in line for line in logs.output))
                 self.assertEqual(count(frame, BACKGROUND, tolerance=0), 406 * 720)
+                kit.refresh_from_db()
+                self.assertTrue(kit.logo_unusable)
+
+    def test_on_top_under_the_trending_text_the_subtitles_start_below_the_logo(self):
+        """
+        Second review of #230: sent below the text of «trending», the logo landed on the first
+        line of subtitles placed on top (720 x 720: it covered «si»). They start under it.
+        """
+        from apps.videos.services.layouts import get_layout_strategy
+        from apps.videos.services.layouts.trending import trending_geometry
+
+        kit = self.kit()
+        text = "¿Qué pasaría si todas las personas compartieran exactamente sus conocimientos, yoga y juegos?"
+        for size in ((406, 720), (720, 720), (1280, 720)):
+            for subtitle_size in ("medium", "large"):
+                with self.subTest(size=size, subtitle_size=subtitle_size):
+                    width, height = size
+                    project, clip = self.project(
+                        kit, text=text, subtitle_position="top", subtitle_size=subtitle_size,
+                        render_layout="trending", trending_text="ESTO ES UN TEXTO LARGO DE TENDENCIA QUE OCUPA TODO EL ANCHO",
+                    )
+                    layout = get_layout_strategy(
+                        "trending", width, height, use_facetracking=False, static=True, layout_options=project.layout_options(),
+                    ).apply(ColorClip(size=(640, 360), color=BACKGROUND, duration=2))
+                    plain = layout.get_frame(0.5)
+                    frame = apply_brand_logo(RenderEngine._with_subtitles(project, clip, layout, kit), project, kit).get_frame(0.5)
+
+                    border, band_h, _inner_w, _inner_h = trending_geometry(width, height, True)
+                    x, y, w, h = logo_box(width, height, 200, 100, "top-right", brand_kit_render.logo_inset(project, width, height))
+                    # The logo is whole: the same pixels as over the video without subtitles.
+                    alone = apply_brand_logo(layout, project, kit).get_frame(0.5)
+                    self.assertTrue(np.array_equal(frame[y:y + h, x:x + w], alone[y:y + h, x:x + w]))
+                    self.assertEqual(tuple(frame[y + h // 2, x + w // 2]), LOGO_RED)
+                    # Every pixel the subtitles drew is below the logo, inside the safe box.
+                    drawn = np.where((frame != alone).any(axis=2))
+                    self.assertGreater(len(drawn[0]), 500)
+                    self.assertGreater(int(drawn[0].min()), y + h)
+                    self.assertLessEqual(int(drawn[0].max()), height * SAFE_BOTTOM_RATIO + 1)
+                    margin = width * (1 - SAFE_WIDTH_RATIO) / 2
+                    self.assertGreaterEqual(int(drawn[1].min()), margin - 1)
+                    self.assertLessEqual(int(drawn[1].max()), width - margin + 1)
+                    # No word is cut: the whole text is in the layout, wrapped on spaces.
+                    self.assertGreater(count(frame, rgb(MAGENTA)), 500)
+                    # The band of the trending text is as the layout drew it.
+                    self.assertTrue(np.array_equal(frame[:border + band_h], plain[:border + band_h]))
+
+    def test_the_subtitles_only_move_when_the_logo_is_in_their_way(self):
+        kit, no_logo = self.kit(), self.kit(logo=False)
+        trending = dict(render_layout="trending", trending_text="Hola")
+        for options, frame_size, moved in (
+            (dict(subtitle_position="top", **trending), (406, 720), True),
+            (dict(subtitle_position="center", **trending), (406, 720), False),
+            (dict(subtitle_position="bottom", **trending), (406, 720), False),
+            (dict(subtitle_position="top", render_layout="trending"), (406, 720), False),  # no text: the logo is in the corner
+            (dict(subtitle_position="top"), (406, 720), False),
+        ):
+            with self.subTest(options=options):
+                project, _clip = self.project(kit, **options)
+                chosen = {"top": 0.20, "center": 0.50, "bottom": 0.85}[options["subtitle_position"]]
+                top = brand_kit_render.subtitles_top(project, kit, frame_size, chosen)
+                self.assertEqual(top > chosen, moved)
+                self.assertEqual(brand_kit_render.subtitles_top(project, no_logo, frame_size, chosen), chosen)
+                self.assertEqual(brand_kit_render.subtitles_top(project, None, frame_size, chosen), chosen)
 
 
 class KitStyleTests(KitRenderHarness):
@@ -526,24 +593,68 @@ class RenderWithAKitTests(ClaimHarness, TestCase):
         })
         self.assertFalse(clip.style_outdated(VideoProject.objects.get(pk=clip.project_id).render_style()))
 
-    def test_what_could_not_be_read_is_not_recorded_as_drawn(self):
-        """Review of #230: a clip rendered with the default font and no logo said it had the kit's."""
-        clip = self.make_clip()
+    def test_an_asset_that_can_never_be_drawn_is_not_asked_of_the_clips(self):
+        """
+        Second review of #230: a stored font PIL cannot read, or a stored logo too large to
+        decode, made every render fall back, be charged, and leave the clip outdated again,
+        with the dialog promising «este render lo aplica». The kit says the asset cannot be
+        used, and the clips are not outdated for lacking what no render can give them.
+        """
         with open(self.kit.primary_font.path, "wb") as target:
             target.write(b"MZ not a font")
-        os.remove(self.kit.watermark_logo.path)
+        huge = io.BytesIO()
+        Image.new("L", (5000, 64)).save(huge, format="PNG")  # drew before the cap of 4096 px
+        with open(self.kit.watermark_logo.path, "wb") as target:
+            target.write(huge.getvalue())
+        logger = "apps.videos.services.brand_kit_render"
 
-        with self.assertLogs("apps.videos.services.brand_kit_render", level="WARNING") as logs:
-            frame = self.render(clip)
+        first = self.make_clip()
+        with self.assertLogs(logger, level="WARNING") as logs:
+            frame = self.render(first)
 
         self.assertTrue(any("render.kit_font_unusable" in line for line in logs.output))
         self.assertTrue(any("render.kit_logo_unusable" in line for line in logs.output))
         self.assertEqual(count(frame, LOGO_RED), 0)
-        self.assertGreater(count(frame, rgb(MAGENTA)), 200)  # the colors are the kit's
-        self.assertEqual(self.kit_style(clip), {
-            "kit_font": "", "kit_primary_color": MAGENTA, "kit_secondary_color": CYAN, "kit_logo": "",
-        })
-        # The project still says the kit: the clip does not have it, and says so.
+        self.assertGreater(count(frame, rgb(MAGENTA)), 200)  # the colors are still the kit's
+        self.kit.refresh_from_db()
+        self.assertEqual((self.kit.font_unusable, self.kit.logo_unusable), (True, True))
+        blank = {"kit_font": "", "kit_primary_color": MAGENTA, "kit_secondary_color": CYAN, "kit_logo": ""}
+        self.assertEqual(self.kit_style(first), blank)
+        project = VideoProject.objects.get(pk=first.project_id)
+        self.assertEqual({name: project.render_style()[name] for name in VideoProject.KIT_STYLE_FIELDS}, blank)
+        self.assertFalse(first.style_outdated(project.render_style()))
+
+        # A second render: the same video, nothing tried again, nothing outdated.
+        second = self.make_clip()
+        with self.assertNoLogs(logger, level="WARNING"):
+            self.render(second)
+        project = VideoProject.objects.get(pk=first.project_id)
+        for clip in (first, second):
+            self.assertFalse(clip.style_outdated(project.render_style()))
+
+    def test_a_file_the_storage_did_not_give_this_time_is_asked_again(self):
+        """Not a verdict on the file: the kit is not marked, and the clip says it lacks the logo."""
+        clip = self.make_clip()
+        from django.core.files.storage import Storage
+
+        real_open = Storage.open
+        logo_name = self.kit.watermark_logo.name
+
+        def flaky(storage, name, *args, **kwargs):
+            if name == logo_name:
+                raise ConnectionError("storage down")
+            return real_open(storage, name, *args, **kwargs)
+
+        with patch.object(Storage, "open", autospec=True, side_effect=flaky), \
+                self.assertLogs("apps.videos.services.brand_kit_render", level="WARNING") as logs:
+            frame = self.render(clip)
+
+        self.assertTrue(any("render.kit_logo_unavailable" in line for line in logs.output))
+        self.assertEqual(count(frame, LOGO_RED), 0)
+        self.kit.refresh_from_db()
+        self.assertFalse(self.kit.logo_unusable)
+        self.assertEqual(clip.rendered_style["kit_logo"], "")
+        self.assertEqual(clip.rendered_style["kit_font"], self.kit.primary_font.name)
         self.assertTrue(clip.style_outdated(VideoProject.objects.get(pk=clip.project_id).render_style()))
 
     def test_a_kit_deleted_while_the_clip_renders_does_not_lose_the_render(self):
@@ -695,6 +806,95 @@ class KitMoneyTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
                          dict.fromkeys(VideoProject.KIT_STYLE_FIELDS, ""))
         # Its file never had the logo: taking the logo out of the kit leaves it as the saved style.
         self.assertEqual(self.flags(project), (False, [False]))
+
+    def test_the_kit_says_what_cannot_be_used_until_it_is_uploaded_again(self):
+        """The API of the kit shows the marks of the render; a new file, or none, clears them."""
+        media = tempfile.mkdtemp(prefix="kit-upload-")
+        self.addCleanup(shutil.rmtree, media, ignore_errors=True)
+        with override_settings(MEDIA_ROOT=media):
+            kit = self.kit(watermark_logo="assets/logos/k/logo.png", primary_font="assets/fonts/k/marca.ttf")
+            url = reverse("brandkit-detail", args=[kit.pk])
+            self.assertEqual((self.client.get(url).data["font_unusable"], self.client.get(url).data["logo_unusable"]), (False, False))
+            BrandKit.objects.filter(pk=kit.pk).update(font_unusable=True, logo_unusable=True)
+            listed = next(row for row in self.client.get(reverse("brandkit-list")).data if row["id"] == str(kit.pk))
+            self.assertEqual((listed["font_unusable"], listed["logo_unusable"]), (True, True))
+
+            # Never from the request.
+            named = self.client.patch(url, {"name": "Otro", "font_unusable": False, "logo_unusable": False}, format="json")
+            self.assertEqual((named.data["font_unusable"], named.data["logo_unusable"]), (True, True))
+            with self.captureOnCommitCallbacks(execute=True):
+                logo = self.client.patch(url, {"watermark_logo": ContentFile(logo_png(), name="logo.png")}, format="multipart")
+            self.assertEqual((logo.status_code, logo.data["font_unusable"], logo.data["logo_unusable"]), (200, True, False))
+            with self.captureOnCommitCallbacks(execute=True):
+                font = self.client.patch(url, {"primary_font": ""}, format="multipart")
+            self.assertEqual((font.status_code, font.data["font_unusable"]), (200, False))
+
+    def test_a_new_name_of_the_kit_leaves_every_clip_as_it_was(self):
+        """Second review of #230: an edit of the name stamped the files from before the kit, and they read outdated."""
+        kit = self.kit(watermark_logo="assets/logos/k/logo.png")
+        project, (clip,) = self.finished(statuses=(DONE,), brand_kit=kit)  # rendered before the column
+        url = reverse("brandkit-detail", args=[kit.pk])
+
+        for body in ({"name": "Otro nombre"}, {"accent_color": "#123456", "description": "x"}, {"primary_color": kit.primary_color.lower()}):
+            with self.subTest(body=body):
+                response = self.client.patch(url, body, format="json")
+                self.assertEqual(response.status_code, 200, response.content[:300])
+                clip.refresh_from_db()
+                self.assertIsNone(clip.rendered_style)
+                self.assertEqual(self.flags(project), (False, [False]))
+
+    def test_the_kit_is_decided_with_its_projects_locked(self):
+        """
+        Second review of #230: the 409 read the projects without a lock, so a render could start
+        between the check and the save. The edit locks the rows a render start locks first.
+        """
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        kit = self.kit(watermark_logo="assets/logos/k/logo.png")
+        self.finished(statuses=(DONE,), brand_kit=kit)
+        url = reverse("brandkit-detail", args=[kit.pk])
+
+        def project_locks(send):
+            with CaptureQueriesContext(connection) as queries:
+                send()
+            return [q["sql"] for q in queries if 'FROM "videos_videoproject"' in q["sql"] and "FOR UPDATE" in q["sql"]]
+
+        drawn = project_locks(lambda: self.client.patch(url, {"primary_color": "#010203"}, format="json"))
+        self.assertEqual(len(drawn), 1, drawn)
+        self.assertIn('FOR UPDATE OF "videos_videoproject"', drawn[0])  # never the workspace's or the kit's row
+        self.assertEqual(project_locks(lambda: self.client.patch(url, {"name": "Otro"}, format="json")), [])
+        self.assertEqual(len(project_locks(lambda: self.client.delete(url))), 1)
+
+    def test_the_folder_of_an_upload_goes_with_its_file(self):
+        """Second review of #230: each replaced or deleted file left its «<kit>/<12 hex>/» folder empty."""
+        media = tempfile.mkdtemp(prefix="kit-upload-")
+        self.addCleanup(shutil.rmtree, media, ignore_errors=True)
+
+        def folders():
+            return sorted(os.path.relpath(folder, media) for folder, _dirs, _files in os.walk(media) if folder != media)
+
+        with override_settings(MEDIA_ROOT=media):
+            with self.captureOnCommitCallbacks(execute=True):
+                created = self.client.post(reverse("brandkit-list"), {
+                    "name": "Marca", "watermark_logo": ContentFile(logo_png(), name="logo.png"),
+                }, format="multipart")
+            kit = BrandKit.objects.get(pk=created.data["id"])
+            url = reverse("brandkit-detail", args=[kit.pk])
+            first = os.path.dirname(kit.watermark_logo.name)
+            self.assertIn(first, folders())
+
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.patch(url, {"watermark_logo": ContentFile(logo_png((120, 120)), name="logo.png")}, format="multipart")
+            kit.refresh_from_db()
+            second = os.path.dirname(kit.watermark_logo.name)
+            self.assertNotIn(first, folders())
+            self.assertIn(second, folders())
+
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(self.client.delete(url).status_code, 204)
+            # Nothing of the kit is left: neither its file, nor the folder of the upload, nor its own.
+            self.assertEqual([folder for folder in folders() if str(kit.pk) in folder], [])
 
     def test_a_kit_waits_while_a_project_that_uses_it_renders(self):
         """Review of #230: one paid rerender came out with two versions of the kit, or with and without it."""

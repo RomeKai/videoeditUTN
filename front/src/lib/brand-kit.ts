@@ -29,3 +29,15 @@ export const BRAND_KIT_WAITS_RENDER = 'El proyecto se está renderizando: esper�
 
 /** In the paid re-render, with nothing changed, over clips that do not have the saved style yet (`render_outdated`). */
 export const RERENDER_APPLIES_SAVED = 'Los clips todavía no tienen el estilo guardado del proyecto: este render lo aplica.';
+
+/** A stored file of the kit that no render can draw (`font_unusable` / `logo_unusable`): what to do about it. */
+export const BRAND_KIT_FONT_UNUSABLE = 'La fuente de este brand kit no se puede usar: subila de nuevo (.ttf u .otf). Mientras tanto los subtítulos salen con la fuente de siempre.';
+export const BRAND_KIT_LOGO_UNUSABLE = 'El logo de este brand kit no se puede usar: subilo de nuevo (PNG de hasta 4096 px de lado). Mientras tanto los clips salen sin logo.';
+
+/** The lines to show for a kit, one per file it has that cannot be drawn. Empty for a kit that is fine (or not loaded). */
+export function kitUnusableNotes(kit: { font_unusable?: boolean; logo_unusable?: boolean } | null | undefined): string[] {
+  return [...(kit?.font_unusable ? [BRAND_KIT_FONT_UNUSABLE] : []), ...(kit?.logo_unusable ? [BRAND_KIT_LOGO_UNUSABLE] : [])];
+}
+
+/** In the paid re-render when a file of the kit cannot be drawn: never «este render aplica… la fuente… y el logo». */
+export const BRAND_KIT_RERENDER_NOTE_PARTIAL = 'Este render aplica del brand kit del proyecto lo que se puede dibujar.';

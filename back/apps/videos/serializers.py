@@ -114,12 +114,21 @@ class BrandKitSerializer(serializers.ModelSerializer):
     class Meta:
         model = BrandKit
         fields = '__all__'
-        read_only_fields = ('id', 'user', 'workspace')
+        read_only_fields = ('id', 'user', 'workspace', 'font_unusable', 'logo_unusable')
         extra_kwargs = {
             # A file that is not an image (or a broken one): DRF's text is in English. In the
             # words of the other file errors of the kit («El logo pesa más de 2 MB.»).
             'watermark_logo': {'error_messages': {'invalid_image': LOGO_NOT_AN_IMAGE}},
         }
+
+    def validate(self, attrs):
+        # A file uploaded again (it was just validated) or removed is no longer the one a
+        # render could not draw.
+        if 'primary_font' in attrs:
+            attrs['font_unusable'] = False
+        if 'watermark_logo' in attrs:
+            attrs['logo_unusable'] = False
+        return attrs
 
     # Stored in capitals (models.normalize_color): the same color is the same text. Only
     # #RRGGBB: it is what the render draws the subtitles with.
