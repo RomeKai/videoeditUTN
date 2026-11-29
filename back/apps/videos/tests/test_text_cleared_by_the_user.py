@@ -161,6 +161,47 @@ class EditFormRaceTests(ClearedTextHarness):
         self.assertEqual(self.send_post.call_args.args[1].text, compose_caption(AI_CAPTION, AI_TAGS))
 
 
+class OldTabEditTests(ClearedTextHarness):
+    """
+    Re-review of #214: the person removes the AI text in the new web app (with `replaces_ai_text`), then
+    edits the post from a tab still running the previous bundle, whose E2 form always sends both parts,
+    empty as it showed them, with no flag. That edit must not bring the removed AI text back.
+    """
+
+    def scheduled_with_ai_text(self):
+        return self.make_post(
+            platform=Platform.YOUTUBE_SHORTS, status=Status.SCHEDULED,
+            generated_caption=AI_CAPTION, generated_hashtags=AI_TAGS,
+        )
+
+    def send_when_due(self, post):
+        ScheduledPost.objects.filter(pk=post.pk).update(publish_at=timezone.now() - timedelta(seconds=1))
+        dispatch_scheduled_posts_batch()
+        upload_to_social_network.apply(args=[str(post.pk)])
+        post.refresh_from_db()
+        self.assertEqual(post.status, Status.PUBLISHED)
+        return self.send_post.call_args.args[1].text
+
+    def test_removed_hashtags_stay_removed_after_an_old_tab_fixes_the_caption(self):
+        post = self.scheduled_with_ai_text()
+        cleared = self.patch_post(post, caption="Mio", hashtags=[], replaces_ai_text=True)
+        self.assertEqual(cleared.json()["hashtags"], [])
+
+        old_tab = self.patch_post(post, caption="Mío", hashtags=[])
+
+        self.assertEqual(old_tab.status_code, 200, old_tab.content)
+        self.assertEqual((old_tab.json()["caption"], old_tab.json()["hashtags"]), ("Mío", []))
+        self.assertEqual(self.send_when_due(post), "Mío")
+
+    def test_a_removed_caption_stays_removed_after_an_old_tab_changes_the_hashtags(self):
+        post = self.scheduled_with_ai_text()
+        self.patch_post(post, caption="", hashtags=["mio"], replaces_ai_text=True)
+
+        old_tab = self.patch_post(post, caption="", hashtags=["mio", "otro"])
+
+        self.assertEqual((old_tab.json()["caption"], old_tab.json()["hashtags"]), ("", ["mio", "otro"]))
+        self.assertEqual(self.send_when_due(post), compose_caption("", ["mio", "otro"]))
+
 class RetryAfterClearingTests(ClearedTextHarness):
     """Review of #214: a retry of a post the user sent with no text must not ask for the text again."""
 
