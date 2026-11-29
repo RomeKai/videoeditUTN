@@ -47,6 +47,7 @@ from apps.payments.services import wallet_service
 
 from .models import ClipPreview, ScheduledPost, VideoClip, VideoProject
 from .serializers import ProjectRenderingError, VideoClipSerializer, VideoProjectSerializer
+from .services.project_summary import render_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +202,7 @@ def _render_refusal(project, clips):
     return None
 
 
-def _posts_refusal(clips, before='renderizarlo de nuevo'):
+def _posts_refusal(clips, before='renderizarlo de nuevo', whole_project=False):
     """
     The 409 of a clip with a file that a post may still publish (scheduled,
     queued or uploading): its render would replace that file and delete the
@@ -214,6 +215,12 @@ def _posts_refusal(clips, before='renderizarlo de nuevo'):
     """
     with_file = [clip.pk for clip in clips if clip.s3_object_key or clip.status in _DELIVERED]
     if with_file and ScheduledPost.objects.filter(video_clip_id__in=with_file, status__in=_PENDING_POSTS).exists():
+        if whole_project:
+            # A rerender is of every clip: «este clip» would point at the one on screen.
+            return _error(409, (
+                "Hay clips con publicaciones programadas o en curso: cancelalas o esperá a que se publiquen "
+                "antes de renderizar todo de nuevo."
+            ), 'posts_pending')
         return _error(409, (
             "Este clip tiene publicaciones programadas o en curso: cancelalas o esperá a que se publiquen "
             f"antes de {before}."
@@ -450,10 +457,13 @@ def _start_paid_render(request, project_id, pick, description, style=None, whole
             clips = list(VideoClip.objects.select_for_update().filter(pk__in=ids, project_id=project_id))
             if len(clips) != len(ids):
                 raise _Refused(_error(409, "El clip ya no existe.", 'clip_gone'))
-            refusal = _render_refusal(project, clips) or _posts_refusal(clips) or _length_refusal(clips)
+            refusal = (
+                _render_refusal(project, clips) or _posts_refusal(clips, whole_project=whole_project)
+                or _length_refusal(clips)
+            )
             if refusal is not None:
                 raise _Refused(refusal)
-            seconds = round(sum(max(0.0, float(c.end_time) - float(c.start_time)) for c in clips), 3)
+            seconds = render_seconds(clips)
             cost, refusal = _price(project, seconds)
             if refusal is not None:
                 raise _Refused(refusal)
@@ -840,8 +850,6 @@ class ProjectRerenderView(_WorkspaceScoped):
         return False
 
     def post(self, request, pk):
-        from .tasks.ingestion import _is_whole_video
-
         project = self.get_project(request, pk)
         raw = request.data if isinstance(request.data, dict) else {}
         accepted = (*RERENDER_FIELDS, *RERENDER_SAVED_FIELDS)
@@ -878,19 +886,14 @@ class ProjectRerenderView(_WorkspaceScoped):
             return _error(400, BRAND_KIT_NOT_RENDERED, 'brand_kit_not_rendered')
 
         def pick(locked):
-            from .tasks.ingestion import _paid_clip_renders, _pays_for
+            from .services.project_summary import rerender_clips
 
-            metadata = locked.metadata or {}
-            paid_renders = _paid_clip_renders(metadata)
-            clips = list(VideoClip.objects.filter(project_id=locked.pk).order_by('start_time', 'created_at'))
-            if not _is_whole_video(locked):
-                # Never a suggestion of a review; a draft a render paid for and
-                # never delivered (its render was settled) is one of the clips.
-                clips = [
-                    clip for clip in clips
-                    if clip.status != ClipStatus.DRAFT
-                    or any(_pays_for(metadata, paid, clip.pk) for paid in paid_renders)
-                ]
+            # A whole video is its one clip; a clips project, what it delivered or failed and the
+            # drafts a render paid for and never delivered (rerender_clips: also what the project's
+            # `rerender` field tells the web, so its estimate is this reservation).
+            clips = rerender_clips(
+                locked, VideoClip.objects.filter(project_id=locked.pk).order_by('start_time', 'created_at'),
+            )
             if not clips:
                 return _error(409, "El proyecto no tiene clips para renderizar.", 'no_clips')
             return clips

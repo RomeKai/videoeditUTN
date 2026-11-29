@@ -348,6 +348,8 @@ class VideoClipSerializer(serializers.ModelSerializer):
 # (how each one closed, ``render_outcomes``, and what the last one renders):
 # the list is polled every few seconds.
 PROJECT_LIST_OMITTED_FIELDS = ('transcript_data', 'ai_rationale_log')
+# Declared fields the list leaves out too (`exclude` only takes the model's): read on the project's own screens.
+PROJECT_LIST_OMITTED_DECLARED = ('rerender',)
 PROJECT_LIST_OMITTED_METADATA = ('full_text', 'render_outcomes', 'clip_render_scope')
 
 
@@ -405,6 +407,11 @@ class VideoProjectSerializer(serializers.ModelSerializer):
         "While the project is processing: seconds until it is ready for the review (the estimate for its "
         "duration minus what its finished stages took). Null otherwise, for a whole-video edit and without "
         "history to estimate from."
+    ))
+    rerender = serializers.SerializerMethodField(help_text=(
+        "Lo que renderizaría ahora `POST rerender/`: `{ clip_ids, seconds }`, con la misma regla que la vista "
+        "(los clips entregados, los fallidos y los borradores que un render pagó y no entregó; en un video "
+        "completo, su clip). La web estima el costo con esto. No viene en la lista."
     ))
     retry = serializers.SerializerMethodField(help_text=(
         "While the processing retries after a transient error: {attempt, max_attempts, next_attempt_at}. "
@@ -492,6 +499,9 @@ class VideoProjectSerializer(serializers.ModelSerializer):
         from .services.project_summary import eta_seconds
         return eta_seconds(obj, self.context)
 
+    def get_rerender(self, obj) -> dict:
+        return {'clip_ids': [], 'seconds': 0.0}  # filled by to_representation, from the clips it already serialized
+
     def get_retry(self, obj) -> dict | None:
         from .services.project_summary import retry_state
         return retry_state(obj)
@@ -509,6 +519,9 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             )
         if 'render_outdated' in data:
             data['render_outdated'] = any(clip.get('style_outdated') for clip in data.get('clips') or ())
+        if 'rerender' in data:
+            from .services.project_summary import rerender_scope
+            data['rerender'] = rerender_scope(instance, data.get('clips') or ())
         return data
 
     def to_internal_value(self, data):
@@ -764,6 +777,12 @@ class VideoProjectListSerializer(VideoProjectSerializer):
     class Meta(VideoProjectSerializer.Meta):
         fields = None
         exclude = PROJECT_LIST_OMITTED_FIELDS
+
+    def get_fields(self):
+        fields = super().get_fields()
+        for name in PROJECT_LIST_OMITTED_DECLARED:
+            fields.pop(name, None)
+        return fields
 
     def to_representation(self, instance):
         data = super().to_representation(instance)

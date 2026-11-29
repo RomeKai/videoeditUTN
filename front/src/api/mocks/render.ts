@@ -2,6 +2,7 @@ import type { MockClip, MockDb, MockProject, MockTransaction } from './db';
 import { conflict, MockHttpError } from './http';
 import { priceOf } from './seed';
 import { planOf } from './serialize';
+import { renderSeconds } from './rerender';
 import { InsufficientFunds, reserveFunds } from './sim';
 
 /**
@@ -28,7 +29,7 @@ export function renderReservationOpen(db: MockDb, project: MockProject): boolean
 }
 
 /** `_render_refusal` and `_posts_refusal`, in the backend's order: throws the 409 `{ error, code }`. */
-function refuse(db: MockDb, project: MockProject, clips: MockClip[]): void {
+function refuse(db: MockDb, project: MockProject, clips: MockClip[], wholeProject = false): void {
   // `_clip_in_render`: rendering, or waiting in `draft` for a render that pays for it.
   if (clips.some((clip) => clip.status === 'rendering' || (clip.status === 'draft' && clip.render_queued))) throw conflict('El clip ya se está renderizando.', 'clip_rendering');
   if (project.status === 'awaiting_approval') throw conflict('Los clips de un proyecto en revisión se renderizan al aprobarla.', 'awaiting_approval');
@@ -39,7 +40,12 @@ function refuse(db: MockDb, project: MockProject, clips: MockClip[]): void {
   }
   const withFile = new Set(clips.filter((clip) => clip.s3_object_key || clip.status === 'completed' || clip.status === 'published').map((clip) => clip.id));
   if (db.posts.some((post) => withFile.has(post.video_clip) && PENDING_POSTS.includes(post.status))) {
-    throw conflict('Este clip tiene publicaciones programadas o en curso: cancelalas o esperá a que se publiquen antes de renderizarlo de nuevo.', 'posts_pending');
+    throw conflict(
+      wholeProject
+        ? 'Hay clips con publicaciones programadas o en curso: cancelalas o esperá a que se publiquen antes de renderizar todo de nuevo.'
+        : 'Este clip tiene publicaciones programadas o en curso: cancelalas o esperá a que se publiquen antes de renderizarlo de nuevo.',
+      'posts_pending',
+    );
   }
 }
 
@@ -54,11 +60,11 @@ export function startPaidRender(
   clips: MockClip[],
   input: { userId: string; description: string; now: number; wholeProject?: boolean },
 ): MockTransaction {
-  refuse(db, project, clips);
+  refuse(db, project, clips, input.wholeProject);
   if (clips.some((clip) => clip.end_time - clip.start_time > MAX_CLIP_SECONDS)) {
     throw new MockHttpError(400, { error: `Cada clip puede durar hasta ${MAX_CLIP_SECONDS} segundos para renderizarse. Acortalo en el editor.` });
   }
-  const seconds = Math.round(clips.reduce((sum, clip) => sum + Math.max(0, clip.end_time - clip.start_time), 0) * 1000) / 1000;
+  const seconds = renderSeconds(clips);
   const billed = Math.ceil(seconds);
   const plan = planOf(db, project.workspace);
   const resolution = project.metadata.render_resolution ?? '720p';

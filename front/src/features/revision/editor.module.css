@@ -371,3 +371,8 @@
     flex: 1;
   }
 }
+
+.restyle {
+  display: block;
+  margin-top: 8px;
+}

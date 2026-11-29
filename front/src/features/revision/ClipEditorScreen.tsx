@@ -1,7 +1,6 @@
 'use client';
 
 import { useQueryClient } from '@tanstack/react-query';
-import Link from 'next/link';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { RenderResolution } from '@/api/contracts/common';
 import type { Clip, Project } from '@/api/contracts/projects';
@@ -17,6 +16,7 @@ import { useIsMobile } from '@/lib/hooks';
 import { NO_ACCESS_REASON } from '@/lib/permissions';
 import { estimateCost, planAllowsResolution } from '@/lib/pricing';
 import { CLIP_STATUS } from '@/lib/project-status';
+import { RerenderDialog, rerenderPostsBlock, rerenderSeconds } from '@/features/proyecto/RerenderDialog';
 import { useLeaveGuard } from '@/shell/leaveGuard';
 import { LoadError } from '@/shell/LoadError';
 import { usePermissions, usePlan, useSession } from '@/shell/session';
@@ -201,6 +201,7 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
   const renderQueued = clip.status === 'draft' && (clip.render_queued === true || project.status === 'rendering');
   const clipRendering = clip.status === 'rendering' || renderQueued;
   const hasRender = clip.status === 'completed' || clip.status === 'published';
+  const [restyling, setRestyling] = useState(false);
   const canEdit = can('clip.edit');
   const canTrim = canEdit && !clipRendering && !projectRendering;
   const canRename = canEdit && !clipRendering;
@@ -397,6 +398,17 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
 
   const changes = [trimDirty || (pendingRender && trimChanged) ? 'recorte' : null, titleDirty ? 'título' : null].filter(Boolean).join(' y ');
   const styleRows = describeStyle(project);
+  // The format and the style are the project's: changing them renders every clip again (paid, with its own cost dialog).
+  const restyleBlocked =
+    gate('project.review').disabledReason ??
+    (projectRendering || clipRendering
+      ? PROJECT_RENDERING_MESSAGE
+      : rerenderSeconds(project) === 0
+        ? 'Todavía no hay clips renderizados para cambiarles el formato.'
+        : // The rerender reads the saved trim: what is on screen and not saved would be left out of a paid render.
+          dirty
+          ? 'Guardá o descartá el recorte antes de cambiar el formato'
+          : rerenderPostsBlock(project));
   const status = CLIP_STATUS[clip.status];
   const renderLabel = estimate ? formatTokens(estimate.total) : '';
   const costLine = estimate ? (
@@ -623,10 +635,12 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
               <p>
                 <Icon name="settings" size={14} />
                 <span>
-                  El estilo se cambia en el proyecto y aplica a todos sus clips.{' '}
-                  <Link className="lnk" href={`/proyectos/${project.id}`}>
-                    Ir a la configuración
-                  </Link>
+                  El formato y el estilo son del proyecto y aplican a todos sus clips.
+                  <span className={styles.restyle}>
+                    <Button size="sm" variant="secondary" iconLeft="settings" onClick={() => setRestyling(true)} disabledReason={restyleBlocked}>
+                      Cambiar formato y estilo
+                    </Button>
+                  </span>
                 </span>
               </p>
             </div>
@@ -848,6 +862,7 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
           </Button>
         )}
       </ActionBar>
+      <RerenderDialog open={restyling} onClose={() => setRestyling(false)} project={project} />
       {estimate ? (
         <ConfirmCostDialog
           open={confirming}

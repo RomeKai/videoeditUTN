@@ -133,11 +133,15 @@ class PaginationTests(ListHarness):
         self.assertEqual(detail['ai_rationale_log'], {'suggestions_count': 3, 'raw': 'x' * 500})
         self.assertEqual(detail['metadata']['full_text'], 'hola ' * 50)
         # The row does not, and nothing else changes.
-        for field in ('transcript_data', 'ai_rationale_log'):
+        # (`rerender`: what a rerender would take, read on the project's own screens.)
+        for field in ('transcript_data', 'ai_rationale_log', 'rerender'):
             self.assertNotIn(field, row)
         self.assertNotIn('full_text', row['metadata'])
         self.assertNotIn('hola', self.client.get(LIST_URL).content.decode())
-        expected = {key: value for key, value in detail.items() if key not in ('transcript_data', 'ai_rationale_log')}
+        expected = {
+            key: value for key, value in detail.items()
+            if key not in ('transcript_data', 'ai_rationale_log', 'rerender')
+        }
         expected['metadata'] = {key: value for key, value in detail['metadata'].items() if key != 'full_text'}
         self.assertEqual(row, expected)
         self.assertEqual(row['metadata'], {'priced_duration_s': 90, 'source_media': {'duration_s': 90.0}})

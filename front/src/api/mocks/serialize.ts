@@ -7,6 +7,7 @@ import type { Member } from '../contracts/workspaces';
 import { workspaceDay, type MockClip, type MockDb, type MockMember, type MockPost, type MockProject, type MockTransaction, type MockUser, type MockWorkspace } from './db';
 import { dec } from './http';
 import { generateTranscript, PRICING } from './seed';
+import { renderSeconds, rerenderClips } from './rerender';
 import { roleIn, walletOf } from './sim';
 import { styleOutdated } from './style';
 
@@ -32,7 +33,8 @@ export function serializeClip(db: MockDb, clip: MockClip): Clip {
  * and `metadata.full_text`.
  */
 export function serializeProjectRow(db: MockDb, project: MockProject): ProjectListItem {
-  const { transcript_data: _transcript, ai_rationale_log: _log, metadata, ...row } = serializeProject(db, project, { full: false });
+  const { transcript_data: _transcript, ai_rationale_log: _log, rerender: _rerender, metadata, ...row } = serializeProject(db, project, { full: false });
+  void _rerender;
   void _transcript;
   void _log;
   const { full_text: _text, ...rest } = metadata;
@@ -53,6 +55,8 @@ export function serializeProject(db: MockDb, project: MockProject, { full }: { f
     clips: serialized,
     // As VideoProjectSerializer: from the clips it already serialized.
     render_outdated: serialized.some((clip) => clip.style_outdated),
+    // As VideoProjectSerializer.get_rerender: what the rerender handler would render now.
+    rerender: { clip_ids: rerenderClips(project).map((clip) => clip.id), seconds: renderSeconds(rerenderClips(project)) },
     transcript_data: full && _transcriptSeed !== null ? generateTranscript(_transcriptSeed, duration) : null,
   };
 }

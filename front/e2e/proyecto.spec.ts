@@ -88,7 +88,8 @@ test.describe('Proyecto', () => {
     await expect(page.getByRole('button', { name: 'Descargar' })).toBeVisible();
     await page.getByRole('button', { name: /Volver a renderizar con otro estilo/ }).click();
     const style = page.getByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
-    await style.getByLabel('Estilo').selectOption('hormozi');
+    await style.getByLabel('Estilo de edición').selectOption('hormozi');
+    await style.getByRole('group', { name: 'Formato de salida' }).getByRole('button', { name: '1:1 Cuadrado' }).click();
     await style.getByRole('button', { name: 'Ver el costo' }).click();
     const cost = page.getByRole('dialog', { name: 'Volver a renderizar' });
     await expect(cost.getByText('Saldo después')).toBeVisible();
