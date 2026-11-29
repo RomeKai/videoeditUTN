@@ -65,10 +65,12 @@ RENDER_UNSETTLED = "El render anterior de este proyecto todavía se está liquid
 INSUFFICIENT_FUNDS = "Saldo insuficiente para reservar los tokens."
 
 # The fields of RerenderRequest (front/src/api/contracts/projects.ts): the
-# style. The resolution was priced at creation and never changes.
+# style, with the options of its layout (VideoProject.layout_options). The
+# resolution was priced at creation and never changes.
 RERENDER_FIELDS = (
-    'editing_style', 'render_layout', 'aspect_ratio', 'brand_kit', 'add_subtitles', 'subtitle_color',
-    'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment', 'use_facetracking', 'remove_silences',
+    'editing_style', 'render_layout', 'pip_corner', 'trending_color', 'trending_text', 'aspect_ratio', 'brand_kit',
+    'add_subtitles', 'subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment',
+    'use_facetracking', 'remove_silences',
 )
 # A project whose content moderation blocked is re-run by an override in the
 # admin (documents/ia/03), never from here: moderating it again blocks it

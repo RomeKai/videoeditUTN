@@ -985,6 +985,43 @@ class RerenderTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
                 delay.assert_not_called()
         self.assertFalse(Transaction.objects.filter(wallet=self.wallet, status=RESERVED).exists())
 
+    def test_the_options_of_the_layout_are_part_of_the_style(self):
+        project, _clips = self.finished(statuses=(DONE, DONE))
+
+        response, delay = self.post(project_url(project, "rerender"), {
+            "render_layout": "trending", "trending_text": "  Lo que nadie te cuenta ", "trending_color": "#00ff80",
+            "pip_corner": "top-left",
+        })
+
+        self.assertEqual(response.status_code, 202, response.content[:300])
+        project.refresh_from_db()
+        self.assertEqual(project.render_layout, "trending")
+        # What the render passes to the layout (VideoProject.layout_options).
+        self.assertEqual(project.layout_options(), {
+            "pip_corner": "top-left", "trending_color": "#00ff80", "trending_text": "Lo que nadie te cuenta",
+        })
+
+    def test_invalid_options_of_the_layout_are_a_400_on_the_field_and_reserve_nothing(self):
+        project, _clips = self.finished(statuses=(DONE,))
+
+        for body, field in (
+            ({"trending_color": "rojo"}, "trending_color"),
+            ({"trending_color": "#FFF"}, "trending_color"),
+            ({"pip_corner": "center"}, "pip_corner"),
+            ({"trending_text": "x" * 61}, "trending_text"),
+        ):
+            with self.subTest(body=body):
+                response, delay = self.post(project_url(project, "rerender"), body)
+
+                self.assertEqual(response.status_code, 400, response.content[:300])
+                self.assertIn(field, response.data)
+                delay.assert_not_called()
+        self.assertFalse(Transaction.objects.filter(wallet=self.wallet, status=RESERVED).exists())
+        project.refresh_from_db()
+        self.assertEqual(project.layout_options(), {
+            "pip_corner": "bottom-right", "trending_color": "#FF2D55", "trending_text": "",
+        })
+
     def test_a_project_without_clips_has_nothing_to_render(self):
         project, _clip = self.whole_video(clip_status=None, stage=PipelineStage.FAILED, creation=REFUNDED)
 
