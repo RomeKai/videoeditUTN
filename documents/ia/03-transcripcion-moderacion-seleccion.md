@@ -128,17 +128,23 @@ sequenceDiagram
 ```
 
 1. `_moderation_payload` junta, separados por salto de línea, todo lo que llega al LLM de selección y no es nuestro: `title`, `metadata.selection_criteria` y el transcript (`metadata.full_text`, o los textos de `transcript_data`). El texto crudo de `metadata.pte_prompt` no entra; sí entra el `selection_criteria` que el parser haya aplicado.
-2. `check_content_safety` falla cerrado. Sin `OPENAI_API_KEY` lanza `ModerationBlockedError` antes de llamar. El cliente se crea con `timeout=MODERATION_TIMEOUT_SECONDS` y `max_retries=0`: los reintentos son de Celery. Un payload vacío pasa sin llamar.
+2. `check_content_safety` falla cerrado. Sin `OPENAI_API_KEY` lanza `ModerationBlockedError` antes de llamar. El cliente se crea con `timeout=MODERATION_TIMEOUT_SECONDS` y `max_retries=0`: el SDK no reintenta; la espera ante un 429 es del propio chequeo (punto 5) y el resto de los reintentos son de Celery. Un payload vacío pasa sin llamar.
 3. El texto se corta en bloques de hasta `MODERATION_BLOCK_CHARS` caracteres, en espacios, y se revisan en orden. El veredicto es por categoría: las de `MODERATION_NON_BLOCKING_CATEGORIES` (`harassment`, `violence`, `self-harm`, `illicit`) solo se miden; cualquier otra marcada bloquea, incluidas las que la API agregue. Un `flagged` sin categorías cuenta como `unclassified` y bloquea. Los nombres se normalizan (`self-harm/intent` y `self_harm_intent` son iguales).
 4. Si no hay veredicto, `_classify_moderation_failure` mira el status HTTP. Una respuesta con forma inesperada (por ejemplo, `flagged` que no es bool) se trata como falta de veredicto, nunca como "seguro".
-5. `_stage_moderate` guarda solo el resultado y la latencia (`metadata.moderation`), nunca texto. Si la moderación falla, guarda la clase del error en `outcome` y re-lanza: el pipeline decide reintentar o fallar con reembolso ([02](02-pipeline-de-ingesta.md#flujo-fallo-reintentos-y-reembolso)). La moderación no escribe filas de `AIUsageRecord`.
+5. **Límite de pedidos del proveedor.** Una key del plan gratis de OpenAI permite 3 pedidos de moderación por minuto, y un video de 23 minutos ya son 3 bloques. Un 429 que no es `insufficient_quota` no corta el chequeo: `check_content_safety` espera y reintenta **el mismo bloque**.
+   - La espera sale de los headers de la respuesta (`retry-after-ms`, `retry-after` o `x-ratelimit-reset-requests`); sin ellos, 20 s. Cada espera va de 1 s a 60 s.
+   - Hay dos topes: 3 esperas por bloque y `MODERATION_RATE_LIMIT_MAX_WAIT_SECONDS` (120 s) de espera total por chequeo. Una espera que no entra en lo que queda no se duerme: el chequeo lanza `ModerationUnavailableError`, como antes, y la tarea reintenta. Con `0` no espera nunca.
+   - `MODERATION_MAX_RPM` es opcional y espacia los pedidos antes de mandarlos: como mucho esa cantidad por minuto entre todos los workers (`_pace_requests` cuenta en el cache, clave `moderation:rpm_window`). No es atómico: si dos workers se pisan, el 429 que resulte se espera igual. Esa espera sale del mismo tope total. Para una key del plan gratis, `MODERATION_MAX_RPM=3`.
+   - Cada espera se loguea como `moderation.rate_limit_wait` con el motivo (`429` o `max_rpm`), el bloque y los segundos, sin texto.
+6. **Un reintento no empieza de cero.** Cada bloque que pasa se recuerda en el cache (`moderation:passed:<hash>`) durante `MODERATION_PASSED_BLOCK_TTL_SECONDS` (1 h). El hash es un HMAC-SHA256 con `SECRET_KEY` del texto del bloque, el modelo y las categorías que no bloquean; el valor es la lista de categorías no bloqueantes que tenía marcadas. Nunca se guarda texto. Un reintento, de Celery o un re-despacho, manda solo los bloques que faltan. Si cambia el texto de un bloque, el modelo o la lista de categorías, el hash es otro y ese bloque se revisa de nuevo. Un bloque bloqueado no se recuerda nunca. Un valor del cache que no es una lista de categorías que pasan con la política actual se ignora y el bloque se revisa. Si el cache no responde, se revisa todo: el cache solo ahorra llamadas, no decide un veredicto que la API no dio.
+7. `_stage_moderate` guarda solo el resultado y la latencia (`metadata.moderation`), nunca texto. Si la moderación falla, guarda la clase del error en `outcome` y re-lanza: el pipeline decide reintentar o fallar con reembolso ([02](02-pipeline-de-ingesta.md#flujo-fallo-reintentos-y-reembolso)). La moderación no escribe filas de `AIUsageRecord`.
 
 | Resultado | Excepción (`code`) | ¿Reintenta? | `moderation.outcome` y `pipeline_error_code` | Reembolso |
 |-----------|--------------------|-------------|-----------------------------------------------|-----------|
 | Ninguna categoría bloqueante | — | — | `passed` | — |
 | Hay `ModerationOverride` | — | — | `overridden` | — |
 | Contenido bloqueado | `UnsafeContentError` | No | `UnsafeContentError` | Sí, el proyecto no tiene clips |
-| Sin veredicto transitorio: timeout, conexión, 5xx, 408, 409, 429 sin `insufficient_quota`, respuesta inválida | `ModerationUnavailableError` (`moderation_unavailable`) | Sí, con el backoff del pipeline | `ModerationUnavailableError` | Solo si se agotan los reintentos |
+| Sin veredicto transitorio: timeout, conexión, 5xx, 408, 409, respuesta inválida, o un 429 sin `insufficient_quota` que sigue después de las esperas | `ModerationUnavailableError` (`moderation_unavailable`) | Sí, con el backoff del pipeline | `ModerationUnavailableError` | Solo si se agotan los reintentos |
 | Sin key u otro 4xx | `ModerationBlockedError` (`moderation_misconfigured`) | No | `ModerationBlockedError` | Sí |
 | 429 con `insufficient_quota` | `ModerationBlockedError` (`moderation_quota`) | No | `ModerationBlockedError` | Sí |
 
@@ -295,7 +301,7 @@ Con V2 apagado para el proyecto, `_stage_select_clips` llama a `SelectionEngine.
 
 Una fila de 0 tokens tiene costo 0, salvo con `AITimeoutError`, `AIConnectionError` (menos `AIConnectionNotEstablishedError`), `AIUnexpectedProviderError` o `SoftTimeLimitExceeded`: ahí el cobro es incierto (`is_billing_uncertain`) y el costo queda `None`. Una ejecución repetida (re-entrega o pérdida del proyecto) deja dos filas con el mismo `attempt`: son dos cobros reales.
 
-**Logs** (sin texto del usuario): `transcription.started`, `transcription.completed`, `transcription.chunk_without_speech`, `transcription.chunk_retry`, `transcription.usage_not_attached`, `transcription.local_model_loading`; `moderation.passed`, `moderation.blocked` (con las categorías), `moderation.failed`, `pipeline.moderation_overridden`, `pipeline.moderation_outcome_not_recorded`; `selection.started`, `selection.completed`, `selection.primary_failed`, `selection.fallback_failed`, `selection.no_fallback`, `selection.schema_unsupported`, `selection.ungrounded_transcript`, `selection.duration_inferred_from_transcript`, `selection.clips_sanitized`, `selection.legacy_call`, `selection.legacy_failed`, `llm.reasoning_effort_skipped` y `transcript_formatter.truncated`.
+**Logs** (sin texto del usuario): `transcription.started`, `transcription.completed`, `transcription.chunk_without_speech`, `transcription.chunk_retry`, `transcription.usage_not_attached`, `transcription.local_model_loading`; `moderation.passed`, `moderation.blocked` (con las categorías), `moderation.failed`, `moderation.rate_limit_wait`, `moderation.pass_not_remembered`, `pipeline.moderation_overridden`, `pipeline.moderation_outcome_not_recorded`; `selection.started`, `selection.completed`, `selection.primary_failed`, `selection.fallback_failed`, `selection.no_fallback`, `selection.schema_unsupported`, `selection.ungrounded_transcript`, `selection.duration_inferred_from_transcript`, `selection.clips_sanitized`, `selection.legacy_call`, `selection.legacy_failed`, `llm.reasoning_effort_skipped` y `transcript_formatter.truncated`.
 
 ## Configuración
 
@@ -311,6 +317,9 @@ Una fila de 0 tokens tiene costo 0, salvo con `AITimeoutError`, `AIConnectionErr
 | `MODERATION_BLOCK_CHARS` | 10000 | Tamaño de cada bloque moderado |
 | `MODERATION_NON_BLOCKING_CATEGORIES` | `harassment`, `violence`, `self-harm`, `illicit` | Categorías que se miden pero no bloquean |
 | `MODERATION_TIMEOUT_SECONDS` | 10.0 | Timeout de cada llamada de moderación |
+| `MODERATION_RATE_LIMIT_MAX_WAIT_SECONDS` | 120.0 | Espera total por chequeo ante 429 del proveedor (y por `MODERATION_MAX_RPM`). `0` = no esperar |
+| `MODERATION_MAX_RPM` | vacío | Tope de pedidos de moderación por minuto entre los workers. Vacío o `0` = sin tope. Con una key del plan gratis de OpenAI, `3` |
+| `MODERATION_PASSED_BLOCK_TTL_SECONDS` | 3600 | Cuánto se recuerda un bloque que pasó (hash, sin texto). `0` = no recordar |
 | `AI_DEFAULT_LLM_MODEL` | `gemini/gemini-3.8-flash` | Modelo primario de selección (y del selector legacy) |
 | `AI_FALLBACK_LLM_MODEL` | `gemini/gemini-3.5-flash-lite` | Fallback; se usa solo si es otro modelo y su proveedor tiene key |
 | `GEMINI_API_KEY`, `XAI_API_KEY` | — | Keys por prefijo de modelo |
