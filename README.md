@@ -8,7 +8,7 @@ Qué tiene hoy la app:
 
 - **Workspaces y roles.** Dueño, admin, editor y lector, con invitaciones por email.
 - **Billetera de tokens y planes.** Cada proyecto reserva tokens y devuelve lo que no usa. Los pagos son simulados: todavía no hay pasarela.
-- **Brand kits.** Los colores, la tipografía y el logo de cada marca, guardados en el workspace. Todavía no se aplican a los clips.
+- **Brand kits.** La fuente, los colores y el logo de cada marca. El render los aplica a los clips: los subtítulos salen con la fuente y los colores del kit (texto y contorno) y el logo va en una esquina. Los archivos se validan al subirlos. La intro y el outro todavía no se aplican.
 - **Revisión de clips.** Aprobar, descartar y recortar sobre la transcripción antes de renderizar.
 - **Detener un render** en curso.
 - **Cambiar el formato y el estilo** al volver a renderizar: proporción, layout, caras y subtítulos.
@@ -37,7 +37,7 @@ flowchart LR
 - La API responde rápido y deja el trabajo pesado (IA y render) en tareas de Celery. API, worker y beat son el mismo código de Django.
 - El worker escucha dos colas, `celery` y `render`: sin `-Q celery,render` los renders no corren. El beat despacha las publicaciones programadas y las limpiezas periódicas; va uno solo.
 - Valkey (compatible con Redis) es el broker de Celery, y también guarda los locks y la cache.
-- El render (MoviePy y FFmpeg) y la detección de caras (MediaPipe) corren en el worker, sin proveedor externo.
+- El render (MoviePy y FFmpeg) y la detección de caras (MediaPipe) corren en el worker, sin proveedor externo. La composición de cada cuadro está acelerada (`RENDER_FAST_COMPOSITE`).
 - La transcripción va a Groq con `AI_CORE_V2_ENABLED=True`. Con `False`, como viene en `back/.env.example`, la hace Whisper local en CPU, mucho más lento.
 - Cloudflare R2 es opcional: con `USE_R2=False` los archivos quedan en `back/media`.
 - El proveedor de publicación es Ayrshare por defecto; `SOCIAL_PROVIDER=upload_post` usa Upload-Post.
@@ -180,6 +180,7 @@ npm run test:e2e      # Playwright; la primera vez: npx playwright install chrom
 | [`documents/runbooks/`](documents/runbooks/) | Pasos para operar: [la demo](documents/runbooks/demo.md), [la demo en la nube](documents/runbooks/demo-en-la-nube.md), [las redes](documents/runbooks/redes-sociales-prueba.md) y el [piloto de IA](documents/runbooks/ai-core-pilot-runbook.md) |
 | [`documents/adrs/`](documents/adrs/README.md) | Las decisiones de arquitectura y su porqué |
 | [`front/src/api/CONTRACT.md`](front/src/api/CONTRACT.md) | El contrato de la API, endpoint por endpoint (generado) |
+| [`documents/cloud/arquitectura-cloud.md`](documents/cloud/arquitectura-cloud.md) | La arquitectura en la nube |
 | [`documents/integracion/guia-conexion.md`](documents/integracion/guia-conexion.md) | Cómo se conecta la web con el backend |
 | [`back/README.md`](back/README.md) y [`front/README.md`](front/README.md) | Correr cada parte, sus tests y sus comandos |
 
