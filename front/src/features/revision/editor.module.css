@@ -373,5 +373,6 @@
 }
 
 .restyle {
-  margin-top: 6px;
+  display: block;
+  margin-top: 8px;
 }

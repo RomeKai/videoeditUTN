@@ -628,10 +628,12 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
               <p>
                 <Icon name="settings" size={14} />
                 <span>
-                  El formato y el estilo son del proyecto y aplican a todos sus clips.{' '}
-                  <Button size="sm" variant="secondary" iconLeft="settings" className={styles.restyle} onClick={() => setRestyling(true)} disabledReason={restyleBlocked}>
-                    Cambiar formato y estilo
-                  </Button>
+                  El formato y el estilo son del proyecto y aplican a todos sus clips.
+                  <span className={styles.restyle}>
+                    <Button size="sm" variant="secondary" iconLeft="settings" onClick={() => setRestyling(true)} disabledReason={restyleBlocked}>
+                      Cambiar formato y estilo
+                    </Button>
+                  </span>
                 </span>
               </p>
             </div>
