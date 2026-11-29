@@ -2300,7 +2300,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 |---|---|
 | `status` | "applied" \\| "empty" \\| "failed" |
 | `applied` (opcional) | { [clave]: unknown } |
-| `ignored` (opcional) | { field: string, reason: string }[] |
+| `ignored` (opcional) | { field: string, reason: string, text?: string }[] |
 | `error_code` (opcional) | string |
 
 **RedispatchResponse**

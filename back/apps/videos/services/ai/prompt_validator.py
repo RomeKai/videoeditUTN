@@ -21,6 +21,13 @@ Decisions:
 - **Speaker tracking:** ``speaker_tracking=true`` without a layout in the
   prompt also sets ``render_layout='active'`` (the layout that follows the
   speaker), as the creation request does; an explicit layout still wins.
+- **What the product cannot do:** an ask no setting covers (background music,
+  the brand's logo, a clip length...) is listed in ``ignored`` with reason
+  ``unsupported``: the ones the fixed vocabulary names in the prompt
+  (``prompt_hints.unsupported_asks``) by their key, and whatever else the
+  model reports (``ProjectConfig.not_applied``) as ``field='other'`` with its
+  ``text``. The screen never says everything was applied when the request had
+  words that mapped to nothing.
 - **Parser failure:** the project continues with its defaults; ``status`` is
   ``failed`` with a static ``error_code``. Usage rows are recorded either way.
 
@@ -57,6 +64,41 @@ SPEAKER_LAYOUT = "active"
 class ValidationOutcome:
     applied: Dict[str, Any] = field(default_factory=dict)
     ignored: List[Dict[str, str]] = field(default_factory=list)
+
+
+UNSUPPORTED_REASON = "unsupported"
+OTHER_FIELD = "other"
+
+
+def unsupported_entries(prompt: Any, config: ProjectConfig, outcome: ValidationOutcome) -> List[Dict[str, str]]:
+    """
+    ``ignored`` entries (reason ``unsupported``) for what the request asks and
+    no setting covers.
+
+    - The asks the fixed vocabulary names in the prompt, by key.
+    - The phrases the model reported (``config.not_applied``). One that names
+      an ask of the vocabulary becomes that key (never twice). One that names
+      an option that did end in ``applied`` or ``ignored`` is dropped: the
+      model listed something it also set. Any other is ``field='other'`` with
+      its ``text``, the user's own words.
+    """
+    from apps.videos.services.ai.prompt_hints import recognised_options, unsupported_asks
+
+    keys = list(unsupported_asks(prompt))
+    handled = set(outcome.applied) | {item["field"] for item in outcome.ignored}
+    others: List[str] = []
+    for phrase in config.not_applied or ():
+        named = unsupported_asks(phrase)
+        if named:
+            keys.extend(key for key in named if key not in keys)
+            continue
+        options = recognised_options(phrase)
+        if options and set(options) <= handled:
+            continue
+        others.append(phrase)
+    entries = [{"field": key, "reason": UNSUPPORTED_REASON} for key in keys]
+    entries += [{"field": OTHER_FIELD, "reason": UNSUPPORTED_REASON, "text": phrase} for phrase in others]
+    return entries
 
 
 class ConfigValidator:
@@ -240,6 +282,8 @@ def apply_prompt_to_project(project_id, can_retry: bool = False, capacity=None) 
     validation = ConfigValidator.validate(
         result.data, project.workspace.subscription_plan, metadata.get("pte_explicit") or (),
     )
+    # What the request asks and no setting covers: listed, never passed over.
+    validation.ignored.extend(unsupported_entries(prompt, result.data, validation))
     outcome = {
         "status": "applied" if result.attempts else "empty",
         "applied": validation.applied,

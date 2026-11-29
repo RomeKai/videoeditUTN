@@ -413,6 +413,8 @@ export function buildProject(spec: ProjectSpec, now: number, brandKitId: string 
             : [
                 { field: 'render_resolution', reason: 'plan' },
                 { field: 'aspect_ratio', reason: 'explicit' },
+                // The prompt asks for "clips de 30 s": no setting covers a clip length.
+                { field: 'clip_duration', reason: 'unsupported' },
               ],
         }
       : { status: 'failed' as const, applied: {}, ignored: [], error_code: 'CapacityTimeoutError' }
@@ -702,7 +704,7 @@ function allStateProjects(discountRate: number): ProjectSpec[] {
   // Rehearsal 8: a retry that is shown, and a prompt whose `ignored` list is empty. Last, so no id above moves.
   const rehearsal: ProjectSpec[] = [
     { index: next(), title: 'Paso 4: reintentando la selección', status: 'ingesting', stage: 'moderated', durationSeconds: 129, uploadedBy: USER_IDS.carla, ageMs: 3 * MIN, discountRate: d, retry: { attempt: 2, maxAttempts: 4, inSeconds: 40 } },
-    { index: next(), title: 'Prompt aplicado sin nada afuera', status: 'awaiting_approval', stage: 'clips_selected', durationSeconds: 1600, uploadedBy: USER_IDS.martin, ageMs: 4 * HOUR, clips: { count: 4, statuses: ['draft'] }, discountRate: d, prompt: { text: 'Sacá 5 clips de las partes más graciosas, formato cuadrado, subtítulos amarillos con fondo borroso', status: 'applied', nothingIgnored: true } },
+    { index: next(), title: 'Prompt aplicado sin nada afuera', status: 'awaiting_approval', stage: 'clips_selected', durationSeconds: 1600, uploadedBy: USER_IDS.martin, ageMs: 4 * HOUR, clips: { count: 4, statuses: ['draft'] }, discountRate: d, prompt: { text: 'Sacá 5 clips de las partes más graciosas, subtítulos amarillos, con fondo borroso', status: 'applied', nothingIgnored: true } },
   ];
   return [...base, ...extra, ...failures, ...autoRender, ...rehearsal];
 }

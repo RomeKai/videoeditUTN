@@ -129,9 +129,7 @@ class ServiceTests(SimpleTestCase):
         # The primary's first-attempt timeout (AI_LLM_PRIMARY_TIMEOUT_SECONDS), below the 42 s.
         self.assertEqual(call["timeout"], 20.0)
         self.assertEqual(call["num_retries"], 0)
-        # Gemini 3 keeps its default temperature; any other model gets the creative 0.7.
-        self.assertNotIn("temperature", call)
-        self.assertEqual(SEOOptimizationService._temperature, 0.7)
+        self.assertEqual(call["temperature"], 0.7)
         self.assertEqual(call["response_format"]["response_schema"]["required"], ["caption", "hashtags"])
         self.assertEqual(result.data.hashtags, TAGS)
         self.assertEqual(result.usage.prompt_tokens, 300)

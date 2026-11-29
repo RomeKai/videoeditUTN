@@ -11,8 +11,11 @@ model never receives a parameter it would reject.
 
 Temperature: Gemini 3 models are tuned for their default (1.0) and LiteLLM
 warns on every call that a lower one "can cause infinite loops, degraded
-reasoning performance". ``temperature_kwargs`` leaves it out for them and
-keeps the caller's value for every other model.
+reasoning performance". With ``AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE`` on,
+``temperature_kwargs`` leaves it out for them. It is OFF by default: every
+rehearsal ran these models with the caller's temperature (0.1 selection, 0.7
+post texts), and none has run without one. Every other model always gets the
+caller's value.
 
 First-attempt timeout: ``primary_timeout_seconds`` is how long the primary
 model may take when a fallback can still answer (rehearsal 8: a primary that
@@ -74,8 +77,11 @@ def is_gemini_3(model: str) -> bool:
 
 
 def temperature_kwargs(model: str, temperature: float) -> Dict[str, Any]:
-    """``{"temperature": temperature}``, or ``{}`` for a Gemini 3 model (its default stays)."""
-    if is_gemini_3(model):
+    """
+    ``{"temperature": temperature}``; or ``{}`` (the model's default stays) for
+    a Gemini 3 model when ``AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE`` is on.
+    """
+    if is_gemini_3(model) and bool(getattr(settings, "AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE", False)):
         return {}
     return {"temperature": temperature}
 

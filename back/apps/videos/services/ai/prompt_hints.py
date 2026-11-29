@@ -1,24 +1,39 @@
 """
-Prompt-to-Edit: the options a request names in words nobody can read two ways
-("formato cuadrado", "sin subtítulos", "subtítulos medianos en celeste"), recognised
-without the model.
+Prompt-to-Edit: what a request says in words nobody can read two ways,
+recognised without the model.
 
-Why: with several asks in one request the model sometimes leaves one out
-(rehearsal 8: "formato cuadrado", "Formato horizontal", "en celeste" and "sin
-subtítulos" were dropped when combined with other asks, and parsed alone).
-``PromptParser`` fills the fields the model left EMPTY with what is recognised
-here; a value the model did give is never replaced, because it read the whole
-sentence.
+``recognised_options``: the options a request names plainly ("formato
+cuadrado", "sin subtítulos", "subtítulos medianos en celeste").
 
-Only fixed vocabulary, matched on the request in lower case and without
-accents. A word that is denied ("no lo quiero cuadrado"), two different
-formats or two different colours give nothing: an unclear request is the
-model's to read, not this table's. Nothing here is logged.
+- Why: with several asks in one request the model sometimes leaves one out
+  (rehearsal 8: "formato cuadrado", "Formato horizontal", "en celeste" and
+  "sin subtítulos" were dropped when combined with other asks, and parsed
+  alone). ``PromptParser`` fills the fields the model left EMPTY with what is
+  recognised here; a value the model did give is never replaced, because it
+  read the whole sentence.
+- It is CONSERVATIVE. A missed hint costs nothing (the model's answer stays
+  as it was); an inverted one renders the opposite of what was asked. So a
+  clause that denies or doubts anything ("no", "sin", "ni", "nunca",
+  "tampoco", "evitá", a question) gives no format, colour or size; two
+  formats, two colours or two sizes give none; a colour or a size only counts
+  right after the subtitles; a ratio in numbers needs its colon and a word
+  that says it is a format. "Sin subtítulos" is the only denial read, and
+  only when it closes its clause with no other denial or condition before it.
+
+``unsupported_asks``: what a request asks for and the product cannot do yet
+(background music, the brand's logo, transitions, effects, a voice-over, a
+translation, a clip length). The screen lists them under "Lo que no pudimos
+aplicar" instead of saying that everything asked for was applied (rehearsal 9:
+"clips de 30 segundos... con música de fondo y el logo de mi marca" showed
+"Aplicamos todo lo que pediste").
+
+Matched on the request in lower case and without accents. Nothing here is
+logged.
 """
 
 import re
 import unicodedata
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # The colour names the parser's system prompt also lists (one table for both).
 SUBTITLE_COLORS = {
@@ -47,57 +62,89 @@ _COLOR_WORDS = {
     r"violetas?": "violeta",
 }
 
-# Words are only read as a format next to a word that says so ("formato
-# cuadrado", "clips en vertical", "lo quiero horizontal") or opening a clause
-# ("vertical, con subtítulos"): "la barra horizontal" is what the video shows.
 _ASPECT_WORDS = {
     r"cuadrad[oa]s?|square": "1:1",
     r"horizontal(?:es)?|apaisad[oa]s?|landscape": "16:9",
     r"vertical(?:es)?|portrait": "9:16",
 }
-# A ratio in numbers is always a format.
+# Only with the colon: "1 x 1 minuto" and "9 x 16 segundos" are not ratios.
 _ASPECT_NUMBERS = {
-    r"1\s?[:x]\s?1": "1:1",
-    r"16\s?[:x]\s?9": "16:9",
-    r"9\s?[:x]\s?16": "9:16",
+    r"1\s?:\s?1": "1:1",
+    r"16\s?:\s?9": "16:9",
+    r"9\s?:\s?16": "9:16",
 }
-_FORMAT_CONTEXT = re.compile(
-    r"(?:^|[.,;:]\s*|\b(?:formato|video|videos|clip|clips|proporcion|aspecto|relacion|"
-    r"quiero|sea|sean|hacelo|hacelos|lo|los|todo|todos|en)\s+(?:bien\s+|mas\s+)?)$"
-)
-
-# Not part of a larger number or ratio ("11:10", "1:15").
-_LEFT = r"(?<![\w:])"
-_RIGHT = r"(?![\w:])"
-# "no", "sin", "ni", "nada de" up to two words before the match deny it
-# ("no lo quiero cuadrado"); an "y" in between starts another ask.
-_DENIED = re.compile(
-    r"\b(?:no|sin|ni|nunca|nada de|en vez de|en lugar de)\s+(?:(?!(?:y|e|pero)\b)\w+\s+){0,2}$"
-)
-_SUBTITLE = r"(?:subtitul\w*|subs)"
-# "sin subtítulos" closing its clause: "no quiero subtítulos rojos" is about
-# the colour, not about having them.
-_NO_SUBTITLES = re.compile(
-    rf"\b(?:sin|sacale|sacales|sacar|saca|quita|quitale|quitar|no\s+(?:\w+\s+){{0,3}}?)\s*(?:l[oa]s\s+)?{_SUBTITLE}"
-    r"\s*(?:$|[.,;:!?)]|(?:y|e|ni|pero|porfa|por favor)\b)"
-)
-_SUBTITLE_WORD = re.compile(rf"\b(?:{_SUBTITLE}|letras?|textos?)\b")
-# A size right after the subtitles: "subtítulos chicos blancos", "letras bien grandes".
 _SIZE_WORDS = {
     r"chic[oa]s?|chiquit[oa]s?|pequen[oa]s?": "small",
     r"median[oa]s?": "medium",
     r"grandes?|grandot[ae]s?|enormes?": "large",
 }
-_AFTER_SUBTITLE = re.compile(rf"\b(?:{_SUBTITLE}|letras?)\s+(?:(?:bien|mas|muy|\w+[oa]s)\s+)?$")
-# The colour of something else: "fondo negro", "remera roja".
-_OTHER_NOUN = re.compile(r"\b(?:fondo|remera|camisa|pantalla|auto|pared|luz|luces)\s+(?:de\s+color\s+|color\s+|en\s+)?$")
+
+# Not part of a larger word, number or ratio ("11:10", "1:15").
+_LEFT = r"(?<![\w:])"
+_RIGHT = r"(?![\w:])"
+# A number followed by a unit is a time, not a ratio ("1:15 minutos").
+_NO_UNIT = r"(?!\s*(?:s|seg|segs|segundos?|min|mins|minutos?|hs?|horas?)\b)"
+
+# A clause with any of these denies, doubts or compares: nothing is read in it.
+_DENIER = re.compile(
+    r"\b(?:no|sin|ni|nunca|tampoco|jamas|evit\w*|salvo|excepto|antes|mal|"
+    r"en vez de|en lugar de|si)\b"
+)
+
+# A word is a format next to a word that says so ("formato cuadrado", "clips
+# en vertical", "lo quiero horizontal") or opening its clause ("vertical, con
+# subtítulos"). "El plano horizontal del edificio" and "los momentos en
+# vertical de la cámara" are what the video shows.
+_FORMAT_WORD_CONTEXT = re.compile(
+    r"(?:^|\b(?:formato|proporcion|aspecto|relacion|quiero|sea|sean|hacelo|hacelos|"
+    r"lo|los|todo|todos|video|videos|clip|clips)\s+(?:en\s+)?(?:formato\s+)?(?:bien\s+|mas\s+)?)$"
+)
+# A ratio in numbers needs a word before it: "formato 16:9", "clips en 1:1",
+# "vertical 9:16". "El momento del 16:9 del partido" is a score.
+_FORMAT_NUMBER_CONTEXT = re.compile(
+    r"\b(?:formato|proporcion|aspecto|relacion|en|vertical(?:es)?|horizontal(?:es)?|"
+    r"cuadrad[oa]s?)\s+(?:de\s+)?$"
+)
+
+_SUBTITLE = r"(?:subtitul\w*|subs)"
+# Right after the subtitles, at most two words later: "subtítulos chicos
+# blancos", "subtítulos medianos en celeste", "letras bien grandes".
+_AFTER_SUBTITLE = re.compile(rf"\b(?:{_SUBTITLE}|letras?)\s+(?:\w+\s+){{0,2}}$")
+# The same for a colour, unless the words in between name something else that
+# has one: "subtítulos con fondo negro".
+_COLOR_AFTER_SUBTITLE = re.compile(
+    rf"\b(?:{_SUBTITLE}|letras?)\s+(?:(?!(?:con|fondo|borde|bordes|contorno|sombra|resaltado)\b)\w+\s+){{0,2}}$"
+)
+# "Sin subtítulos" closing its clause. "No saques los subtítulos", "si no hay
+# subtítulos" and "sin subtítulos grandes" are not it.
+_NO_SUBTITLES = re.compile(
+    rf"^(?P<before>.*?)\b(?:sin|sacale|sacales|quitale|quitales)\s+(?:l[oa]s\s+)?{_SUBTITLE}"
+    r"\s*(?:$|(?:y|e|porfa|por favor)\b)"
+)
 
 
 def normalize(prompt: Any) -> str:
     """Lower case, no accents, single spaces."""
     text = unicodedata.normalize("NFKD", str(prompt or "").lower())
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    return re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"[^\S\n]+", " ", text).strip()
+
+
+def _clauses(text: str) -> List[Tuple[str, bool]]:
+    """
+    ``[(clause, is_question)]``: the text cut at its punctuation. A colon
+    between digits is a ratio, not a cut.
+    """
+    parts = re.split(r"([.;,!?¿¡()\n]|(?<!\d):|:(?!\d))", text)
+    clauses: List[Tuple[str, bool]] = []
+    for index in range(0, len(parts), 2):
+        clause = parts[index].strip()
+        if not clause:
+            continue
+        before = parts[index - 1] if index else ""
+        after = parts[index + 1] if index + 1 < len(parts) else ""
+        clauses.append((clause, before == "¿" or after == "?"))
+    return clauses
 
 
 def _mentions(text: str, words: Dict[str, str]) -> List[str]:
@@ -107,50 +154,64 @@ def _mentions(text: str, words: Dict[str, str]) -> List[str]:
     ))
 
 
-def _asked(text: str, words: Dict[str, str], skip=None, context=None) -> List[str]:
-    """
-    The distinct values whose word appears in ``text`` and is not denied.
-    ``skip``: what comes before makes it something else; ``context``: what
-    must come before for it to count.
-    """
+def _plain_clauses(text: str) -> List[str]:
+    """The clauses that deny, doubt and ask nothing."""
+    return [clause for clause, question in _clauses(text) if not question and not _DENIER.search(clause)]
+
+
+def _asked(clauses: List[str], words: Dict[str, str], context, suffix: str = "") -> List[str]:
+    """The distinct values whose word appears in a plain clause after ``context``."""
     found: List[str] = []
-    for pattern, value in words.items():
-        for match in re.finditer(rf"{_LEFT}(?:{pattern}){_RIGHT}", text):
-            before = text[: match.start()]
-            if _DENIED.search(before) or (skip is not None and skip.search(before)):
-                continue
-            if context is not None and not context.search(before):
-                continue
-            if value not in found:
-                found.append(value)
+    for clause in clauses:
+        for pattern, value in words.items():
+            for match in re.finditer(rf"{_LEFT}(?:{pattern}){_RIGHT}{suffix}", clause):
+                if context.search(clause[: match.start()]) and value not in found:
+                    found.append(value)
     return found
 
 
 def _aspect_ratio(text: str) -> Optional[str]:
-    # Two formats in one request ("cuadrado o vertical", "no cuadrado, mejor
-    # vertical") is a sentence to read, not a word to look up.
+    # Two formats in one request ("cuadrado o vertical", "en vertical no, en
+    # horizontal") is a sentence to read, not a word to look up.
     if len(_mentions(text, {**_ASPECT_NUMBERS, **_ASPECT_WORDS})) != 1:
         return None
-    found = _asked(text, _ASPECT_NUMBERS) or _asked(text, _ASPECT_WORDS, context=_FORMAT_CONTEXT)
+    clauses = _plain_clauses(text)
+    found = (
+        _asked(clauses, _ASPECT_NUMBERS, _FORMAT_NUMBER_CONTEXT, _NO_UNIT)
+        or _asked(clauses, _ASPECT_WORDS, _FORMAT_WORD_CONTEXT)
+    )
     return found[0] if found else None
 
 
 def _subtitle_color(text: str) -> Optional[str]:
-    if not _SUBTITLE_WORD.search(text) or len(_mentions(text, _COLOR_WORDS)) != 1:
+    # "Humor negro con subtítulos", "la casa blanca", "vino rosado": a colour
+    # is the subtitles' only right after them, and only if it is the one named.
+    if len(_mentions(text, _COLOR_WORDS)) != 1:
         return None
-    found = _asked(text, _COLOR_WORDS, skip=_OTHER_NOUN)
-    return SUBTITLE_COLORS[found[0]] if found else None
+    words = {rf"(?:(?:en|de color|color)\s+)?(?:{pattern})": name for pattern, name in _COLOR_WORDS.items()}
+    found = _asked(_plain_clauses(text), words, _COLOR_AFTER_SUBTITLE)
+    return SUBTITLE_COLORS[found[0]] if len(found) == 1 else None
 
 
 def _subtitle_size(text: str) -> Optional[str]:
-    found = _asked(text, _SIZE_WORDS, context=_AFTER_SUBTITLE)
+    if len(_asked([text], _SIZE_WORDS, _AFTER_SUBTITLE)) > 1:
+        return None  # "letras grandes en el título y subtítulos chicos"
+    found = _asked(_plain_clauses(text), _SIZE_WORDS, _AFTER_SUBTITLE)
     return found[0] if len(found) == 1 else None
+
+
+def _no_subtitles(text: str) -> bool:
+    for clause, question in _clauses(text):
+        match = _NO_SUBTITLES.search(clause)
+        if match and not question and not _DENIER.search(match.group("before")):
+            return True
+    return False
 
 
 def recognised_options(prompt: Any) -> Dict[str, Any]:
     """
-    ``{field: value}`` of the ProjectConfig options the request names in fixed
-    words. Empty for a request that names none, or names them unclearly.
+    ``{field: value}`` of the ProjectConfig options the request names plainly.
+    Empty for a request that names none, or names them unclearly.
     """
     text = normalize(prompt)
     if not text:
@@ -159,7 +220,7 @@ def recognised_options(prompt: Any) -> Dict[str, Any]:
     aspect_ratio = _aspect_ratio(text)
     if aspect_ratio:
         options["aspect_ratio"] = aspect_ratio
-    if _NO_SUBTITLES.search(text):
+    if _no_subtitles(text):
         options["add_subtitles"] = False
     else:
         color = _subtitle_color(text)
@@ -169,3 +230,58 @@ def recognised_options(prompt: Any) -> Dict[str, Any]:
         if size:
             options["subtitle_size"] = size
     return options
+
+
+# What a request may ask for and no setting covers. The key is what the API
+# lists in ``metadata['pte']['ignored']`` with reason ``unsupported``. The
+# brand kit is stored with the project but no render reads it yet, so a logo
+# is never applied, with or without a kit.
+UNSUPPORTED_WORDS = {
+    "background_music": r"music\w*|cancion(?:es)?|banda sonora|soundtrack|temas? musical(?:es)?",
+    "brand_logo": r"logos?|logotipos?|isologos?|isotipos?|marca de agua|watermark|mi marca",
+    "transitions": r"transicion(?:es)?|fundidos?|fades?",
+    "effects": r"efectos?|filtros?|animacion(?:es)?|stickers?|gifs?",
+    "voiceover": r"voz en off|locucion(?:es)?|doblajes?|doblad[oa]s?",
+    "translation": r"traduc\w+|subtitulos? en (?:ingles|portugues|frances|italiano|aleman)",
+}
+UNSUPPORTED_ASKS = (*UNSUPPORTED_WORDS, "clip_duration")
+# What the video talks about, not an ask: "cuando habla del logo nuevo".
+_ABOUT = re.compile(
+    r"\b(?:habl\w+|sobre|mencion\w+|explic\w+|muestr\w+|cuent\w+|dice|dicen|aparec\w+)\s+(?:\w+\s+){0,3}$"
+)
+
+_TIME = r"(?:\d+|un|una|medio|media|dos|tres)\s*(?:s|seg|segs|segundos?|min|mins|minutos?)"
+_CLIP_WORD = r"(?:clips?|cortes?|videos?|fragmentos?|partes?)"
+# "clips de 30 segundos", "cortes de menos de un minuto", "que duren 20 s",
+# "clips cortos": a length for the clips. "Los primeros 5 minutos" is where to
+# look, not how long a clip is.
+_CLIP_DURATION = re.compile(
+    rf"\b{_CLIP_WORD}\s+(?:\w+\s+){{0,2}}?(?:de|con)\s+(?:\w+\s+){{0,3}}?{_TIME}\b"
+    rf"|\b(?:dure|duren|duracion)\b[^.,;]*?{_TIME}\b"
+    rf"|\b{_TIME}\s+(?:de\s+duracion|cada\s+(?:uno|clip))\b"
+    rf"|\b{_CLIP_WORD}\s+(?:(?:bien|mas|muy)\s+)?(?:cort[oa]s?|larg[oa]s?|breves?)\b"
+)
+
+
+def unsupported_asks(prompt: Any) -> List[str]:
+    """
+    Keys of ``UNSUPPORTED_ASKS`` the request asks for, in the table's order.
+    One in a clause that denies it ("sin música", "no le pongas efectos") or
+    that only says what the video is about asks for nothing: it is not listed.
+    """
+    text = normalize(prompt)
+    if not text:
+        return []
+    clauses = [clause for clause, _ in _clauses(text) if not _DENIER.search(clause)]
+    found: List[str] = []
+    for key, pattern in UNSUPPORTED_WORDS.items():
+        for clause in clauses:
+            if any(
+                not _ABOUT.search(clause[: match.start()])
+                for match in re.finditer(rf"{_LEFT}(?:{pattern}){_RIGHT}", clause)
+            ):
+                found.append(key)
+                break
+    if any(_CLIP_DURATION.search(clause) for clause, _ in _clauses(text)):
+        found.append("clip_duration")
+    return found

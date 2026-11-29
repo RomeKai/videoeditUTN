@@ -79,6 +79,11 @@ _EDITING_STYLE_RE = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 KeyResolver = Callable[[str], Optional[str]]
 
 
+def _same_model(one: Any, other: Any) -> bool:
+    """Whether two model names are the same model, whatever their case and spaces around."""
+    return str(one or "").strip().lower() == str(other or "").strip().lower()
+
+
 def _non_negative_int(value: Any) -> int:
     """Token counts from provider objects: only real ints count, anything else is 0."""
     if isinstance(value, bool) or not isinstance(value, int):
@@ -376,7 +381,7 @@ class LiteLLMSelectionProvider:
             "model": model,
             "messages": messages,
             # Selection extracts (0.1); a subclass writing copy sets ``_temperature``.
-            # Not sent to Gemini 3 models, which keep their default (llm_options).
+            # Left out for Gemini 3 models when AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE is on.
             **temperature_kwargs(model, getattr(self, "_temperature", _TEMPERATURE)),
             "timeout": self._timeout_for(model),
             # Celery owns retries; letting LiteLLM retry too would multiply calls.
@@ -430,7 +435,7 @@ class LiteLLMSelectionProvider:
         holds the person for the whole ``AI_LLM_TIMEOUT_SECONDS``. The
         fallback, and a primary with no fallback behind it, keep the long one.
         """
-        if model == getattr(self, "_primary_model", None) and self._has_fallback():
+        if _same_model(model, getattr(self, "_primary_model", None)) and self._has_fallback():
             return primary_timeout_seconds(self._timeout)
         return self._timeout
 
@@ -764,7 +769,7 @@ class LiteLLMSelectionProvider:
         set AI_FALLBACK_LLM_MODEL to another provider for that resilience.
         """
         fallback = getattr(self, "_fallback_model", None)
-        if not fallback or fallback == getattr(self, "_primary_model", None):
+        if not fallback or _same_model(fallback, getattr(self, "_primary_model", None)):
             return False
         return bool(self._key_resolver(fallback))
 

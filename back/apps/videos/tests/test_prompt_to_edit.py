@@ -189,6 +189,61 @@ class ApplyPromptTests(TestCase):
             AIUsageRecord.objects.filter(project=self.project, stage="prompt_parse").count(), 1
         )
 
+    REHEARSAL_9 = (
+        "Quiero clips de 30 segundos, formato cuadrado, subtítulos grandes en amarillo, "
+        "con música de fondo y el logo de mi marca arriba a la derecha"
+    )
+
+    def apply(self, prompt, **settings):
+        self.project.metadata = {"pte_prompt": prompt, "pte_explicit": []}
+        self.project.save(update_fields=["metadata"])
+        with patch(PARSER) as parser_cls:
+            parser_cls.return_value.parse.return_value = parsed(**settings)
+            return apply_prompt_to_project(self.project.pk)
+
+    def test_what_the_product_cannot_do_is_listed_as_not_applied(self):
+        # Rehearsal 9: the model returned only the format and the subtitles, ``ignored`` was []
+        # and the screen said «Aplicamos todo lo que pediste»: the only clip was 0:48, with no
+        # music and no logo.
+        outcome = self.apply(self.REHEARSAL_9, aspect_ratio="1:1", subtitle_size="large", subtitle_color="#FFFF00")
+
+        self.assertEqual(outcome["status"], "applied")
+        self.assertEqual(
+            outcome["applied"], {"aspect_ratio": "1:1", "subtitle_size": "large", "subtitle_color": "#FFFF00"},
+        )
+        self.assertEqual(outcome["ignored"], [
+            {"field": "background_music", "reason": "unsupported"},
+            {"field": "brand_logo", "reason": "unsupported"},
+            {"field": "clip_duration", "reason": "unsupported"},
+        ])
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.metadata["pte"], outcome)
+        self.assertEqual(self.project.aspect_ratio, "1:1")
+
+    def test_what_the_model_reports_is_listed_once_in_the_users_words(self):
+        outcome = self.apply(
+            self.REHEARSAL_9, aspect_ratio="1:1", subtitle_size="large",
+            not_applied=[
+                "música de fondo",                # the vocabulary already names it: not twice
+                "con un marco dorado",            # nothing names it: the user's words
+                "formato cuadrado",               # the model also applied it: dropped
+                "que tenga una voz en off",       # the model's wording names a known ask
+            ],
+        )
+
+        self.assertEqual(outcome["ignored"], [
+            {"field": "background_music", "reason": "unsupported"},
+            {"field": "brand_logo", "reason": "unsupported"},
+            {"field": "clip_duration", "reason": "unsupported"},
+            {"field": "voiceover", "reason": "unsupported"},
+            {"field": "other", "reason": "unsupported", "text": "con un marco dorado"},
+        ])
+
+    def test_a_request_the_settings_cover_lists_nothing_as_unsupported(self):
+        outcome = self.apply("formato cuadrado, subtítulos grandes, sin música", aspect_ratio="1:1", subtitle_size="large")
+
+        self.assertEqual(outcome["ignored"], [])
+
     def test_a_parser_failure_keeps_the_defaults_and_records_the_attempts(self):
         error = AIServerError("down")
         error.usage_attempts = [

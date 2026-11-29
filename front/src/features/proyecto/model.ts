@@ -636,12 +636,31 @@ export function pteAppliedLines(applied: Record<string, unknown>): PteLine[] {
   });
 }
 
-export function pteIgnoredLines(ignored: ReadonlyArray<{ field: string; reason: string }>): PteLine[] {
-  return ignored.map((item) => ({
-    key: item.field,
-    title: PTE_FIELD_LABEL[item.field] ?? item.field,
-    detail: PTE_REASON[item.reason] ?? 'Todavía no está disponible.',
-  }));
+/** What a prompt may ask for and the product does not do yet (reason `unsupported`): its name and why. */
+const PTE_UNSUPPORTED: Record<string, { title: string; detail: string }> = {
+  clip_duration: { title: 'Duración de los clips', detail: 'Todavía no se puede pedir una duración: la ajustás clip por clip en la revisión.' },
+  background_music: { title: 'Música de fondo', detail: 'Todavía no agregamos música a los clips.' },
+  brand_logo: { title: 'Logo de tu marca', detail: 'Todavía no ponemos el logo en los clips.' },
+  transitions: { title: 'Transiciones', detail: 'Todavía no agregamos transiciones.' },
+  effects: { title: 'Efectos', detail: 'Todavía no agregamos efectos ni filtros.' },
+  voiceover: { title: 'Voz en off', detail: 'Todavía no agregamos voz en off ni doblaje.' },
+  translation: { title: 'Traducción', detail: 'Todavía no traducimos los subtítulos.' },
+};
+
+export function pteIgnoredLines(ignored: ReadonlyArray<{ field: string; reason: string; text?: string }>): PteLine[] {
+  return ignored.map((item, index) => {
+    if (item.reason === 'unsupported') {
+      const known = PTE_UNSUPPORTED[item.field];
+      if (known) return { key: item.field, ...known };
+      // Something else the AI could not map: the person's own words.
+      if (item.text) return { key: `other-${index}`, title: `«${item.text}»`, detail: 'No lo pudimos aplicar: todavía no está disponible.' };
+    }
+    return {
+      key: item.field,
+      title: PTE_FIELD_LABEL[item.field] ?? item.field,
+      detail: PTE_REASON[item.reason] ?? 'Todavía no está disponible.',
+    };
+  });
 }
 
 /* ── Clips ──────────────────────────────────────────────────────────────── */

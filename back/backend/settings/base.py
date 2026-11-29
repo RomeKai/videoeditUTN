@@ -311,6 +311,11 @@ AI_LLM_TIMEOUT_SECONDS = env.float('AI_LLM_TIMEOUT_SECONDS', default=60.0)
 # fallback (rehearsal 8); the fallback, and a primary without fallback, keep AI_LLM_TIMEOUT_SECONDS.
 # 0 turns it off. Raise it if the primary is cut off on very long videos (a cut call may be billed).
 AI_LLM_PRIMARY_TIMEOUT_SECONDS = env.float('AI_LLM_PRIMARY_TIMEOUT_SECONDS', default=20.0)
+# LiteLLM warns on every call to a Gemini 3 model that a temperature below 1.0 "can cause infinite
+# loops, degraded reasoning performance". True stops sending one to those models (they keep their
+# default). False (the default) sends the same temperatures as always (0.1 selection and prompt
+# parser, 0.7 post texts): it is what every rehearsal ran with. Try True in a rehearsal first.
+AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE = env.bool('AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE', default=False)
 # ADR-012 / AICORE-14: caps the selection model's hidden reasoning (billed as output).
 # minimal | low | medium | high; empty keeps the provider default. Only sent to models
 # LiteLLM knows can reason (see services/ai/llm_options.py).
@@ -334,7 +339,8 @@ AI_TRANSCRIPTION_TIMEOUT_SECONDS = env.float('AI_TRANSCRIPTION_TIMEOUT_SECONDS',
 # Language every audio is transcribed in (ISO-639-1: es, en, pt...). Empty (the default) lets
 # Whisper detect it per video: a forced language makes it TRANSLATE speech in any other one,
 # with missing words and wrong timestamps (rehearsal 8). Set it only for a deployment whose
-# videos are all in one language.
+# videos are all in one language: `es` behaves exactly as before rehearsal 8, when it was fixed
+# in the code. An unknown value is logged as an error and the language is detected.
 AI_TRANSCRIPTION_LANGUAGE = env('AI_TRANSCRIPTION_LANGUAGE', default='')
 
 # Transcription backend when AI_CORE_V2_ENABLED=True: 'groq' (default) | 'local'.

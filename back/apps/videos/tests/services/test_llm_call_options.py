@@ -91,28 +91,57 @@ class PrimaryTimeoutTests(SimpleTestCase):
                 primary_timeout_seconds(60)
 
 
+class ModelNameTests(SimpleTestCase):
+    def test_the_same_model_written_with_other_case_or_spaces_is_not_a_fallback(self):
+        fake = FakeLiteLLM(answer({}))
+        parse(fake, fallback="  Gemini/Gemini-3.8-Flash ")
+        self.assertEqual(fake.calls[0]["timeout"], 60.0)  # no fallback behind it: the long timeout
+
+    def test_the_primary_is_recognised_whatever_its_case(self):
+        from apps.videos.services.ai.litellm_selection import _same_model
+
+        self.assertTrue(_same_model(" GEMINI/gemini-3.8-flash", "gemini/gemini-3.8-flash "))
+        self.assertFalse(_same_model("gemini/gemini-3.8-flash", "gemini/gemini-3.5-flash-lite"))
+        self.assertFalse(_same_model(None, "gemini/gemini-3.8-flash"))
+
+
 class TemperatureTests(SimpleTestCase):
-    def test_gemini_3_models_get_no_temperature(self):
+    def test_by_default_gemini_3_models_get_the_same_temperature_as_always(self):
         fake = FakeLiteLLM(TimeoutError("timed out"), answer({}))
 
         parse(fake)
 
+        self.assertEqual([call["temperature"] for call in fake.calls], [0.1, 0.1])
+
+    def test_with_the_setting_on_gemini_3_models_get_no_temperature(self):
+        fake = FakeLiteLLM(TimeoutError("timed out"), answer({}))
+
+        parse(fake, AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE=True)
+
         for call in fake.calls:
             self.assertNotIn("temperature", call)
 
-    def test_other_models_keep_the_low_temperature(self):
+    def test_other_models_keep_the_low_temperature_with_the_setting_on_too(self):
         fake = FakeLiteLLM(answer({}))
 
-        parse(fake, primary="openai/gpt-4o-mini", fallback="gemini/gemini-2.5-flash")
+        parse(
+            fake, primary="openai/gpt-4o-mini", fallback="gemini/gemini-2.5-flash",
+            AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE=True,
+        )
 
         self.assertEqual(fake.calls[0]["temperature"], 0.1)
 
     def test_which_models_are_gemini_3(self):
-        for model in ("gemini/gemini-3.8-flash", "gemini/gemini-3.5-flash-lite", "vertex_ai/gemini-3-pro", "GEMINI-3.8-FLASH"):
+        gemini_3 = ("gemini/gemini-3.8-flash", "gemini/gemini-3.5-flash-lite", "vertex_ai/gemini-3-pro", "GEMINI-3.8-FLASH")
+        others = ("gemini/gemini-2.5-flash", "openai/gpt-4o-mini", "groq/gemini-30", "", None)
+        for model in gemini_3:
             with self.subTest(model=model):
                 self.assertTrue(is_gemini_3(model))
-                self.assertEqual(temperature_kwargs(model, 0.1), {})
-        for model in ("gemini/gemini-2.5-flash", "openai/gpt-4o-mini", "groq/gemini-30", "", None):
+                self.assertEqual(temperature_kwargs(model, 0.1), {"temperature": 0.1})
+                with override_settings(AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE=True):
+                    self.assertEqual(temperature_kwargs(model, 0.1), {})
+        for model in others:
             with self.subTest(model=model):
                 self.assertFalse(is_gemini_3(model))
-                self.assertEqual(temperature_kwargs(model, 0.7), {"temperature": 0.7})
+                with override_settings(AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE=True):
+                    self.assertEqual(temperature_kwargs(model, 0.7), {"temperature": 0.7})

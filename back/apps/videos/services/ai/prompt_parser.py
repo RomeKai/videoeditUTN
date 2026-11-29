@@ -16,9 +16,12 @@ usage per attempt. No provider SDK is imported directly.
   config, so an ambiguous prompt yields defaults, not an error. Fields that
   are not in the contract (price, plan, tier...) are ignored.
 - The model sometimes leaves out one ask of a request that has several
-  (rehearsal 8). The options a request names in fixed words ("formato
-  cuadrado", "sin subtítulos", "subtítulos en celeste": ``prompt_hints``) fill
-  the fields the answer left empty; a value the model gave is never replaced.
+  (rehearsal 8). The options a request names plainly ("formato cuadrado",
+  "sin subtítulos", "subtítulos en celeste": ``prompt_hints``, conservative)
+  fill the fields the answer left empty; a value the model gave is never
+  replaced.
+- What no setting covers (music, a logo, a clip length) is asked back from
+  the model in ``not_applied`` and listed as not applied (``prompt_validator``).
 - Nothing the user or the model wrote is logged: only counts.
 
 Integration (endpoint, plan validation, applying the config) is PTE-01b (#73).
@@ -101,15 +104,20 @@ def with_recognised_options(config: ProjectConfig, prompt: str) -> Tuple[Project
     """
     ``config`` plus the options ``prompt`` names in fixed words that the model
     left empty (``prompt_hints.recognised_options``). Returns the config and
-    how many fields were filled. A field the model set stays as it set it, and
-    a subtitle colour or size is not added to a request the model read as "no
-    subtitles".
+    how many fields were filled. A field the model set stays as it set it, a
+    subtitle colour or size is not added to a request the model read as "no
+    subtitles", and the subtitles are not turned off when the model set
+    anything about them.
     """
     asked = config.requested()
     missing = {name: value for name, value in recognised_options(prompt).items() if name not in asked}
     if config.add_subtitles is False:
         missing.pop("subtitle_color", None)
         missing.pop("subtitle_size", None)
+    if any(name.startswith("subtitle_") for name in asked):
+        # The model gave the subtitles a colour, a size or a place: it read
+        # that they are wanted. They are never turned off from here.
+        missing.pop("add_subtitles", None)
     if not missing:
         return config, 0
     return config.model_copy(update=missing), len(missing)
@@ -283,7 +291,13 @@ class PromptParser(LiteLLMSelectionProvider):
             "- 'render_resolution', 'use_seo' and 'use_ai_thumbnail' only record what "
             "the user asked for; the system checks them against the user's plan.\n"
             "- There are no price, plan, quality tier or approval settings: never "
-            "invent fields.\n\n"
+            "invent fields.\n"
+            "- 'not_applied' lists every part of the request that asks for something "
+            "no other field covers (background music, a logo or watermark, "
+            "transitions, effects, a voice-over, a translation, how long each clip "
+            "lasts...). One short phrase per part, in the user's own words, at most "
+            "six words each. Leave it out when every part maps to a field. Never "
+            "list there something you did set in another field.\n\n"
             "OUTPUT\n"
             "- Respond ONLY with a JSON object that follows the schema."
         )

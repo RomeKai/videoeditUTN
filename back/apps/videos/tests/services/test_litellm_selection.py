@@ -604,9 +604,7 @@ class TestAICORE6Hardening(unittest.TestCase):
         self.assertEqual(second["api_key"], "openai-test-key")
 
     def test_low_temperature_timeout_and_no_litellm_retries(self):
-        # Gemini 3 keeps its default temperature (llm_options.temperature_kwargs).
-        self.assertNotIn("temperature", self._call(_build_provider()).call_args.kwargs)
-        kwargs = self._call(_build_provider(primary="openai/gpt-4o", fallback=None)).call_args.kwargs
+        kwargs = self._call(_build_provider()).call_args.kwargs
         self.assertEqual(kwargs["temperature"], 0.1)
         self.assertGreater(kwargs["timeout"], 0)
         self.assertEqual(kwargs["num_retries"], 0)

@@ -10,7 +10,8 @@ Prompt-to-Edit (PTE) convierte un pedido en lenguaje natural ("cortá los moment
 | `VideoProjectSerializer.create` | [serializers.py](../../back/apps/videos/serializers.py) | Guarda `metadata['pte_prompt']` y `metadata['pte_explicit']` |
 | `ProjectConfig`, `PLAN_GATED_FIELDS`, `LEGACY_ASPECT_RATIOS`, `PROJECT_CONFIG_MAX_CLIPS` | [services/ai/contracts.py](../../back/apps/videos/services/ai/contracts.py) | Contrato de lo que un prompt puede pedir |
 | `PromptParser`, `lenient_config`, `clean_prompt`, `prompt_max_chars`, `record_prompt_parse_usage` | [services/ai/prompt_parser.py](../../back/apps/videos/services/ai/prompt_parser.py) | Llamada al LLM (primario y fallback) y validación campo por campo |
-| `recognised_options`, `SUBTITLE_COLORS` | [services/ai/prompt_hints.py](../../back/apps/videos/services/ai/prompt_hints.py) | Vocabulario fijo: las opciones que el pedido nombra con palabras que no se leen de dos maneras, sin el modelo |
+| `recognised_options`, `unsupported_asks`, `SUBTITLE_COLORS` | [services/ai/prompt_hints.py](../../back/apps/videos/services/ai/prompt_hints.py) | Vocabulario fijo, sin el modelo: las opciones que el pedido nombra con palabras que no se leen de dos maneras, y lo que pide y el producto todavía no hace |
+| `unsupported_entries` | [services/ai/prompt_validator.py](../../back/apps/videos/services/ai/prompt_validator.py) | Arma las entradas `unsupported` de `ignored`: las del vocabulario y las que informa el modelo en `not_applied` |
 | `ConfigValidator`, `explicit_config_fields` | [services/ai/prompt_validator.py](../../back/apps/videos/services/ai/prompt_validator.py) | Recorta la config por campos explícitos, plan y precio |
 | `apply_prompt_to_project`, `give_up_prompt`, `PromptParseRetry`, `_store` | [services/ai/prompt_validator.py](../../back/apps/videos/services/ai/prompt_validator.py) | Parsea una sola vez, aplica y guarda `metadata['pte']` |
 | `_run_ingestion`, `_PromptParseCapacity`, `_prompt_capacity_exhausted`, `process_initial_ingestion` | [tasks/ingestion.py](../../back/apps/videos/tasks/ingestion.py) | Llaman al parser, reservan su capacidad y re-encolan con `parse_retries` |
@@ -132,7 +133,14 @@ sequenceDiagram
    - **Pedidos con varias cosas.** Con varios pedidos juntos el modelo a veces deja uno afuera: en el ensayo 8 se cayeron «formato cuadrado», «Formato horizontal», «en celeste» y «sin subtítulos», que solos se leen bien. Hay dos defensas:
      - El system prompt pide recorrer el pedido parte por parte y llenar un campo por cada parte, y nombra las palabras de formato, «sin subtítulos» y los colores (la misma tabla `SUBTITLE_COLORS`).
      - `with_recognised_options` completa, sin otra llamada al modelo, los campos que la respuesta dejó vacíos con lo que `recognised_options` reconoce en el pedido: el formato («cuadrado» o `1:1`, «horizontal», «apaisado» o `16:9`, «vertical» o `9:16`), «sin subtítulos», el color de los subtítulos y su tamaño («chicos», «medianos», «grandes»). Un valor que el modelo sí dio nunca se reemplaza: leyó la oración entera.
-     - El vocabulario es conservador. Una palabra negada («no lo quiero cuadrado»), dos formatos o dos colores en el mismo pedido, un color de otra cosa («fondo negro», «la remera roja») o una palabra de formato sin contexto («la barra horizontal») no dan nada: un pedido que no está claro lo lee el modelo, no la tabla. Si el modelo leyó «sin subtítulos», no se les agrega color ni tamaño.
+     - **El vocabulario es conservador.** Una pista que falta no cuesta nada (queda la respuesta del modelo); una pista invertida renderiza lo contrario de lo pedido. Ante la duda no da nada:
+       - Una cláusula (el texto entre signos de puntuación) que niega, duda o compara («no», «sin», «ni», «nunca», «tampoco», «evitá», «en vez de», «si», una pregunta) no da formato, color ni tamaño: «no quiero que el formato sea cuadrado», «formato cuadrado no, gracias», «subtítulos grandes no, medianos».
+       - Dos formatos, dos colores o dos tamaños en el pedido no dan ninguno.
+       - Una palabra de formato cuenta al lado de una palabra que lo dice («formato cuadrado», «clips en vertical», «lo quiero horizontal») o abriendo su cláusula. «El plano horizontal del edificio» es lo que muestra el video.
+       - Una proporción en números necesita los dos puntos y una palabra antes («formato 16:9», «clips en 1:1»). «1 x 1 minuto», «9 x 16 segundos» y «el 16:9 del partido» no son un formato.
+       - Un color o un tamaño cuenta solo pegado a los subtítulos (hasta dos palabras después de «subtítulos» o «letras»). «Humor negro con subtítulos», «la casa blanca» o «subtítulos con fondo negro» no son el color de los subtítulos.
+       - «Sin subtítulos» (o «sacale los subtítulos») es la única negación que se lee, y solo cuando cierra su cláusula sin otra negación ni condición antes. «No saques los subtítulos», «si no hay subtítulos» y «sin subtítulos grandes» no apagan nada.
+       - Si el modelo puso cualquier `subtitle_*`, los subtítulos nunca se apagan desde acá; si leyó «sin subtítulos», no se les agrega color ni tamaño.
      - Solo se loguea cuántos campos se completaron (`prompt_parse.recognised_added count=N`), nunca el texto.
      - Lo completado pasa por `ConfigValidator` como cualquier otro campo: termina en `applied` o en `ignored` con su motivo.
 6. `settle` ajusta la reserva de capacidad con los tokens reales, y `record_prompt_parse_usage` escribe una fila de `AIUsageRecord` por intento.
@@ -197,7 +205,22 @@ Si la creación eligió `render_layout='active'` por un `speaker_tracking=true` 
 
 `status` puede ser `applied` (hubo llamada al LLM), `empty` (prompt vacío después de limpiarlo, sin llamada) o `failed`. Con `failed` se suma `error_code` (la clase del error o `CapacityTimeoutError`) y `applied` e `ignored` quedan vacíos.
 
-`ignored` solo trae lo que se entendió y se descartó (por el plan, el precio o un campo explícito). Un pedido que el modelo no entendió, y que el vocabulario fijo tampoco reconoce, no está en ninguna de las dos listas. Por eso la pantalla del proyecto, con `ignored` vacío, no dice «Aplicamos todo lo que pediste»: dice «No dejamos afuera nada de lo que entendimos. Si algo de tu pedido no está en «Lo que aplicamos», no lo llegamos a interpretar: revisalo en «Ver toda la configuración».»
+`ignored` trae lo que se entendió y no se aplicó: por el plan, el precio o un campo explícito, o porque ningún ajuste lo cubre (`reason="unsupported"`).
+
+**Lo que el producto todavía no hace.** En el ensayo 9, «Quiero clips de 30 segundos, formato cuadrado, subtítulos grandes en amarillo, con música de fondo y el logo de mi marca arriba a la derecha» dejó `ignored` vacío y la pantalla dijo «Aplicamos todo lo que pediste»: el clip duraba 0:48, sin música y sin logo. Ahora `unsupported_entries` suma a `ignored`:
+
+- Lo que nombra el vocabulario fijo (`unsupported_asks`), con su clave en `field`: `background_music`, `brand_logo`, `transitions`, `effects`, `voiceover`, `translation` y `clip_duration`. El logo nunca se aplica, haya brand kit o no: ningún render lee el kit todavía ([06](06-render-caras-y-hablante.md)). La duración de los clips tampoco: el selector usa `AI_CLIP_MIN_SECONDS` y `AI_CLIP_MAX_SECONDS` para todos los proyectos ([03](03-transcripcion-moderacion-seleccion.md)), no hay un ajuste por proyecto. Algo negado («sin música») o de lo que habla el video («cuando habla del logo») no se lista.
+- Lo que informa el modelo en `not_applied` (un campo de `ProjectConfig` que no es un ajuste: frases cortas, en palabras del usuario, de lo que ningún campo cubre; hasta 6 de 80 caracteres). Una frase que nombra algo del vocabulario pasa a ser esa clave, sin repetirla. Una que nombra una opción que sí terminó en `applied` o en `ignored` se descarta. Cualquier otra va como `{"field": "other", "reason": "unsupported", "text": "con un marco dorado"}`.
+
+```json
+{"ignored": [
+  {"field": "background_music", "reason": "unsupported"},
+  {"field": "brand_logo", "reason": "unsupported"},
+  {"field": "clip_duration", "reason": "unsupported"}
+]}
+```
+
+La pantalla muestra cada una con su motivo («Música de fondo · Todavía no agregamos música a los clips.», «Duración de los clips · Todavía no se puede pedir una duración: la ajustás clip por clip en la revisión.»). Un pedido que ni el modelo ni el vocabulario reconocen no está en ninguna de las dos listas. Por eso, con `ignored` vacío, la pantalla dice «No dejamos afuera nada de lo que entendimos.» y no «Aplicamos todo lo que pediste», y debajo de las dos listas siempre dice «Si algo de tu pedido no está en ninguna de las dos listas, no lo llegamos a interpretar: revisalo en «Ver toda la configuración».»
 
 ### Idempotencia
 

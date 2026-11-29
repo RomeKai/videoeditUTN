@@ -123,7 +123,9 @@ class ContractTests(SimpleTestCase):
         metadata_keys = {
             "max_clips", "selection_criteria", "render_resolution", "use_seo", "use_ai_thumbnail",
         }
-        self.assertLessEqual(set(ProjectConfig.model_fields), model_fields | metadata_keys)
+        # ``not_applied`` is not a setting: what the request asks and no field covers.
+        self.assertLessEqual(set(ProjectConfig.model_fields) - {"not_applied"}, model_fields | metadata_keys)
+        self.assertNotIn("not_applied", ProjectConfig(not_applied=["música de fondo"]).requested())
 
     def test_no_price_plan_tier_or_approval_field(self):
         for name in ProjectConfig.model_fields:

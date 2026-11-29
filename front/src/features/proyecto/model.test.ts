@@ -386,6 +386,22 @@ describe('configuración aplicada', () => {
       { key: 'aspect_ratio', title: 'Formato', detail: 'Ya lo habías elegido a mano, y eso gana.' },
       { key: 'musica', title: 'musica', detail: 'Todavía no está disponible.' },
     ]);
+    // Rehearsal 9: «clips de 30 segundos… con música de fondo y el logo de mi marca» said «Aplicamos todo».
+    expect(
+      pteIgnoredLines([
+        { field: 'background_music', reason: 'unsupported' },
+        { field: 'brand_logo', reason: 'unsupported' },
+        { field: 'clip_duration', reason: 'unsupported' },
+        { field: 'other', reason: 'unsupported', text: 'con un marco dorado' },
+        { field: 'holograma', reason: 'unsupported' },
+      ]),
+    ).toEqual([
+      { key: 'background_music', title: 'Música de fondo', detail: 'Todavía no agregamos música a los clips.' },
+      { key: 'brand_logo', title: 'Logo de tu marca', detail: 'Todavía no ponemos el logo en los clips.' },
+      { key: 'clip_duration', title: 'Duración de los clips', detail: 'Todavía no se puede pedir una duración: la ajustás clip por clip en la revisión.' },
+      { key: 'other-3', title: '«con un marco dorado»', detail: 'No lo pudimos aplicar: todavía no está disponible.' },
+      { key: 'holograma', title: 'holograma', detail: 'Todavía no está disponible.' },
+    ]);
   });
 });
 

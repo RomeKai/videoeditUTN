@@ -433,7 +433,7 @@ class EstimateTests(WalletHarness, APITestCase):
 
     def test_the_eta_comes_from_the_time_the_latest_projects_took_per_second(self):
         stages = {'audio_extracted': 10, 'transcribed': 30, 'moderated': 5, 'clips_selected': 15, 'proxy': 999}
-        for seconds in (60, 120, 600):
+        for seconds in (60, 120, 300, 600, 900):
             # 60 s of work for a 60 s video, 120 for 120, 600 for 600: one second per second.
             scaled = {key: value * seconds / 60 for key, value in stages.items()}
             VideoProject.objects.create(
@@ -463,18 +463,20 @@ class EstimateTests(WalletHarness, APITestCase):
             VideoProject.objects.filter(pk=project.pk).update(created_at=timezone.now() - timedelta(days=days_ago))
 
     def test_the_eta_reads_only_the_last_30_days(self):
-        self.eta_project(1)
-        self.eta_project(10, days_ago=31)
+        for _ in range(5):
+            self.eta_project(1)
+            self.eta_project(10, days_ago=31)
 
-        # One project of 60 s that took 60: 55.8 s fixed (60 − 0.07 × 60) plus 0.07 per second.
-        # With the one of 31 days ago (600 s for the same 60) the fixed part would be 325.8.
+        # Projects of 60 s that took 60: 55.8 s fixed (60 − 0.07 × 60) plus 0.07 per second.
+        # With the ones of 31 days ago (600 s for the same 60) the fixed part would be 300.
         self.assertEqual(self.estimate(source='file', duration_seconds=100).json()['eta_seconds'], 63)
 
     def test_the_eta_ratio_is_cached_so_an_estimate_does_not_read_the_projects_again(self):
-        self.eta_project(1)
+        for _ in range(5):
+            self.eta_project(1)
         self.assertEqual(self.estimate(source='file', duration_seconds=100).json()['eta_seconds'], 63)
-        self.eta_project(3)
-        self.eta_project(3)
+        for _ in range(6):
+            self.eta_project(3)
 
         with CaptureQueriesContext(connection) as queries:
             cached = self.estimate(source='file', duration_seconds=200).json()['eta_seconds']
@@ -482,13 +484,14 @@ class EstimateTests(WalletHarness, APITestCase):
         self.assertEqual(cached, 70)  # still 55.8 fixed + 0.07 × 200
         self.assertFalse([q for q in queries.captured_queries if 'videos_videoproject' in q['sql']])
         cache.delete(ETA_CACHE_KEY)  # what ETA_CACHE_SECONDS does
-        # The median of the three is now a project that took 180 s: 175.8 fixed + 14.
+        # The median of the eleven is now a project that took 180 s: 175.8 fixed + 14.
         self.assertEqual(self.estimate(source='file', duration_seconds=200).json()['eta_seconds'], 190)
 
     def test_the_eta_is_not_proportional_to_the_video(self):
         # Rehearsal 8 with the real providers: 15 s of video took 9.8 s and 129 s took 17.7 s.
         # A plain ratio (the median of 0.65 and 0.14 s per second) said about 50 s for the second.
-        for seconds, spent in ((15, 9.8), (129, 17.7)):
+        # With three more on the same line (about 8.8 s fixed + 0.07 s per second).
+        for seconds, spent in ((15, 9.8), (129, 17.7), (30, 10.8), (60, 12.9), (300, 29.6)):
             VideoProject.objects.create(
                 workspace=self.team, uploaded_by=self.boss, title='Real', source_file='x.mp4',
                 metadata={
@@ -500,6 +503,32 @@ class EstimateTests(WalletHarness, APITestCase):
         self.assertEqual(self.estimate(source='file', duration_seconds=129).json()['eta_seconds'], 18)
         self.assertEqual(self.estimate(source='file', duration_seconds=15).json()['eta_seconds'], 10)
         self.assertEqual(self.estimate(source='file', duration_seconds=600).json()['eta_seconds'], 50)
+
+    def test_a_short_history_does_not_move_the_estimate(self):
+        # Review of #221: two projects of 15 and 21 s, one of them slow, gave a 10 min video 1 h 40 min.
+        for seconds, spent in ((15, 9.8), (21, 70.0)):
+            VideoProject.objects.create(
+                workspace=self.team, uploaded_by=self.boss, title='Pocos', source_file='x.mp4',
+                metadata={
+                    'stage_durations': {'audio_extracted': 1, 'transcribed': spent - 3, 'moderated': 1, 'clips_selected': 1},
+                    'priced_duration_s': seconds,
+                },
+            )
+
+        self.assertEqual(self.estimate(source='file', duration_seconds=600).json()['eta_seconds'], 51)  # the defaults
+
+    def test_the_fit_is_capped(self):
+        from apps.payments.services.estimate import fit_review_model, review_eta_seconds
+
+        self.assertIsNone(fit_review_model([(15, 9.8)] * 4))
+        # Five projects that say 10 s of processing per second of video: at most 1.
+        steep = fit_review_model([(10, 100), (20, 200), (30, 300), (40, 400), (50, 500)])
+        self.assertEqual(steep, (270.0, 1.0))  # 1 s per second, and what is left as the fixed part
+        self.assertEqual(review_eta_seconds(600, model=steep), 870)  # not 6000
+        # Five slow projects of one length: the fixed part stops at 5 minutes.
+        self.assertEqual(fit_review_model([(60, 5000)] * 5), (300.0, 0.07))
+        # Longer videos that took less: never a negative slope.
+        self.assertEqual(fit_review_model([(10, 50), (20, 40), (30, 30), (40, 20), (50, 10)])[1], 0.0)
 
     def test_without_history_the_eta_is_the_measured_default(self):
         self.assertFalse(VideoProject.objects.exists())

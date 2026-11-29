@@ -188,11 +188,14 @@ function ConfigGroups({ groups, wide, swatches, kitAction }: { groups: ConfigGro
 }
 
 /**
- * `ignored` only lists what the AI understood and the plan, the price or a setting chosen by hand left out.
- * An ask the AI did not understand is in neither list, so the empty column never says "we applied everything".
+ * `ignored` lists what the AI understood and was left out: by the plan, the price, a setting chosen by hand,
+ * or because the product does not do it yet (music, a logo, a clip length). An ask it did not understand at
+ * all is in neither list, so the empty column never says "we applied everything", and the note under both
+ * lists is always there.
  */
-export const PTE_NOTHING_IGNORED =
-  'No dejamos afuera nada de lo que entendimos. Si algo de tu pedido no está en «Lo que aplicamos», no lo llegamos a interpretar: revisalo en «Ver toda la configuración».';
+export const PTE_NOTHING_IGNORED = 'No dejamos afuera nada de lo que entendimos.';
+export const PTE_CAVEAT =
+  'Si algo de tu pedido no está en ninguna de las dos listas, no lo llegamos a interpretar: revisalo en «Ver toda la configuración».';
 
 function PteList({ lines, applied }: { lines: PteLine[]; applied: boolean }) {
   return (
@@ -262,6 +265,7 @@ function ConfigCard({ project, wide }: { project: Project; wide: boolean }) {
             </div>
           </div>
         )}
+        {pte?.status === 'applied' ? <p className={`${styles.pteNote} t-small muted`}>{PTE_CAVEAT}</p> : null}
         <details className={styles.inner}>
           <summary>
             <Icon name="chevron-right" size={14} className={styles.chev} />

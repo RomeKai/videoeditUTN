@@ -48,6 +48,14 @@ ETA_BASE_SECONDS = 9.0
 ETA_SECONDS_PER_SECOND = 0.07
 # Two projects need lengths at least this far apart to say how the time grows.
 ETA_MIN_SPREAD_SECONDS = 5.0
+# Fewer projects than this say too little: two of 15 and 21 s, one of them
+# slow, would give a 10-minute video an estimate of over an hour. Until then
+# the estimate is the measured defaults.
+ETA_MIN_SAMPLES = 5
+# The fit never leaves these: more than one second of processing per second
+# of video, or a fixed part of more than five minutes, is a bad sample.
+ETA_MAX_SECONDS_PER_SECOND = 1.0
+ETA_MAX_BASE_SECONDS = 300.0
 # The example projects of ``seed_demo`` carry example stage times, not
 # measured ones: they are never read as history.
 DEMO_FIXTURE_KEY = 'demo_fixture'
@@ -143,13 +151,15 @@ def _review_samples():
 def fit_review_model(samples):
     """
     ``(base seconds, seconds per second of video)`` that best describes
-    ``samples``, or None without samples. A robust line (Theil-Sen): the
-    median of the slopes between every two projects of different length, then
-    the median of what is left as the fixed part, so one slow project does
-    not move the estimate. Neither part goes below zero. With videos of one
-    length only, the slope is ETA_SECONDS_PER_SECOND.
+    ``samples``, or None with fewer than ETA_MIN_SAMPLES. A robust line
+    (Theil-Sen): the median of the slopes between every two projects of
+    different length, then the median of what is left as the fixed part, so
+    one slow project does not move the estimate. The slope stays between 0
+    and ETA_MAX_SECONDS_PER_SECOND and the fixed part between 0 and
+    ETA_MAX_BASE_SECONDS. With videos of one length only, the slope is
+    ETA_SECONDS_PER_SECOND.
     """
-    if not samples:
+    if len(samples) < ETA_MIN_SAMPLES:
         return None
     slopes = [
         (spent_b - spent_a) / (video_b - video_a)
@@ -157,15 +167,17 @@ def fit_review_model(samples):
         for video_b, spent_b in samples[index + 1:]
         if abs(video_b - video_a) >= ETA_MIN_SPREAD_SECONDS
     ]
-    slope = max(0.0, statistics.median(slopes)) if slopes else ETA_SECONDS_PER_SECOND
-    base = max(0.0, statistics.median(spent - slope * video for video, spent in samples))
+    slope = statistics.median(slopes) if slopes else ETA_SECONDS_PER_SECOND
+    slope = min(max(0.0, slope), ETA_MAX_SECONDS_PER_SECOND)
+    base = statistics.median(spent - slope * video for video, spent in samples)
+    base = min(max(0.0, base), ETA_MAX_BASE_SECONDS)
     if not (math.isfinite(base) and math.isfinite(slope)):
         return None
     return (base, slope)
 
 
 def _review_model():
-    """The model of the history, or the measured defaults while there is none."""
+    """The model of the history, or the measured defaults while it is too short."""
     return fit_review_model(_review_samples()) or (ETA_BASE_SECONDS, ETA_SECONDS_PER_SECOND)
 
 

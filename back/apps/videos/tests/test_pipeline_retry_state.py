@@ -167,14 +167,29 @@ class RetryIsRecordedTests(IngestionHarness, TestCase):
         project = self.make_project()
         self.mock_select.side_effect = [AIServerError("down"), selection_result()]
 
-        with patch('apps.videos.tasks.ingestion._metadata_dict', side_effect=RuntimeError("boom")) as broken:
-            from apps.videos.tasks.ingestion import _record_retry
-            _record_retry(project.pk, 2, 4, 15)  # logged and swallowed
-        self.assertTrue(broken.called)
+        from apps.videos.tasks import ingestion
 
-        self.run_task(project)
+        real = ingestion.timedelta
+        broken = []
+
+        def failing_timedelta(*args, **kwargs):
+            # Only _record_retry builds a timedelta from ``seconds=float(countdown)`` here.
+            if set(kwargs) == {'seconds'} and not args:
+                broken.append(kwargs)
+                raise RuntimeError("boom")
+            return real(*args, **kwargs)
+
+        # The write stays broken for the whole run: the retry must go on without it.
+        with patch.object(ingestion, 'timedelta', side_effect=failing_timedelta), \
+                self.assertLogs('apps.videos.tasks.ingestion', level='WARNING') as logs:
+            self.run_task(project)
+
+        self.assertEqual(len(broken), 1)
+        self.assertIn('pipeline.retry_not_saved', "\n".join(logs.output))
+        self.assertEqual(self.mock_select.call_count, 2)
         project.refresh_from_db()
         self.assertEqual(project.status, VideoProject.Status.AWAITING_APPROVAL)
+        self.assertNotIn(PIPELINE_RETRY_KEY, project.metadata)
 
 
 class RetryStateTests(TestCase):

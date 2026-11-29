@@ -208,7 +208,12 @@ export type TranscriptItem = z.infer<typeof TranscriptItem>;
 export const PteResult = z.object({
   status: z.enum(['applied', 'empty', 'failed']),
   applied: z.record(z.string(), z.unknown()).default({}),
-  ignored: z.array(z.object({ field: z.string(), reason: z.string() })).default([]),
+  /**
+   * What the prompt asked and was not applied. `reason`: `explicit`, `plan`, `cost`, or `unsupported` (no setting
+   * covers it). With `unsupported`, `field` is a known ask (`background_music`, `brand_logo`, `transitions`,
+   * `effects`, `voiceover`, `translation`, `clip_duration`) or `other`, which carries `text`: the user's own words.
+   */
+  ignored: z.array(z.object({ field: z.string(), reason: z.string(), text: z.string().optional() })).default([]),
   error_code: z.string().optional(),
 });
 export type PteResult = z.infer<typeof PteResult>;
