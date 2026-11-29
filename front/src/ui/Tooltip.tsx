@@ -3,6 +3,7 @@
 import { cloneElement, isValidElement, useId, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { cx } from '@/lib/cx';
 import { useDismiss } from './overlay';
+import { useAnchoredTopLayer } from './top-layer';
 import styles from './Tooltip.module.css';
 
 export interface TooltipProps {
@@ -20,6 +21,9 @@ export function Tooltip({ content, children, side = 'top', align = 'center', mul
   const id = useId();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
+  const tipRef = useRef<HTMLSpanElement>(null);
+  // Top layer: a tooltip inside a clipped box (the tray over a clip thumbnail) is still shown whole.
+  useAnchoredTopLayer(open && Boolean(content), ref, tipRef, { side, align });
   // Escape hides the tooltip (and only the tooltip) without moving the pointer or the focus.
   useDismiss(open && Boolean(content), [ref], (reason) => {
     if (reason === 'escape') setOpen(false);
@@ -41,6 +45,7 @@ export function Tooltip({ content, children, side = 'top', align = 'center', mul
       {child}
       {open && content ? (
         <span
+          ref={tipRef}
           role="tooltip"
           id={id}
           className={cx(
