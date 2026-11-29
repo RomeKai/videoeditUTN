@@ -40,8 +40,14 @@ class _Unsupported(Exception):
     """This frame needs MoviePy's own compositing."""
 
 
+def _own_frames(clip):
+    # A transform (image_transform, subclipped, an effect) returns a copy of the same class with
+    # its frame function replaced: that one is not MoviePy's compositing any more.
+    return 'frame_function' not in clip.__dict__
+
+
 def _is_plain_composite(clip):
-    return type(clip) is CompositeVideoClip and not clip.is_mask
+    return type(clip) is CompositeVideoClip and not clip.is_mask and _own_frames(clip)
 
 
 def _constant_image(clip, t):
@@ -80,7 +86,7 @@ def _mask_is_ones(mask, t, height, width, known):
     image = _constant_image(mask, t)
     if image is not None:
         return image.shape == (height, width) and _all_ones(image, known)
-    if type(mask) is not CompositeVideoClip or not mask.is_mask:
+    if type(mask) is not CompositeVideoClip or not mask.is_mask or not _own_frames(mask):
         return False
     if tuple(mask.size) != (width, height):
         return False
@@ -128,6 +134,10 @@ class _FastFrames:
         composite = self.composite
         background = composite.bg
         frame_w, frame_h = composite.size
+        # A first clip used as the background (use_bgclip) with another size than the composite:
+        # MoviePy's frame follows that clip, not ``size``.
+        if not getattr(composite, 'created_bg', False) and tuple(background.size) != (frame_w, frame_h):
+            raise _Unsupported()
         # The picture so far: RGB while every pixel is opaque, RGBA otherwise. A composite starts
         # on a transparent background (MoviePy's default), which the first layer normally covers.
         frame = None
@@ -219,16 +229,24 @@ def accelerate(clip):
     Installs the fast frame function on ``clip`` and on the composites it is made of (its layers,
     and theirs). Returns ``clip``: the same object, with the same frames. A clip that is not a
     plain CompositeVideoClip is left as it is.
+
+    A composite transformed after it was built (``image_transform``, ``subclipped``,
+    ``with_opacity``, an effect) is not plain: MoviePy returns a copy of the same class whose
+    frame function is the transform, and nothing inside it can be reached from here. It keeps
+    its frames, composed by MoviePy. Whoever transforms a composite and wants it fast calls
+    ``accelerate`` on it BEFORE the transform: the transform then reads the fast frames.
     """
     seen, known = set(), {}
     pending = [clip]
     while pending:
         current = pending.pop()
-        if id(current) in seen or not _is_plain_composite(current):
+        if id(current) in seen:
             continue
         seen.add(id(current))
-        if not isinstance(current.__dict__.get('frame_function'), _FastFrames):
+        if _is_plain_composite(current):
             current.frame_function = _FastFrames(current, known)
+        elif not isinstance(current.__dict__.get('frame_function'), _FastFrames):
+            continue
         pending.extend(current.clips)
     return clip
 

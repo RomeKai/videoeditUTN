@@ -232,6 +232,84 @@ class FastCompositeFramesTests(SimpleTestCase):
         self.assertEqual(len(sizes), 2)  # one subtitle and the logo
         self.assertTrue(all(w * h < W * H / 2 for w, h in sizes), sizes)
 
+    # -- composites transformed after they were built (review of PR #235) --------------------
+    # MoviePy returns a copy of the same class with its frame function replaced by the transform.
+
+    @staticmethod
+    def _stamp(picture):
+        stamped = picture.copy()
+        stamped[10:40, 10:60] = (255, 0, 255)
+        return stamped
+
+    def transformed(self):
+        from moviepy.video.fx import CrossFadeIn
+
+        return {
+            "image_transform": lambda clip: clip.image_transform(self._stamp),
+            "with_opacity": lambda clip: clip.with_opacity(0.5),
+            "subclipped": lambda clip: clip.subclipped(0.5, 2.5),
+            "CrossFadeIn": lambda clip: clip.with_effects([CrossFadeIn(1.0)]),
+            "transform": lambda clip: clip.transform(lambda get_frame, t: get_frame(t)[::-1]),
+        }
+
+    def assert_transform_kept(self, build, times=(0.0, 0.3, 0.9, 1.2, 1.9)):
+        stock = frames(build(), times)
+        clip = accelerate(build())
+        for t, expected, got in zip(times, stock, frames(clip, times)):
+            self.assertTrue(np.array_equal(expected, got), f"t={t}: the transform was lost")
+        return clip
+
+    def test_a_transformed_composite_keeps_its_transform(self):
+        for name, change in self.transformed().items():
+            with self.subTest(transform=name):
+                clip = self.assert_transform_kept(lambda: change(self.subtitled()))
+                # with_opacity and CrossFadeIn only change the mask: the frames are still a composite's.
+                if name in ("image_transform", "subclipped", "transform"):
+                    self.assertNotIsInstance(clip.frame_function, fast_composite._FastFrames)
+
+    def test_a_transformed_composite_under_the_watermark_keeps_its_transform(self):
+        # The brand kit's logo (PR #230): image_transform over the subtitles, then the watermark.
+        for name, change in self.transformed().items():
+            with self.subTest(transform=name):
+                clip = self.assert_transform_kept(lambda: apply_watermark(change(self.subtitled())))
+                self.assertIsInstance(clip.frame_function, fast_composite._FastFrames)
+
+    def test_a_transformed_mask_is_not_taken_for_ones(self):
+        def build():
+            layer = self.subtitled()
+            layer.mask = layer.mask.image_transform(lambda values: values * 0.5)
+            return CompositeVideoClip([ColorClip(size=(W, H), color=(200, 30, 30), duration=3.0), layer], size=(W, H))
+
+        self.assert_transform_kept(build)
+
+    def test_accelerating_before_the_transform_keeps_it_fast(self):
+        stock = frames(apply_watermark(self.subtitled().image_transform(self._stamp)))
+        subtitled = accelerate(self.subtitled())
+        export = accelerate(apply_watermark(subtitled.image_transform(self._stamp)))
+        with patch.object(CompositeVideoClip, "frame_function", side_effect=AssertionError("MoviePy composed a frame")):
+            got = frames(export)
+        for expected, frame in zip(stock, got):
+            self.assertTrue(np.array_equal(expected, frame))
+
+    def test_a_copy_of_an_accelerated_composite_still_has_its_layers_accelerated(self):
+        inner = self.subtitled()
+        outer = accelerate(apply_watermark(inner)).without_mask()
+        inner.__dict__.pop("frame_function")
+        accelerate(outer)
+        self.assertIsInstance(inner.frame_function, fast_composite._FastFrames)
+
+    def test_a_first_clip_of_another_size_used_as_the_background_is_left_to_moviepy(self):
+        for size in ((120, 200), (W + 40, H + 60)):
+            with self.subTest(size=size):
+                def build():
+                    return CompositeVideoClip(
+                        [moving_video(*size), moving_video(),  # the second covers ``size``, not the background
+                         soft_overlay(50, 50, seed=4).with_position((5, 5)).with_duration(3.0)],
+                        size=(W, H), use_bgclip=True,
+                    )
+
+                self.assert_same_frames(build)
+
     def test_a_clip_that_is_not_a_composite_is_left_alone(self):
         video = moving_video()
         self.assertIs(accelerate(video), video)
@@ -424,3 +502,37 @@ class RenderClipEncodeTests(TestCase):
         self.assertIsNone(mask)
         self.assertIsInstance(frame_function, fast_composite._FastFrames)
         self.assertTrue(np.array_equal(frame, build().get_frame(1.0)))
+
+    @override_settings(RENDER_FFMPEG_PRESET="veryfast", RENDER_FFMPEG_CRF="20")
+    def test_a_real_composite_is_encoded_with_the_options_of_the_settings(self):
+        """No mocks between the composite and FFmpeg: the file exists, with the size and the frames of the clip."""
+        from moviepy import VideoFileClip
+
+        composite = CompositeVideoClip(
+            [moving_video(96, 160, 1.0), soft_overlay(40, 20).with_position((30, 120)).with_duration(1.0)], size=(96, 160),
+        ).with_duration(1.0)
+        expected = np.array(composite.get_frame(0.5)).astype(int)
+        seen = {}
+
+        def upload(local_file_path, **kwargs):
+            with VideoFileClip(local_file_path) as written:
+                seen.update(size=tuple(written.size), fps=written.fps, frames=round(written.duration * written.fps),
+                            frame=np.array(written.get_frame(0.5)).astype(int))
+            return "clips/key.mp4"
+
+        layout = MagicMock()
+        layout.apply.return_value = composite
+        with override_settings(MEDIA_ROOT=self.media.name), \
+                patch(f"{ENGINE}.VideoFileClip") as video, \
+                patch(f"{ENGINE}.get_layout_strategy", return_value=layout), \
+                patch(f"{ENGINE}.project_needs_watermark", return_value=False), \
+                patch("apps.videos.services.clip_media.make_clip_thumbnail", return_value=None), \
+                patch(f"{ENGINE}.render_encode_options", wraps=render_encode_options) as options, \
+                patch("apps.videos.services.storage_service.CloudflareR2Manager.upload_video", side_effect=upload):
+            video.return_value.subclipped.return_value = MagicMock()
+            self.assertTrue(RenderEngine.render_clip(self.clip.id))
+
+        options.assert_called_once()
+        self.assertEqual((seen["size"], seen["fps"], seen["frames"]), ((96, 160), 24, 24))
+        # Lossy, but the same picture: the overlay and the video are where the composite has them.
+        self.assertLess(np.abs(seen["frame"] - expected).mean(), 12)
