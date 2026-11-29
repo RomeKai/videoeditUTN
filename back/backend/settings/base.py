@@ -639,6 +639,18 @@ RENDER_SEGMENTS_SOFT_TIME_LIMIT = env.int('RENDER_SEGMENTS_SOFT_TIME_LIMIT', def
 RENDER_SEGMENTS_TIME_LIMIT = env.int(
     'RENDER_SEGMENTS_TIME_LIMIT', default=RENDER_SEGMENTS_SOFT_TIME_LIMIT + 300,
 )
+# The final encode of a render (apps/videos/utils/moviepy_utils.py: render_encode_options).
+# Empty is what the render always used: preset 'medium' and libx264's constant quality
+# (CRF 23). A machine with few CPUs (the cloud demo) sets a faster preset with
+# a lower CRF: about the same quality in a somewhat larger file, for much less CPU per clip.
+# RENDER_FFMPEG_PRESET: a libx264 preset ('veryfast', 'faster', 'fast'...).
+# RENDER_FFMPEG_CRF: 16 to 30; lower is better and larger.
+RENDER_FFMPEG_PRESET = env.str('RENDER_FFMPEG_PRESET', default='')
+RENDER_FFMPEG_CRF = env.str('RENDER_FFMPEG_CRF', default='')
+# The subtitles, the watermark and the panes of a layout are composed only where they change
+# the frame, with the same pixels MoviePy computes (apps/videos/services/fast_composite.py).
+# False goes back to MoviePy's own path, several times slower per frame.
+RENDER_FAST_COMPOSITE = env.bool('RENDER_FAST_COMPOSITE', default=True)
 # Most starts of one clip render (render_clip_task) whose delivery never ended,
 # counting the one about to start. A clip that always kills its worker (an OOM
 # in MoviePy) is redelivered by acks_late; past this many it fails instead of

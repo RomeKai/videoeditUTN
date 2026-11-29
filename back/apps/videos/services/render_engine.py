@@ -10,7 +10,8 @@ from apps.videos.services.transcription_engine import TranscriptionEngine
 from apps.videos.services.subtitle_engine import SubtitleEngine, StyleConfig
 from apps.videos.services.watermark import apply_watermark, project_needs_watermark
 from apps.videos.utils.ffmpeg_utils import FFmpegManager
-from apps.videos.utils.moviepy_utils import RENDER_FPS, RENDER_CODEC, RENDER_AUDIO_CODEC, RENDER_PRESET, FFMPEG_PARAMS, ensure_even
+from apps.videos.utils.moviepy_utils import RENDER_FPS, RENDER_CODEC, RENDER_AUDIO_CODEC, ensure_even, render_encode_options
+from apps.videos.services.fast_composite import for_encoding
 
 logger = logging.getLogger(__name__)
 
@@ -168,16 +169,16 @@ class RenderEngine:
             # cannot be applied the render fails; the clip is not delivered unmarked.
             export_clip = apply_watermark(final_clip) if project_needs_watermark(project) else final_clip
 
-            # 4. Physical Rendering
-            export_clip.write_videofile(
+            # 4. Physical Rendering. The same frames, composed only where a layer changes them
+            # (fast_composite); the preset, the threads and the FFmpeg parameters (FFMPEG_PARAMS)
+            # of the encoder come from render_encode_options.
+            for_encoding(export_clip).write_videofile(
                 output_path,
                 codec=RENDER_CODEC,
                 audio_codec=RENDER_AUDIO_CODEC,
                 fps=RENDER_FPS,
-                preset=RENDER_PRESET,
-                threads=4,
-                ffmpeg_params=FFMPEG_PARAMS,
-                logger=None
+                logger=None,
+                **render_encode_options(),
             )
 
             # --- OPTIONAL: Silence Removal (Jump Cuts) ---
