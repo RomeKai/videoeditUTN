@@ -23,8 +23,9 @@ Safety
       brand kit or project is read for writing.
     - Idempotent: a second run creates nothing new. It only puts back what the
       demo needs (the plan, without the period or the downgrade a rehearsal left,
-      the balance up to ``DEMO_BALANCE``, the password if it changed) and keeps
-      whatever else was edited. A demo user still called like the workspace
+      the balance up to ``DEMO_BALANCE``, the password if it changed), rejects
+      the payments a rehearsal left pending (a plan or tokens nobody paid) and
+      keeps whatever else was edited. A demo user still called like the workspace
       (``OLD_DEMO_USER_NAME``, what this command wrote before) is renamed.
 
 The example projects (``--with-projects``)
@@ -84,8 +85,10 @@ from django.utils import timezone
 
 from apps.notifications import services as notifications
 from apps.notifications.models import Notification
-from apps.payments.models import SubscriptionPlan, Transaction, Wallet
+from apps.payments.models import Payment, SubscriptionPlan, Transaction, Wallet
+from apps.payments.services.payments import close_checkout, lock_workspace, settle_payment
 from apps.payments.services.plan_periods import PLAN_FIELDS, switch_plan
+from apps.payments.services.subscriptions import KEPT
 from apps.payments.services.wallet_service import track_low_balance
 from apps.users.models import Workspace, WorkspaceMember
 from apps.videos.models import BrandKit, VideoClip, VideoProject
@@ -104,6 +107,8 @@ DEMO_PLAN_NAME = 'Pro'
 DEMO_BALANCE = Decimal('4860')
 DEMO_BRAND_KIT_NAME = 'Kit de la demo'
 DEPOSIT_DESCRIPTION = 'Saldo de la demo (seed_demo)'
+# Why a token purchase a rehearsal left pending is rejected. A plan payment says KEPT: the demo keeps its plan.
+PURCHASE_DROPPED = 'Se volvió a preparar la demo antes de que se pagara esta compra.'
 
 FIXTURE_KEY = 'demo_fixture'
 FIXTURE_NOTE = (
@@ -284,9 +289,12 @@ class Command(BaseCommand):
 
         with transaction.atomic():
             user, user_state, password_set = self._user(password, explicit=bool(options['password']))
-            workspace = self._workspace(user)
+            workspace, rejected = self._workspace(user)
             deposited = self._balance(workspace, user)
             kit, kit_created = self._brand_kit(workspace, user)
+        # After the commit, like the services: paying one of them now is a late payment (payment.late_paid).
+        for payment in rejected:
+            close_checkout(payment)
 
         project_lines = []
         if with_projects:
@@ -305,6 +313,8 @@ class Command(BaseCommand):
         write(f"  workspace: {workspace.name} · plan {workspace.subscription_plan.name} · id {workspace.pk}")
         write(f"  saldo: {wallet.available_balance.normalize():f} tokens" + (f" (se acreditaron {deposited.normalize():f})" if deposited else ''))
         write(f"  brand kit: {kit.name} ({'creado' if kit_created else 'ya estaba'})")
+        if rejected:
+            write(f"  pagos pendientes de un ensayo: {len(rejected)} rechazados")
         for line in project_lines:
             write(line)
         if password_set:
@@ -360,19 +370,26 @@ class Command(BaseCommand):
                 f'No hay un plan activo llamado «{DEMO_PLAN_NAME}»: corré las migraciones (python manage.py migrate).'
             )
         workspace = Workspace.objects.filter(owner=user).order_by('created_at', 'id').first()
+        rejected = []
         if workspace is None:
             workspace = Workspace.objects.create(owner=user, name=DEMO_WORKSPACE_NAME, subscription_plan=plan)
-        elif (
-            workspace.name != DEMO_WORKSPACE_NAME
-            or workspace.subscription_plan_id != plan.pk
-            or workspace.plan_renews_at is not None
-            or workspace.pending_plan_id is not None
-        ):
-            # Pro as a comp, like a plan set in the admin: no paid period that could end and
-            # drop it to the default plan, and nothing a rehearsal scheduled.
-            workspace.name = DEMO_WORKSPACE_NAME
-            switch_plan(workspace, plan)
-            workspace.save(update_fields=['name', *PLAN_FIELDS])
+        else:
+            # Its row first, as every change of its plan or its payments (payments.lock_workspace), then
+            # each payment's (settle_payment) and last the wallet's (_balance). Read again locked: a
+            # payment approved meanwhile already changed the plan, and it is put back below.
+            workspace = lock_workspace(workspace.pk)
+            rejected = self._reject_pending_payments(workspace)
+            if (
+                workspace.name != DEMO_WORKSPACE_NAME
+                or workspace.subscription_plan_id != plan.pk
+                or workspace.plan_renews_at is not None
+                or workspace.pending_plan_id is not None
+            ):
+                # Pro as a comp, like a plan set in the admin: no paid period that could end and
+                # drop it to the default plan, and nothing a rehearsal scheduled.
+                workspace.name = DEMO_WORKSPACE_NAME
+                switch_plan(workspace, plan)
+                workspace.save(update_fields=['name', *PLAN_FIELDS])
         member, created = WorkspaceMember.objects.get_or_create(
             workspace=workspace, user=user,
             defaults={'role': WorkspaceMember.Role.ADMIN, 'status': WorkspaceMember.Status.ACTIVE},
@@ -383,7 +400,26 @@ class Command(BaseCommand):
         if user.last_workspace_id != workspace.pk:
             user.last_workspace = workspace
             user.save(update_fields=['last_workspace'])
-        return workspace
+        return workspace, rejected
+
+    def _reject_pending_payments(self, workspace):
+        """
+        Rejects every payment a rehearsal left pending, with its workspace row
+        locked already. A plan payment would show «Estás pasando al plan …» in
+        Planes and cap the seats, and approving its old checkout would change
+        the plan in the middle of the demo; a token purchase would add its
+        tokens. Like «Seguir con …» (subscriptions.cancel_pending_change): no
+        notification, and the checkout is closed after the commit. Returns the
+        payments it rejected.
+        """
+        rejected = []
+        pending = Payment.objects.filter(workspace=workspace, status=Payment.Status.PENDING).order_by('created_at', 'pk')
+        for payment_id, plan_id in pending.values_list('pk', 'plan_id'):
+            reason = KEPT if plan_id is not None else PURCHASE_DROPPED
+            payment, changed = settle_payment(payment_id, approved=False, failure_reason=reason, notify=False)
+            if changed:
+                rejected.append(payment)
+        return rejected
 
     def _balance(self, workspace, user):
         """Tops the balance up to DEMO_BALANCE. Returns what it deposited (0 when it was enough)."""
