@@ -8,7 +8,7 @@ import { priceOf, PRICING, stageStatusFor } from '../seed';
 import { planOf, serializeClip, serializeProject, serializeProjectRow } from '../serialize';
 import { startPaidRender } from '../render';
 import { rerenderClips } from '../rerender';
-import { keepRenderedStyle, normalizeColor, storedStyle, styleValue } from '../style';
+import { aClipLacksTheKit, keepRenderedStyle, normalizeColor, renderStyle, sameVideo, storedStyle, styleValue } from '../style';
 import { addActivity, InsufficientFunds, reserveAutoRender, reserveFunds, serveActivity, startRender, stopRender } from '../sim';
 import { linkProvider } from '@/features/proyectos/project-view';
 import { formatBytes } from '@/lib/format';
@@ -78,8 +78,11 @@ function durationFor(name: string, size: number): number {
 
 const truthy = (value: FormDataEntryValue | null) => typeof value === 'string' && ['true', '1', 't', 'y', 'yes', 'on'].includes(value.trim().toLowerCase());
 
-/** ProjectRerenderView · BRAND_KIT_NOT_RENDERED: a rerender that only changes the kit renders nothing and reserves nothing. */
-export const BRAND_KIT_NOT_RENDERED = 'El brand kit todavía no se aplica a los clips: cambiarlo no necesita un render ni cuesta tokens. Guardalo en el proyecto.';
+/**
+ * ProjectRerenderView · BRAND_KIT_NOT_RENDERED: a rerender that only sends a kit that draws the same (its font,
+ * subtitle colors and logo) renders nothing and reserves nothing.
+ */
+export const BRAND_KIT_NOT_RENDERED = 'Ese brand kit no cambia nada de lo que se ve en los clips (la fuente, los colores de los subtítulos y el logo son los mismos): no necesita un render ni cuesta tokens. Guardalo en el proyecto.';
 
 /**
  * The kit a PATCH or a rerender asks for, as VideoProjectSerializer reads it: one of the active workspace's
@@ -92,7 +95,7 @@ function kitOf(db: MockDb, id: string | null, workspaceId: string): BrandKit | n
   return kit;
 }
 
-/** Stores the kit with the project. Free: no render, layout or subtitle reads it yet. */
+/** Stores the kit with the project. Saving it is free; the render applies its font, subtitle colors and logo. */
 function setKit(project: MockProject, kit: BrandKit | null) {
   project.brand_kit = kit?.id ?? null;
   if (kit) project.brand_kit_name = kit.name;
@@ -331,13 +334,18 @@ export const projectsHandlers = [
 
   route(contract.getProject, ({ db, workspace, params }) => ({ data: serializeProject(db, own(db, params.id, workspace.id), { full: true }) })),
 
-  // VideoProjectSerializer.update: the title and the kit change for free, also while the project renders
-  // (CHANGES_WHILE_RENDERING: no render reads either). Every field is validated before anything is saved.
+  // VideoProjectSerializer.update: the title and the kit change for free. While the project renders only the title
+  // does (CHANGES_WHILE_RENDERING): the render reads the kit. Every field is validated before anything is saved.
   route(contract.updateProject, ({ db, workspace, params, body, user, now, require }) => {
     require('project.rename');
     const project = own(db, params.id, workspace.id);
     const kit = body.brand_kit === undefined ? undefined : kitOf(db, body.brand_kit, workspace.id);
-    if (kit !== undefined) setKit(project, kit);
+    if (kit !== undefined) {
+      if (project.status === 'rendering') throw conflict('El proyecto se está renderizando: esperá a que termine para cambiarlo.', 'project_rendering');
+      // The clips keep the style they were rendered with: the project then reads render_outdated.
+      keepRenderedStyle(project, db.brandKits, { brand_kit: kit });
+      setKit(project, kit);
+    }
     if (body.title !== undefined && body.title !== project.title) {
       project.title = body.title;
       for (const transaction of db.transactions) if (transaction.project?.id === project.id) transaction.project.title = body.title;
@@ -511,16 +519,20 @@ export const projectsHandlers = [
     // Colors are stored in capitals and compared that way: #ff2d55 for #FF2D55 is no change.
     const style = storedStyle(sent);
     const kit = brandKitId === undefined ? undefined : kitOf(db, brandKitId, workspace.id);
-    // The kit is saved with the style and never priced; alone it would pay a render of the same video.
+    // The kit is saved with the style and never priced. One that draws something else (font, subtitle colors,
+    // logo) is a change of style; one that draws the same, alone, would pay a render of the same video.
     const changes = Object.entries(style).filter(([key, value]) => styleValue(key, (project as Record<string, unknown>)[key]) !== value);
+    const wanted = renderStyle(project, db.brandKits, { ...style, ...(kit !== undefined ? { brand_kit: kit } : {}) });
+    // Also the same kit over files that do not have it (from before the kit was drawn): that render gives another video.
+    const kitChanges = kit !== undefined && (!sameVideo(wanted, renderStyle(project, db.brandKits)) || aClipLacksTheKit(project, wanted));
     // While it renders, a second click is the 409 of any render (startPaidRender), not «no cuesta tokens».
-    if (kit !== undefined && changes.length === 0 && project.status !== 'rendering') throw new MockHttpError(400, { error: BRAND_KIT_NOT_RENDERED, code: 'brand_kit_not_rendered' });
+    if (kit !== undefined && changes.length === 0 && !kitChanges && project.status !== 'rendering') throw new MockHttpError(400, { error: BRAND_KIT_NOT_RENDERED, code: 'brand_kit_not_rendered' });
     // A whole video is its one clip; a clips project, the clips it delivered or failed (never a suggested draft; a draft a render paid for is one of them).
     const clips = rerenderClips(project);
     if (clips.length === 0) throw conflict('El proyecto no tiene clips para renderizar.', 'no_clips');
     const transaction = startPaidRender(db, project, clips, { userId: user.id, description: `Render con otro estilo: ${project.title}`, now, wholeProject: true });
     // This render may fail and leave a clip with its old file: it keeps the style of that file.
-    keepRenderedStyle(project, style);
+    keepRenderedStyle(project, db.brandKits, { ...style, ...(kit !== undefined ? { brand_kit: kit } : {}) });
     Object.assign(project, style);
     if (kit !== undefined) setKit(project, kit);
     addActivity(db, project, 'tokens_reserved', 'Reserva por renderizar todo de nuevo', now, { actorId: user.id, amount: -transaction.amount, transactionId: transaction.id });

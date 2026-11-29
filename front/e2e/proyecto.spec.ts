@@ -153,17 +153,17 @@ test.describe('Proyecto', () => {
     expectClean(problems, 'Resultado');
   });
 
-  test('video completo: cambiar el brand kit es gratis, sin el diálogo de costo ni un render', async ({ page }) => {
+  test('video completo: guardar otro brand kit es gratis, sin el diálogo de costo ni un render', async ({ page }) => {
     const problems = watch(page);
     await open(page, 'estudio-norte', `${SINGLE}/resultado`);
     const details = page.getByRole('region', { name: 'Detalles' });
-    await expect(details.getByText('Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips.')).toBeVisible();
+    await expect(details.getByText('El brand kit aplica la fuente, los colores de los subtítulos y el logo a los clips. La intro y el outro todavía no.')).toBeVisible();
     await details.getByRole('button', { name: 'Cambiar el brand kit' }).click();
     const dialog = page.getByRole('dialog', { name: 'Cambiar el brand kit' });
-    await expect(dialog.getByText('Cambiarlo es gratis: no se vuelve a renderizar nada.')).toBeVisible();
+    await expect(dialog.getByText(/^Guardarlo es gratis\. Cambiar el brand kit cambia el video/)).toBeVisible();
     await dialog.getByLabel('Brand kit').selectOption({ label: 'Gaming nocturno' });
     await dialog.getByRole('button', { name: 'Guardar' }).click();
-    await expect(page.getByText('Brand kit guardado. No se cobró nada.')).toBeVisible();
+    await expect(page.getByText('Brand kit guardado. No se cobró nada: los clips lo toman cuando los volvés a renderizar.')).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(details.getByRole('link', { name: 'Gaming nocturno' })).toBeVisible();
     // Nothing renders: the video stays as it was, ready to download.
