@@ -216,8 +216,11 @@ python manage.py runserver 8000
 celery -A backend worker -l info -Q celery,render -c 2
 celery -A backend beat -l info --schedule=/tmp/celerybeat-schedule
 
-# En front/: el modo queda fijo al construir
-NEXT_PUBLIC_API_MODE=hybrid API_MOCKS_IN_BUILD=true NEXT_PUBLIC_API_URL=http://localhost:8000 npm run build
+# En front/: el modo queda fijo al construir. NEXT_PUBLIC_API_REAL es la lista de la demo
+# (la de docker-compose.demo.yml): sin ella, Redes y Publicar van al backend y no a los mocks.
+NEXT_PUBLIC_API_MODE=hybrid API_MOCKS_IN_BUILD=true NEXT_PUBLIC_API_URL=http://localhost:8000 \
+  NEXT_PUBLIC_API_REAL='users,system,projects,clips,brandKits.list,brandKits.create,brandKits.detail,brandKits.update,brandKits.delete,brandKits.duplicate,billing.wallet,billing.usage,billing.transactions,billing.exportTransactions,billing.pricing,billing.estimate,billing.plans,billing.subscription,billing.changePlan,billing.cancelPending,billing.tokenPackages,billing.createPurchase,billing.purchase,billing.simulatePurchase,workspaces.list,workspaces.create,workspaces.detail,workspaces.update,workspaces.delete,workspaces.transfer,workspaces.members,workspaces.updateMember,workspaces.removeMember,workspaces.invite,workspaces.resendInvitation,workspaces.invitation,workspaces.acceptInvitation,notifications.list,notifications.markRead,notifications.markAllRead' \
+  npm run build
 npx next start
 ```
 
