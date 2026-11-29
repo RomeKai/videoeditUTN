@@ -338,6 +338,9 @@ Todos los settings de IA de [settings/base.py](../../back/backend/settings/base.
 | `MODERATION_MODEL` | `omni-moderation-latest` | Modelo de la Moderation API |
 | `MODERATION_BLOCK_CHARS` | `10000` | Tamaño de los bloques que se moderan |
 | `MODERATION_NON_BLOCKING_CATEGORIES` | `harassment, violence, self-harm, illicit` | Categorías que se miden pero no bloquean |
+| `MODERATION_RATE_LIMIT_MAX_WAIT_SECONDS` | `120.0` | Espera total por chequeo ante 429 de la Moderation API ([03](03-transcripcion-moderacion-seleccion.md)). `0` = no esperar |
+| `MODERATION_MAX_RPM` | vacío | Tope de pedidos de moderación por minuto. Con una key del plan gratis de OpenAI, `3` |
+| `MODERATION_PASSED_BLOCK_TTL_SECONDS` | `3600` | Cuánto se recuerda un bloque que ya pasó, para no repetirlo en un reintento |
 | `AI_DEFAULT_LLM_MODEL` | `gemini/gemini-3.8-flash` | Primario de selección, Prompt-to-Edit y SEO. También el modelo del selector legacy |
 | `AI_FALLBACK_LLM_MODEL` | `gemini/gemini-3.5-flash-lite` | Un intento de fallback, solo si su proveedor tiene key y es distinto del primario |
 | `AI_LLM_TIMEOUT_SECONDS` | `60.0` | Timeout por llamada al LLM (el fallback, y el primario si no hay fallback) |
