@@ -186,6 +186,8 @@ fi
 set_env "$ENV_BACK" AI_CORE_V2_ENABLED True
 set_env "$ENV_BACK" TRANSCRIPTION_BACKEND groq
 set_env "$ENV_BACK" AI_DEFAULT_LLM_MODEL gemini/gemini-3.5-flash-lite
+# Respaldo con otro cupo de Gemini: si el principal se queda sin cupo (429) o se satura, responde este.
+set_env "$ENV_BACK" AI_FALLBACK_LLM_MODEL gemini/gemini-3.1-flash-lite
 # La demo fija el castellano; vacío = el transcriptor detecta el idioma.
 set_env "$ENV_BACK" AI_TRANSCRIPTION_LANGUAGE es
 set_env "$ENV_BACK" USE_R2 False

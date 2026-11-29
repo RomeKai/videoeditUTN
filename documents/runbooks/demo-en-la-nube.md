@@ -133,6 +133,7 @@ set_env SECRET_KEY "$(python3 -c 'import secrets; print(secrets.token_urlsafe(50
 set_env AI_CORE_V2_ENABLED True
 set_env TRANSCRIPTION_BACKEND groq
 set_env AI_DEFAULT_LLM_MODEL gemini/gemini-3.5-flash-lite
+set_env AI_FALLBACK_LLM_MODEL gemini/gemini-3.1-flash-lite
 set_env AI_TRANSCRIPTION_LANGUAGE es
 set_env USE_R2 False
 set_env MAINTENANCE_MODE False
@@ -145,7 +146,7 @@ Después, el segundo: deja el archivo solo para tu usuario y comprueba que las t
 cd ~/videoeditUTN
 chmod 600 back/.env
 for k in GEMINI_API_KEY GROQ_API_KEY OPENAI_API_KEY; do grep -qE "^$k=(your-|gsk-your|sk-your|$)" back/.env && echo "$k: FALTA" || echo "$k: ok"; done
-grep -E '^(AI_CORE_V2_ENABLED|TRANSCRIPTION_BACKEND|AI_DEFAULT_LLM_MODEL|AI_TRANSCRIPTION_LANGUAGE|USE_R2|MAINTENANCE_MODE)=' back/.env
+grep -E '^(AI_CORE_V2_ENABLED|TRANSCRIPTION_BACKEND|AI_DEFAULT_LLM_MODEL|AI_FALLBACK_LLM_MODEL|AI_TRANSCRIPTION_LANGUAGE|USE_R2|MAINTENANCE_MODE)=' back/.env
 ```
 
 Las tres tienen que decir `ok`. Si alguna dice `FALTA`, volvé a pegar el primer bloque.
@@ -156,7 +157,8 @@ Qué queda y por qué:
 |---|---|---|
 | `SECRET_KEY` | Una nueva, al azar | La del ejemplo es pública y firma las sesiones |
 | `AI_CORE_V2_ENABLED` y `TRANSCRIPTION_BACKEND` | `True` y `groq` | Transcribe Groq, en segundos, y el worker no carga Whisper local (ni ocupa su memoria). Whisper local en 2 vCPU sería más lento que en la demo local, donde ya tarda 5 a 7 minutos por cada 10 de video |
-| `AI_DEFAULT_LLM_MODEL` | `gemini/gemini-3.5-flash-lite` | `gemini-3.8-flash` estaba saturado en el ensayo del 2026-11-28. El fallback (`AI_FALLBACK_LLM_MODEL`) es el mismo modelo, así que queda sin usar: está bien así |
+| `AI_DEFAULT_LLM_MODEL` | `gemini/gemini-3.5-flash-lite` | El único Gemini que respondió siempre en la prueba de modelos del 2026-11-29 (18 de 18, 2 a 4 s para 23 min de video). `gemini-3.8-flash` estaba saturado o sin cupo |
+| `AI_FALLBACK_LLM_MODEL` | `gemini/gemini-3.1-flash-lite` | Otro cupo de Gemini, misma calidad, títulos en castellano. Responde si el principal da 429 (sin cupo) o 503. **Con la key en el plan gratis de AI Studio cada modelo tiene unos 20 pedidos por día** (selección, «Describir con IA» y cada texto de publicación son un pedido cada uno): activá la facturación del proyecto (Tier 1) antes de la demo |
 | `AI_TRANSCRIPTION_LANGUAGE` | `es` | La demo fija el castellano; vacío = detecta el idioma. El instalador lo escribe siempre |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY` | Las tuyas | Elegir los clips, transcribir y moderar. Sin la de OpenAI todo proyecto nuevo termina en error (la moderación falla cerrado) |
 | `USE_R2` | `False` | Los archivos quedan en el disco de la máquina y los sirve el nginx |
