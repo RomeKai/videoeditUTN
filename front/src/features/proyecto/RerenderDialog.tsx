@@ -7,8 +7,9 @@ import type { AspectRatio, Clip, EditingStyle, Layout, PipCorner, Project, Reren
 import { ApiError } from '@/api/errors';
 import { usePricing, useRerenderProject, useWallet } from '@/api/hooks';
 import { ConfirmCostDialog, useBillingDialogs } from '@/dialogs';
+import { BrandKitRenderNote } from '@/features/brand-kits/KitUnusable';
 import { LAYOUT_HINTS, PIP_CORNERS, SUBTITLE_COLORS, TRENDING_COLORS, TRENDING_TEXT_MAX, WORDS_PER_LINE } from '@/features/proyectos/new-project-config';
-import { BRAND_KIT_RERENDER_NOTE } from '@/lib/brand-kit';
+import { RERENDER_APPLIES_SAVED } from '@/lib/brand-kit';
 import { billedSeconds } from '@/features/revision/lib/time';
 import { errorMessage, planLimitKind } from '@/lib/error-messages';
 import { formatDuration, normalizeHex } from '@/lib/format';
@@ -394,9 +395,10 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
             </div>
           </>
         ) : null}
-        {!changed ? <p className="t-small muted">Todavía no cambiaste nada: saldría el mismo video.</p> : null}
-        {/* The kit is not part of this paid render: no render reads it yet, and the project changes it for free. */}
-        <p className="t-small muted">{BRAND_KIT_RERENDER_NOTE}</p>
+        {/* Nothing changed here is still another video when the clips lack the saved style (a kit saved or edited since). */}
+        {!changed ? <p className="t-small muted">{project.render_outdated ? RERENDER_APPLIES_SAVED : 'Todavía no cambiaste nada: saldría el mismo video.'}</p> : null}
+        {/* The kit is not chosen here: this render draws the one the project has (its PATCH saves it for free). */}
+        <BrandKitRenderNote kitId={project.brand_kit} />
         </div>
       </div>
       {postsBlock ? <Banner tone="warn">{postsBlock}</Banner> : null}

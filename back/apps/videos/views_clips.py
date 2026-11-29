@@ -79,14 +79,16 @@ RERENDER_FIELDS = (
     'add_subtitles', 'subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment',
     'use_facetracking', 'remove_silences',
 )
-# Saved with the style, never a reason to render: no render, layout or
-# subtitle reads the project's brand kit yet (documents/ia/06). A rerender that
-# changes nothing the render reads but sends one is refused before anything is
-# reserved (BRAND_KIT_NOT_RENDERED); the project's PATCH changes it for free.
+# The project's brand kit, saved with the style. The render applies its font, its two subtitle
+# colors and its logo (VideoProject.KIT_STYLE_FIELDS, services/brand_kit_render.py): a kit that
+# changes one of them is a change of style like any other. One that changes none of what the
+# render reads (another kit with the same font, colors and logo; the same kit) gives the same
+# video: sent with nothing else changing, the rerender is refused before anything is reserved
+# (BRAND_KIT_NOT_RENDERED) and the project's PATCH saves it for free.
 RERENDER_SAVED_FIELDS = ('brand_kit',)
 BRAND_KIT_NOT_RENDERED = (
-    "El brand kit todavía no se aplica a los clips: cambiarlo no necesita un render ni cuesta tokens. "
-    "Guardalo en el proyecto."
+    "Ese brand kit no cambia nada de lo que se ve en los clips (la fuente, los colores de los subtítulos "
+    "y el logo son los mismos): no necesita un render ni cuesta tokens. Guardalo en el proyecto."
 )
 # A project whose content moderation blocked is re-run by an override in the
 # admin (documents/ia/03), never from here: moderating it again blocks it
@@ -816,13 +818,36 @@ class ProjectRerenderView(_WorkspaceScoped):
 
     The brand kit (RERENDER_SAVED_FIELDS) is saved with the style and never
     changes the price: ``render_cost`` reads the seconds and the resolution.
-    Sent with nothing the render reads changing, it is a 400 ``{error, code:
-    brand_kit_not_rendered}`` before anything is reserved: that render would
-    give the same video. An empty body is still a render of the same style (a
-    whole video that failed, for one).
+    A kit whose font, subtitle colors or logo differ from what the project
+    draws now is a change of style, rendered and charged like any other.
+    Sent with nothing the render reads changing (the kit's applied parts
+    included), and with every delivered file already drawn with that kit, it
+    is a 400 ``{error, code: brand_kit_not_rendered}`` before anything is
+    reserved: that render would give the same video. An empty
+    body is still a render of the same style (a whole video that failed, for
+    one).
     """
 
     workspace_actions = {'POST': 'project.review'}
+
+    @staticmethod
+    def _a_clip_lacks_the_kit(project, wanted):
+        """
+        True when a delivered file was not drawn with the kit of ``wanted`` (a render_style()):
+        rendered before any render drew a kit (no style of its own, or one without the kit's
+        fields), with another kit, or with a font or logo that could not be read. Rendering
+        the same kit then gives another video, so it is not refused as «no cambia nada».
+        """
+        blank = VideoProject.kit_render_style(None)
+        target = VideoProject.effective_render_style(wanted)
+        delivered = VideoClip.objects.filter(project_id=project.pk, status__in=_DELIVERED).exclude(
+            s3_object_key__isnull=True).exclude(s3_object_key='')
+        for rendered in delivered.values_list('rendered_style', flat=True):
+            had = rendered if isinstance(rendered, dict) else {}
+            drawn = {**wanted, **{name: had.get(name, blank[name]) for name in VideoProject.KIT_STYLE_FIELDS}}
+            if VideoProject.effective_render_style(drawn) != target:
+                return True
+        return False
 
     def post(self, request, pk):
         project = self.get_project(request, pk)
@@ -840,6 +865,15 @@ class ProjectRerenderView(_WorkspaceScoped):
             key for key in RERENDER_FIELDS
             if key in style and VideoProject.render_style_value(key, style[key]) != current[key]
         ]
+        if 'brand_kit' in style and not rendered_changes:
+            # The kit alone: a change only when the video would differ (its font, colors or logo,
+            # as this project draws them: no subtitle look without subtitles, no text color over
+            # one the person chose).
+            wanted = project.render_style(style)
+            if VideoProject.effective_render_style(wanted) != VideoProject.effective_render_style(current) or (
+                self._a_clip_lacks_the_kit(project, wanted)
+            ):
+                rendered_changes.append('brand_kit')
         if (
             any(key in style for key in RERENDER_SAVED_FIELDS) and not rendered_changes
             # While it renders, a second click is the 409 of any render (_start_paid_render:
@@ -847,7 +881,7 @@ class ProjectRerenderView(_WorkspaceScoped):
             # «no cuesta tokens» seconds after the first one reserved them.
             and project.status != Status.RENDERING
         ):
-            # Also over clips whose style is outdated: the kit is still not applied, and a
+            # Also over clips whose style is outdated: this kit changes nothing of it, and a
             # rerender without a body is the one that applies the saved style.
             return _error(400, BRAND_KIT_NOT_RENDERED, 'brand_kit_not_rendered')
 

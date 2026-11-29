@@ -1,5 +1,5 @@
 import type { Project } from '@/api/contracts/projects';
-import { BRAND_KIT_NOT_APPLIED_SHORT } from '@/lib/brand-kit';
+import { BRAND_KIT_APPLIES_SHORT } from '@/lib/brand-kit';
 import { formatNumber } from '@/lib/format';
 import { LABELS } from '@/lib/project-status';
 
@@ -99,7 +99,7 @@ export function describeStyle(project: StyleSource): StyleRow[] {
       : { key: 'subtitles', label: 'Subtítulos', value: 'Sin subtítulos' },
   );
   rows.push({ key: 'silences', label: 'Quitar silencios', value: project.remove_silences ? 'Sí' : 'No' });
-  // Stored with the project; no render reads it yet, so it is not part of what the clip looks like.
-  if (project.brand_kit_name) rows.push({ key: 'brand', label: 'Brand kit', value: project.brand_kit_name, note: BRAND_KIT_NOT_APPLIED_SHORT });
+  // The render draws its font, subtitle colors and logo.
+  if (project.brand_kit_name) rows.push({ key: 'brand', label: 'Brand kit', value: project.brand_kit_name, note: BRAND_KIT_APPLIES_SHORT });
   return rows;
 }
