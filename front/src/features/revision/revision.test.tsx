@@ -620,6 +620,64 @@ describe('D4 · Editor de clip', () => {
     expect([stored()?.status, stored()?.render_queued]).toEqual(['draft', true]);
   });
 
+  it('«Cambiar formato y estilo» abre el render de todo el proyecto con otro formato, con su costo', async () => {
+    const user = userEvent.setup();
+    const bodies: unknown[] = [];
+    server.events.on('request:start', ({ request }) => {
+      if (request.method === 'POST' && /\/rerender\/$/.test(new URL(request.url).pathname)) void request.clone().json().then((body) => bodies.push(body));
+    });
+    // A clip with a scheduled post is not rendered again (409 `posts_pending`): here they all went out already.
+    editDb((db) => {
+      for (const post of db.posts) if (post.status !== 'PUBLISHED' && post.status !== 'FAILED') post.status = 'PUBLISHED';
+    });
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    await user.click(await screen.findByRole('button', { name: 'Cambiar formato y estilo' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Renderizar todo de nuevo' });
+    expect(dialog).toHaveTextContent('el formato y el estilo son del proyecto, no de un clip');
+    const current = project(READY)?.aspect_ratio;
+    const next = current === '1:1' ? '16:9 Horizontal' : '1:1 Cuadrado';
+    await user.click(within(dialog).getByRole('button', { name: next }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Ver el costo' })).toBeEnabled());
+    await user.click(within(dialog).getByRole('button', { name: 'Ver el costo' }));
+    const cost = await screen.findByRole('dialog', { name: 'Renderizar todo de nuevo' });
+    await user.click(within(cost).getByRole('button', { name: 'Renderizar' }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ aspect_ratio: next.split(' ')[0] });
+    await waitFor(() => expect([project(READY)?.aspect_ratio, project(READY)?.status]).toEqual([next.split(' ')[0], 'rendering']));
+    server.events.removeAllListeners();
+  });
+
+  it('con publicaciones programadas (el escenario tal cual) «Cambiar formato y estilo» no abre nada: dice cuáles frenan', async () => {
+    const user = userEvent.setup();
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const button = await screen.findByRole('button', { name: 'Cambiar formato y estilo' });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    await user.hover(button);
+    expect(await screen.findByText(/^Hay publicaciones programadas de «.+» \(y \d+ más\): cancelalas o esperá a que salgan antes de cambiar el formato\.$/)).toBeInTheDocument();
+    await user.click(button);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('con un recorte sin guardar pide guardarlo o descartarlo antes: el render pago no lo incluiría', async () => {
+    const user = userEvent.setup();
+    editDb((db) => {
+      for (const post of db.posts) if (post.status !== 'PUBLISHED' && post.status !== 'FAILED') post.status = 'PUBLISHED';
+    });
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const button = await screen.findByRole('button', { name: 'Cambiar formato y estilo' });
+    expect(button).not.toHaveAttribute('aria-disabled', 'true');
+    await user.click(screen.getByRole('button', { name: 'Mover el inicio 0,5 segundos antes' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cambiar formato y estilo' })).toHaveAttribute('aria-disabled', 'true'));
+    await user.hover(screen.getByRole('button', { name: 'Cambiar formato y estilo' }));
+    expect(await screen.findByText('Guardá o descartá el recorte antes de cambiar el formato')).toBeInTheDocument();
+  });
+
+  it('en un proyecto en revisión todavía no hay nada que volver a renderizar: el botón lo dice', async () => {
+    renderScreen(<ClipEditorScreen projectId={REVIEW} clipId={clipOf(3, 1)} />);
+    const button = await screen.findByRole('button', { name: 'Cambiar formato y estilo' });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+  });
+
   it('cambiar solo el título se guarda sin renderizar ni cobrar', async () => {
     const user = userEvent.setup();
     const balance = loadDb().wallets[0]?.available_balance;
