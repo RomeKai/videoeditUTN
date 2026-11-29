@@ -7,7 +7,7 @@
 
 No es producción: usa `runserver`, `DEBUG=True`, una cuenta de contraseña conocida y archivos en disco que se sirven sin sesión. Corre en la máquina desde la que se presenta, y **solo se llega desde esa máquina**: el proxy (8080) y la API (8001) se publican en `127.0.0.1`, nada en la red.
 
-**Es HTTP en `localhost` y nada más.** No la pongas detrás de HTTPS ni de un túnel: los links de los videos locales saldrían con `http://` y el navegador los bloquearía por contenido mixto.
+**Es HTTP en `localhost` y nada más.** No la pongas así detrás de HTTPS ni de un túnel: los links de los videos locales saldrían con `http://` y el navegador los bloquearía por contenido mixto. Para que entren otras personas, en una máquina de AWS con HTTPS y contraseña, está [la demo en la nube](demo-en-la-nube.md): la misma demo, con un archivo de compose más.
 
 ## 1. Requisitos
 

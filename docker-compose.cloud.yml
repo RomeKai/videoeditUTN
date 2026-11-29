@@ -1,0 +1,104 @@
+# Demo en la nube (documents/runbooks/demo-en-la-nube.md): la demo híbrida de
+# docker-compose.demo.yml en una sola máquina, por HTTPS y con usuario y contraseña, para que
+# entren otras personas. Se suma a los otros dos archivos:
+#
+#   alias demo='docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.cloud.yml'
+#   demo up -d --build
+#   demo exec web python manage.py seed_demo --with-projects
+#
+# Necesita un .env en la raíz del repo (docker compose lo lee solo para completar estos archivos;
+# está en .gitignore, nunca se sube). Las keys de IA siguen en back/.env.
+#
+#   CLOUD_DOMAIN=demo.ejemplo.com             el dominio, que ya apunta a la IP de la máquina
+#   DEMO_PUBLIC_URL=https://demo.ejemplo.com  la URL de la web: https y el mismo dominio
+#   ACME_EMAIL=vos@ejemplo.com                para el certificado (Let's Encrypt o ZeroSSL)
+#   BASIC_AUTH_USER=demo
+#   BASIC_AUTH_HASH='$2a$14$...'              de `caddy hash-password`, entre comillas simples:
+#                                             sin ellas docker compose lee cada `$` como una variable
+#   BASIC_AUTH_COOKIE_TOKEN=...               al azar (`openssl rand -hex 24`): la cookie que deja
+#                                             el usuario y contraseña, y que pide la API
+#   POSTGRES_PASSWORD=...                     antes del primer `up`: la base se crea con ella
+#
+# Qué agrega a la demo:
+#   - caddy: HTTPS en los puertos 80 y 443 (el certificado sale y se renueva solo) y usuario y
+#     contraseña en la web (docker/cloud/Caddyfile). La API no puede pedirlos (la web manda su
+#     propio Authorization): pide la cookie que deja haberlos pasado. Le pasa todo a proxy (el
+#     nginx de la demo), cuyo puerto sigue solo en 127.0.0.1, igual que la API (8001);
+#   - TRUST_X_FORWARDED_PROTO=True en web, worker y beat: detrás de Caddy, las URLs de /media
+#     salen con https:// (con http:// el navegador las bloquea en una página https);
+#   - NUM_PROXIES=2: entre el navegador y Django hay dos proxies, Caddy y nginx;
+#   - restart: unless-stopped en todo: si la máquina se reinicia, la demo vuelve sola;
+#   - sin DEMO_PUBLIC_URL, CLOUD_DOMAIN, ACME_EMAIL, BASIC_AUTH_* o POSTGRES_PASSWORD no arranca.
+#
+# Sigue sin ser producción: runserver, DEBUG=True y una cuenta de contraseña conocida. Por eso el
+# usuario y la contraseña de Caddy, y por eso la máquina se apaga después de la demo.
+#
+# El worker: 2 procesos (DEMO_WORKER_CONCURRENCY, de docker-compose.demo.yml) en 2 vCPU, así un
+# render no espera a que termine el análisis de un video (que con Groq y Gemini pasa casi todo
+# el tiempo esperando la red). Con AI_CORE_V2_ENABLED=True y TRANSCRIPTION_BACKEND=groq el worker
+# no carga Whisper local (preload_local_model no hace nada con ese backend): no hace falta tocar
+# WHISPER_PRELOAD.
+
+services:
+  db:
+    restart: unless-stopped
+    environment:
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en el .env de la raíz (documents/runbooks/demo-en-la-nube.md)}
+
+  redis:
+    restart: unless-stopped
+
+  web:
+    restart: unless-stopped
+    environment:
+      - TRUST_X_FORWARDED_PROTO=True
+      # Caddy y nginx agregan cada uno una IP a X-Forwarded-For: la del cliente es la segunda desde el final.
+      - NUM_PROXIES=2
+      - FRONTEND_URL=${DEMO_PUBLIC_URL:?Falta DEMO_PUBLIC_URL=https://<dominio> en el .env de la raíz}
+
+  worker:
+    restart: unless-stopped
+    environment:
+      - TRUST_X_FORWARDED_PROTO=True
+      - FRONTEND_URL=${DEMO_PUBLIC_URL:?Falta DEMO_PUBLIC_URL=https://<dominio> en el .env de la raíz}
+
+  beat:
+    restart: unless-stopped
+    environment:
+      - TRUST_X_FORWARDED_PROTO=True
+      - FRONTEND_URL=${DEMO_PUBLIC_URL:?Falta DEMO_PUBLIC_URL=https://<dominio> en el .env de la raíz}
+
+  front:
+    restart: unless-stopped
+    build:
+      args:
+        # Queda fija en el build: cambiar el dominio pide `demo up -d --build`.
+        NEXT_PUBLIC_API_URL: ${DEMO_PUBLIC_URL:?Falta DEMO_PUBLIC_URL=https://<dominio> en el .env de la raíz}
+
+  proxy:
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.11.8
+    restart: unless-stopped
+    ports:
+      - "${CLOUD_HTTP_PORT:-80}:80"
+      - "${CLOUD_HTTPS_PORT:-443}:443"
+    environment:
+      - CLOUD_DOMAIN=${CLOUD_DOMAIN:?Falta CLOUD_DOMAIN en el .env de la raíz}
+      - ACME_EMAIL=${ACME_EMAIL:?Falta ACME_EMAIL en el .env de la raíz}
+      - BASIC_AUTH_USER=${BASIC_AUTH_USER:?Falta BASIC_AUTH_USER en el .env de la raíz}
+      - BASIC_AUTH_HASH=${BASIC_AUTH_HASH:?Falta BASIC_AUTH_HASH en el .env de la raíz}
+      - BASIC_AUTH_COOKIE_TOKEN=${BASIC_AUTH_COOKIE_TOKEN:?Falta BASIC_AUTH_COOKIE_TOKEN en el .env de la raíz}
+    volumes:
+      - ./docker/cloud/Caddyfile:/etc/caddy/Caddyfile:ro
+      # El certificado y la cuenta de ACME: sin estos volúmenes, cada `up` pediría uno nuevo y
+      # Let's Encrypt corta después de 5 por semana para el mismo dominio.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - proxy
+
+volumes:
+  caddy_data:
+  caddy_config:
