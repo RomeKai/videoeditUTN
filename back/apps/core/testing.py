@@ -3,6 +3,11 @@
 from django.core.cache import caches
 from django.core.cache.backends.locmem import LocMemCache
 
+# A SECRET_KEY that backend.settings.prod accepts (50 characters or more, not a
+# known one), for the tests that load the production settings in a subprocess.
+# CI's own key (ci-only-not-a-secret) is too short for it. Public: tests only.
+PRODUCTION_TEST_SECRET_KEY = "tests-only-production-settings-key-0123456789-abcdefghij"
+
 
 def clear_local_caches(*aliases):
     """

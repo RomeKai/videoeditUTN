@@ -7,12 +7,34 @@ from django.core.exceptions import ImproperlyConfigured
 from .base import *  # noqa: F403
 from .base import (
     AYRSHARE_BASE_URL, MEDIA_PUBLIC_BASE_URL, PAYMENTS_ALLOW_SIMULATED, PAYMENTS_PROVIDER, REST_FRAMEWORK,
-    UPLOAD_POST_BASE_URL, env,
+    SECRET_KEY, UPLOAD_POST_BASE_URL, env,
 )
 
 # --- MODO PRODUCCIÓN ---
 # ¡CRÍTICO! Nunca True en producción, o te pueden robar las claves.
 DEBUG = False
+
+# --- SECRET_KEY ---
+# It signs the session tokens (SimpleJWT's SIGNING_KEY), the email verification
+# links and the password reset tokens: whoever knows it can sign in as any user.
+# base.py's default and the placeholder of back/.env.example are in the
+# repository, so anyone can read them. Production refuses them, and any key
+# that Django's `check --deploy` calls insecure (security.W009): one with the
+# `django-insecure` prefix of startproject, shorter than 50 characters or with
+# fewer than 5 different ones.
+_public_secret_keys = {'django-insecure-temp-key-dev', 'generate-a-random-secret-key-here'}
+if (
+    not os.environ.get('SECRET_KEY')
+    or SECRET_KEY in _public_secret_keys
+    or SECRET_KEY.startswith('django-insecure')
+    or len(SECRET_KEY) < 50
+    or len(set(SECRET_KEY)) < 5
+):
+    raise ImproperlyConfigured(
+        'SECRET_KEY is missing or unsafe for production: it signs the sessions, so it must be a secret of '
+        '50 characters or more, not the default nor the one of back/.env.example. Generate one with '
+        '`python3 -c "import secrets; print(secrets.token_urlsafe(50))"`.'
+    )
 
 # Leer hosts permitidos del .env (Ej: onecreator.app, api.onecreator.app)
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=[])

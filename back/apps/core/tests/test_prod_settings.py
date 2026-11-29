@@ -1,15 +1,19 @@
 """backend.settings.prod refuses to start without the settings production needs."""
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from apps.core.testing import PRODUCTION_TEST_SECRET_KEY
+
 BACK = Path(__file__).resolve().parents[3]
 
 # What production needs on top of the CI environment; each test drops one.
 PRODUCTION = {
+    "SECRET_KEY": PRODUCTION_TEST_SECRET_KEY,
     "NUM_PROXIES": "1",
     "FRONTEND_URL": "https://app.example.com",
     "DEFAULT_FROM_EMAIL": "OneCreator <no-reply@example.com>",
@@ -43,6 +47,74 @@ def test_production_starts_with_its_settings():
     assert result.stdout.split() == [
         "1", "smtp.example.com", "10", "https://app.example.com", "https://api.ayrshare.com/api",
     ]
+
+
+SECRET_KEY_REFUSED = "ImproperlyConfigured: SECRET_KEY is missing or unsafe for production"
+
+
+def _example_secret_key():
+    """The SECRET_KEY line of back/.env.example: whoever copies the file without changing it gets this one."""
+    for line in (BACK / ".env.example").read_text(encoding="utf-8").splitlines():
+        if line.startswith("SECRET_KEY="):
+            return line.removeprefix("SECRET_KEY=")
+    raise AssertionError("back/.env.example has no SECRET_KEY line")
+
+
+def test_production_needs_a_secret_key():
+    """Without one, base.py's default would sign the sessions: it is in the repository."""
+    result = _load_prod(SECRET_KEY=None)
+
+    assert result.returncode != 0
+    assert SECRET_KEY_REFUSED in result.stderr
+    assert "secrets.token_urlsafe(50)" in result.stderr
+
+
+@pytest.mark.parametrize("key", [
+    "",
+    # base.py's default.
+    "django-insecure-temp-key-dev",
+    # startproject's: long, but Django marks it as insecure (security.W009).
+    "django-insecure-" + "k3v9q2x7m1p8z4w6r5t0y2u8i3o7a1s9d4f6g0h2j5",
+    # CI's, and any other under 50 characters.
+    "ci-only-not-a-secret",
+    "x7Kp2" * 9 + "x7Kp",
+    # 50 characters or more, but fewer than 5 different ones.
+    "abcd" * 15,
+])
+def test_production_refuses_an_unsafe_secret_key(key):
+    result = _load_prod(SECRET_KEY=key)
+
+    assert result.returncode != 0
+    assert SECRET_KEY_REFUSED in result.stderr
+
+
+def test_production_refuses_the_secret_key_of_the_example_file():
+    """back/.env.example is copied to start a deployment (docker-compose.prod.yml)."""
+    key = _example_secret_key()
+
+    result = _load_prod(SECRET_KEY=key)
+
+    assert result.returncode != 0
+    assert SECRET_KEY_REFUSED in result.stderr
+
+
+def test_the_refusal_does_not_print_the_key():
+    result = _load_prod(SECRET_KEY="una-clave-corta-que-nadie-debe-ver")
+
+    assert SECRET_KEY_REFUSED in result.stderr
+    assert "una-clave-corta-que-nadie-debe-ver" not in result.stderr
+
+
+def test_production_takes_the_key_its_message_tells_how_to_generate():
+    result = _load_prod(SECRET_KEY=secrets.token_urlsafe(50))
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_fifty_characters_are_enough():
+    result = _load_prod(SECRET_KEY="x7Kp2" * 10)
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_production_needs_num_proxies():

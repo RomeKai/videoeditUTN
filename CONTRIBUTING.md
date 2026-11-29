@@ -154,9 +154,13 @@ python -m pytest \
   --junitxml=test-results.xml
 
 DJANGO_SETTINGS_MODULE=backend.settings.prod \
-SECRET_KEY=ci-only-not-a-secret \
+SECRET_KEY=ci-only-deploy-check-key-not-a-secret-0123456789abcdef \
 ALLOWED_HOSTS=localhost \
 CORS_ALLOWED_ORIGINS=https://example.invalid \
+NUM_PROXIES=0 \
+FRONTEND_URL=https://example.invalid \
+DEFAULT_FROM_EMAIL=no-reply@example.invalid \
+EMAIL_HOST=smtp.example.invalid \
 python manage.py check --deploy
 ```
 
