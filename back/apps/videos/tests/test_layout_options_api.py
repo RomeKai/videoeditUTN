@@ -31,8 +31,8 @@ class LayoutOptionsAPITests(PrivateVideoProjectAPITests):
         self.project1.refresh_from_db()
         self.assertEqual(self.project1.render_layout, VideoProject.Layout.TRENDING)
         self.assertEqual(self.project1.layout_options(), {
-            'pip_corner': 'top-left', 'trending_color': '#00ff80', 'trending_text': 'Lo que nadie te cuenta',
-        })
+            'pip_corner': 'top-left', 'trending_color': '#00FF80', 'trending_text': 'Lo que nadie te cuenta',
+        })  # stored in capitals (models.normalize_color)
 
     def test_podcast_is_a_layout(self):
         res = self._patch({'render_layout': 'podcast'})

@@ -10,7 +10,7 @@ from django.db import transaction
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
-from .models import BrandKit, ScheduledPost
+from .models import BrandKit, ScheduledPost, VideoProject
 
 logger = logging.getLogger(__name__)
 
@@ -99,3 +99,18 @@ def delete_brand_kit_files(sender, instance, **kwargs):
     from .services import brand_kit_service
 
     brand_kit_service.delete_files_on_commit(instance.pk, brand_kit_service.stored_files(instance))
+
+
+@receiver(post_delete, sender=VideoProject, dispatch_uid='videos.project_local_files')
+def delete_project_local_files(sender, instance, **kwargs):
+    """
+    With local files (USE_R2=False), a deleted project takes its video and its
+    proxy with it, once the delete commits. A signal, like the brand kit's: it
+    covers the API, the admin and the cascade of a deleted workspace.
+    """
+    from .services.storage_service import delete_project_local_files_on_commit
+
+    try:
+        delete_project_local_files_on_commit(instance)
+    except Exception as exc:  # the files stay; the delete goes on
+        logger.warning("project.file_cleanup_failed project_id=%s error=%s", instance.pk, type(exc).__name__)

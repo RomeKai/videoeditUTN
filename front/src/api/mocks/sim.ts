@@ -4,6 +4,7 @@ import type { PipelineStage } from '../contracts/projects';
 import { KIND, mid, newId, type MockActivity, type MockClip, type MockDb, type MockProject, type MockTransaction, type MockWallet, type PaidRender } from './db';
 import { failPublish, postFailedNotification } from './publish-errors';
 import { buildClips, PLAN_IDS, priceOf, stageStatusFor } from './seed';
+import { renderStyle } from './style';
 
 /** Pace of the simulated pipeline: slow enough to see each step with the 5 s polling, fast enough to click through. */
 export const SIM = {
@@ -458,6 +459,8 @@ function tickRender(db: MockDb, project: MockProject, now: number): void {
       clip.status = 'completed';
       clip.s3_object_key = `clips/${project.id}/${clip.id}.mp4`;
       clip.error_code = null;
+      // The style this render read goes with its file (RenderEngine.render_clip).
+      clip._renderedStyle = renderStyle(project);
     }
   });
   if (finishedNow < pending.length) return;

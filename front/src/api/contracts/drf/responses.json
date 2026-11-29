@@ -607,7 +607,8 @@
         "created_at": "2026-11-04T12:00:00Z",
         "workspace": "d29e20b4-e9bf-4ba0-9f6d-ce99727386b6",
         "uploaded_by": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
-        "brand_kit": null
+        "brand_kit": null,
+        "render_outdated": false
       },
       {
         "id": "dcd4177a-33b5-492d-9e4e-32357f4bd8d8",
@@ -627,7 +628,8 @@
             "ai_reasoning": "",
             "status": "draft",
             "created_at": "2026-11-04T11:30:00Z",
-            "project": "dcd4177a-33b5-492d-9e4e-32357f4bd8d8"
+            "project": "dcd4177a-33b5-492d-9e4e-32357f4bd8d8",
+            "style_outdated": false
           }
         ],
         "proxy_url": null,
@@ -680,7 +682,8 @@
         "created_at": "2026-11-04T11:00:00Z",
         "workspace": "d29e20b4-e9bf-4ba0-9f6d-ce99727386b6",
         "uploaded_by": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
-        "brand_kit": null
+        "brand_kit": null,
+        "render_outdated": false
       },
       {
         "id": "df436f76-ce35-49fe-af92-05c2019b3523",
@@ -707,7 +710,8 @@
             "ai_reasoning": "Gancho claro en los primeros segundos.",
             "status": "completed",
             "created_at": "2026-11-04T10:30:00Z",
-            "project": "df436f76-ce35-49fe-af92-05c2019b3523"
+            "project": "df436f76-ce35-49fe-af92-05c2019b3523",
+            "style_outdated": false
           }
         ],
         "proxy_url": null,
@@ -782,7 +786,8 @@
         "created_at": "2026-11-04T10:00:00Z",
         "workspace": "d29e20b4-e9bf-4ba0-9f6d-ce99727386b6",
         "uploaded_by": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
-        "brand_kit": null
+        "brand_kit": null,
+        "render_outdated": false
       }
     ],
     "status_counts": {
@@ -823,7 +828,8 @@
             "ai_reasoning": "Gancho claro en los primeros segundos.",
             "status": "completed",
             "created_at": "2026-11-04T10:30:00Z",
-            "project": "df436f76-ce35-49fe-af92-05c2019b3523"
+            "project": "df436f76-ce35-49fe-af92-05c2019b3523",
+            "style_outdated": false
           }
         ],
         "proxy_url": null,
@@ -898,7 +904,8 @@
         "created_at": "2026-11-04T10:00:00Z",
         "workspace": "d29e20b4-e9bf-4ba0-9f6d-ce99727386b6",
         "uploaded_by": "4b88315b-2d78-4d37-ba3b-1fd53844ba8a",
-        "brand_kit": null
+        "brand_kit": null,
+        "render_outdated": false
       }
     ],
     "status_counts": {

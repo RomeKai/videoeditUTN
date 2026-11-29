@@ -811,7 +811,7 @@ Detalle del proyecto con el estado del pipeline, la metadata, la transcripción 
 |---|---|
 | Id | `projects.detail` |
 | Backend | ⚠️ existe en parte · `back/apps/videos/views.py · VideoProjectViewSet.retrieve + VideoProjectSerializer` |
-| Nota | Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas, más la espera hasta el próximo intento si está reintentando). `retry` mientras reintenta después de un error transitorio (`{attempt, max_attempts, next_attempt_at}`: «Reintentando (2 de 4)…»), `null` si no. Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. |
+| Nota | Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas, más la espera hasta el próximo intento si está reintentando). `retry` mientras reintenta después de un error transitorio (`{attempt, max_attempts, next_attempt_at}`: «Reintentando (2 de 4)…»), `null` si no. Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. `render_outdated` (y `style_outdated` en cada clip) avisa que un PATCH por la API cambió el estilo sin renderizar: los clips entregados todavía tienen el anterior. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 200 | Project |
 | Errores | **404** No existe o es de otro workspace. La UI muestra K1. |
@@ -825,7 +825,7 @@ Renombra el proyecto o cambia su brand kit. Gratis: no renderiza ni reserva nada
 |---|---|
 | Id | `projects.update` |
 | Backend | ✅ existe · `back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update` |
-| Nota | El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver el 409 ni ese 400 del video. El brand kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: cambiarlo no vuelve a renderizar nada. |
+| Nota | El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver el 409 ni ese 400 del video. El brand kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: cambiarlo no vuelve a renderizar nada. Un PATCH por la API que cambia lo que lee el render (layout, subtítulos, encuadre) tampoco renderiza: la respuesta trae `render_outdated: true` y cada clip entregado `style_outdated: true` hasta que se rendericen. Los colores se guardan en mayúsculas (`#ff2d55` → `#FF2D55`). El cuerpo puede pesar hasta 5 MB (413 `request_too_large`), como cualquier pedido sin archivo. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido | UpdateProjectRequest |
 | Respuesta 200 | Project |
@@ -1826,6 +1826,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `preview_url` (opcional) | string \\| null |
 | `thumbnail_url` (opcional) | string \\| null |
 | `render_queued` (opcional) | boolean |
+| `style_outdated` (opcional) | boolean |
 | `error_code` (opcional) | string \\| null |
 | `posts` (opcional) | ClipPostRef[] |
 
@@ -1950,6 +1951,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `clips` | Clip[] |
 | `proxy_url` | string \\| null |
 | `thumbnail_url` (opcional) | string \\| null |
+| `render_outdated` (opcional) | boolean |
 | `uploaded_by_detail` (opcional) | UserRef \\| null |
 | `cost` (opcional) | ProjectCost \\| null |
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
@@ -2047,6 +2049,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `clips` | Clip[] |
 | `proxy_url` | string \\| null |
 | `thumbnail_url` (opcional) | string \\| null |
+| `render_outdated` (opcional) | boolean |
 | `uploaded_by_detail` (opcional) | UserRef \\| null |
 | `cost` (opcional) | ProjectCost \\| null |
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
@@ -2154,6 +2157,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `clips` | Clip[] |
 | `proxy_url` | string \\| null |
 | `thumbnail_url` (opcional) | string \\| null |
+| `render_outdated` (opcional) | boolean |
 | `uploaded_by_detail` (opcional) | UserRef \\| null |
 | `cost` (opcional) | ProjectCost \\| null |
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
@@ -2219,6 +2223,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `clips` | Clip[] |
 | `proxy_url` | string \\| null |
 | `thumbnail_url` (opcional) | string \\| null |
+| `render_outdated` (opcional) | boolean |
 | `uploaded_by_detail` (opcional) | UserRef \\| null |
 | `cost` (opcional) | ProjectCost \\| null |
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
@@ -2355,6 +2360,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `clips` | Clip[] |
 | `proxy_url` | string \\| null |
 | `thumbnail_url` (opcional) | string \\| null |
+| `render_outdated` (opcional) | boolean |
 | `uploaded_by_detail` (opcional) | UserRef \\| null |
 | `cost` (opcional) | ProjectCost \\| null |
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
@@ -2454,6 +2460,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `preview_url` (opcional) | string \\| null |
 | `thumbnail_url` (opcional) | string \\| null |
 | `render_queued` (opcional) | boolean |
+| `style_outdated` (opcional) | boolean |
 | `error_code` (opcional) | string \\| null |
 | `posts` (opcional) | ClipPostRef[] |
 | `final_cost` | Decimal |
