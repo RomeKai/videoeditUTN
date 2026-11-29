@@ -316,6 +316,11 @@ AI_LLM_PRIMARY_TIMEOUT_SECONDS = env.float('AI_LLM_PRIMARY_TIMEOUT_SECONDS', def
 # default). False (the default) sends the same temperatures as always (0.1 selection and prompt
 # parser, 0.7 post texts): it is what every rehearsal ran with. Try True in a rehearsal first.
 AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE = env.bool('AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE', default=False)
+# Prompt-to-Edit: what a request asks and no setting covers (music, a logo, a clip length) is
+# always listed as not applied from a fixed vocabulary. True also asks the MODEL to report it
+# (the `not_applied` field of its answer). False by default: it has never run against the real
+# model, and a model that lists something it also applied would make the screen contradict itself.
+AI_PTE_MODEL_NOT_APPLIED = env.bool('AI_PTE_MODEL_NOT_APPLIED', default=False)
 # ADR-012 / AICORE-14: caps the selection model's hidden reasoning (billed as output).
 # minimal | low | medium | high; empty keeps the provider default. Only sent to models
 # LiteLLM knows can reason (see services/ai/llm_options.py).

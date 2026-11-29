@@ -20,8 +20,10 @@ usage per attempt. No provider SDK is imported directly.
   "sin subtítulos", "subtítulos en celeste": ``prompt_hints``, conservative)
   fill the fields the answer left empty; a value the model gave is never
   replaced.
-- What no setting covers (music, a logo, a clip length) is asked back from
-  the model in ``not_applied`` and listed as not applied (``prompt_validator``).
+- What no setting covers (music, a logo, a clip length) is listed as not
+  applied from a fixed vocabulary (``prompt_validator``). With
+  ``AI_PTE_MODEL_NOT_APPLIED`` on (off by default) the model is also asked to
+  report it in ``not_applied``.
 - Nothing the user or the model wrote is logged: only counts.
 
 Integration (endpoint, plan validation, applying the config) is PTE-01b (#73).
@@ -52,9 +54,29 @@ DEFAULT_PROMPT_MAX_CHARS = 1000
 _MIN_SECONDS_PER_CLIP = 15.0
 
 
+def model_not_applied_enabled() -> bool:
+    """
+    ``AI_PTE_MODEL_NOT_APPLIED``: whether the model is asked to report, in
+    ``not_applied``, the parts of the request no setting covers. OFF by
+    default: it has never run against the real model, and a model that lists
+    there something it also applied would make the screen contradict itself.
+    The fixed vocabulary (``prompt_hints.unsupported_asks``) is always on.
+    """
+    return bool(getattr(settings, "AI_PTE_MODEL_NOT_APPLIED", False))
+
+
 def _config_schema() -> Dict[str, Any]:
     schema = ProjectConfig.model_json_schema()
     schema.pop("title", None)
+    return schema
+
+
+def _request_schema() -> Dict[str, Any]:
+    """The schema sent to the model: without ``not_applied`` unless it is asked for."""
+    # A copy per call: LiteLLM edits schemas in place for Gemini.
+    schema = copy.deepcopy(_PROJECT_CONFIG_SCHEMA)
+    if not model_not_applied_enabled():
+        schema.get("properties", {}).pop("not_applied", None)
     return schema
 
 
@@ -231,6 +253,9 @@ class PromptParser(LiteLLMSelectionProvider):
                 message=f"Prompt parser answer is not valid JSON: {type(exc).__name__}",
                 provider="litellm",
             ) from None
+        if isinstance(data, dict) and not model_not_applied_enabled():
+            # Not asked for: whatever the model sends there is not read.
+            data = {name: value for name, value in data.items() if name != "not_applied"}
         config, dropped = lenient_config(data, video_duration)
         if dropped:
             logger.info("prompt_parse.fields_dropped count=%d", dropped)
@@ -240,8 +265,7 @@ class PromptParser(LiteLLMSelectionProvider):
     def _response_format(model: str) -> Dict[str, Any]:
         from apps.videos.services.ai.llm_credentials import provider_for_model
 
-        # A copy per call: LiteLLM edits schemas in place for Gemini.
-        schema = copy.deepcopy(_PROJECT_CONFIG_SCHEMA)
+        schema = _request_schema()
         provider = provider_for_model(model)
         if provider == "openai":
             return {
@@ -262,6 +286,14 @@ class PromptParser(LiteLLMSelectionProvider):
             f"{float(video_duration):.0f} seconds" if video_duration and video_duration > 0
             else "unknown"
         )
+        not_applied_rule = (
+            "- 'not_applied' lists every part of the request that asks for something "
+            "no other field covers (background music, a logo or watermark, "
+            "transitions, effects, a voice-over, a translation, how long each clip "
+            "lasts...). One short phrase per part, copied from the request, at most "
+            "six words each. Leave it out when every part maps to a field. Never "
+            "list there something you did set in another field.\n"
+        ) if model_not_applied_enabled() else ""
         colors = ", ".join(f"{name} = {value}" for name, value in SUBTITLE_COLORS.items())
         system_prompt = (
             "You turn a video editing request into project settings for a short-form "
@@ -292,12 +324,7 @@ class PromptParser(LiteLLMSelectionProvider):
             "the user asked for; the system checks them against the user's plan.\n"
             "- There are no price, plan, quality tier or approval settings: never "
             "invent fields.\n"
-            "- 'not_applied' lists every part of the request that asks for something "
-            "no other field covers (background music, a logo or watermark, "
-            "transitions, effects, a voice-over, a translation, how long each clip "
-            "lasts...). One short phrase per part, in the user's own words, at most "
-            "six words each. Leave it out when every part maps to a field. Never "
-            "list there something you did set in another field.\n\n"
+            f"{not_applied_rule}\n"
             "OUTPUT\n"
             "- Respond ONLY with a JSON object that follows the schema."
         )

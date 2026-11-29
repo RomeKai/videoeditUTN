@@ -157,7 +157,8 @@ class CallPathTests(SimpleTestCase):
         self.assertEqual(call["timeout"], 20.0)
         self.assertEqual(call["num_retries"], 0)
         schema = call["response_format"]["response_schema"]
-        self.assertEqual(set(schema["properties"]), set(ProjectConfig.model_fields))
+        # ``not_applied`` is only asked for with AI_PTE_MODEL_NOT_APPLIED on.
+        self.assertEqual(set(schema["properties"]), set(ProjectConfig.model_fields) - {"not_applied"})
         self.assertEqual([a.role for a in result.attempts], ["primary"])
         self.assertEqual(result.usage.prompt_tokens, 200)
 

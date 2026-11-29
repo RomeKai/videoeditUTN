@@ -8,7 +8,7 @@ ones recorded in that rehearsal (``golden/prompt_parser_dropped_asks.json``).
 import json
 from pathlib import Path
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from apps.videos.services.ai.contracts import ProjectConfig
 from apps.videos.services.ai.prompt_hints import SUBTITLE_COLORS, recognised_options, unsupported_asks
@@ -200,6 +200,9 @@ class UnsupportedAsksTests(SimpleTestCase):
     def test_what_the_product_cannot_do_yet(self):
         cases = {
             "con música de fondo": ["background_music"],
+            "música de fondo": ["background_music"],
+            "agregale efectos": ["effects"],
+            "si no hay subtítulos, poné música": ["background_music"],
             "ponele una canción tranqui": ["background_music"],
             "el logo de mi marca arriba a la derecha": ["brand_logo"],
             "con marca de agua": ["brand_logo"],
@@ -218,6 +221,12 @@ class UnsupportedAsksTests(SimpleTestCase):
 
     def test_a_denied_one_or_what_the_video_is_about_is_not_an_ask(self):
         prompts = (
+            # Re-review of #221: nobody asked for these.
+            "quiero la parte de los primeros 5 minutos", "un video de 10 minutos, sacá 3 clips",
+            "momentos con efecto sorpresa", "la parte de la canción",
+            "momentos con efecto sorpresa, 2 clips", "la parte de la canción, 2 clips",
+            "los momentos donde habla de música, 2 clips",
+            "la parte en que el invitado cuenta lo de los filtros de Instagram",
             "", None, "sin música", "no le pongas música ni efectos", "en el minuto 3 habla del logo",
             "cuando habla de la marca de zapatillas", "los primeros 5 minutos del video", "3 clips de humor",
             "formato cuadrado, subtítulos grandes en amarillo",
@@ -242,9 +251,23 @@ class NotAppliedFieldTests(SimpleTestCase):
         config, dropped = lenient_config({"max_clips": 2, "not_applied": "música"})
         self.assertEqual((config.requested(), config.not_applied, dropped), ({"max_clips": 2}, None, 1))
 
-    def test_the_model_is_asked_for_it(self):
+    def test_by_default_the_model_is_not_asked_for_it_and_what_it_sends_is_not_read(self):
+        self.assertNotIn("not_applied", PromptParser._build_parser_messages("x", 60.0)[0]["content"])
+        fake = FakeLiteLLM(answer({"max_clips": 2, "not_applied": ["con un marco dorado"]}))
+
+        result = run_parser(fake, "2 clips con un marco dorado")
+
+        self.assertNotIn("not_applied", fake.calls[0]["response_format"]["response_schema"]["properties"])
+        self.assertIsNone(result.data.not_applied)
+        self.assertEqual(result.data.requested(), {"max_clips": 2})
+
+    @override_settings(AI_PTE_MODEL_NOT_APPLIED=True)
+    def test_with_the_setting_on_the_model_is_asked_for_it(self):
         system = PromptParser._build_parser_messages("x", 60.0)[0]["content"]
         self.assertIn("'not_applied' lists every part of the request", system)
-        fake = FakeLiteLLM(answer({}))
-        run_parser(fake, "con música")
+        fake = FakeLiteLLM(answer({"max_clips": 2, "not_applied": ["con un marco dorado"]}))
+
+        result = run_parser(fake, "2 clips con un marco dorado")
+
         self.assertIn("not_applied", fake.calls[0]["response_format"]["response_schema"]["properties"])
+        self.assertEqual(result.data.not_applied, ["con un marco dorado"])

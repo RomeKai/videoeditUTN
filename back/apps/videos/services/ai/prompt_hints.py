@@ -247,11 +247,22 @@ UNSUPPORTED_WORDS = {
 UNSUPPORTED_ASKS = (*UNSUPPORTED_WORDS, "clip_duration")
 # What the video talks about, not an ask: "cuando habla del logo nuevo".
 _ABOUT = re.compile(
-    r"\b(?:habl\w+|sobre|mencion\w+|explic\w+|muestr\w+|cuent\w+|dice|dicen|aparec\w+)\s+(?:\w+\s+){0,3}$"
+    r"\b(?:habl\w+|sobre|mencion\w+|explic\w+|muestr\w+|cuent\w+|dice|dicen|aparec\w+|"
+    r"moment\w+|partes?)\s+(?:\w+\s+){0,3}$"
 )
+# Music and effects are also things a video has or talks about ("la parte de
+# la canción", "el efecto sorpresa"): they are an ask only with a word that
+# asks for them before ("ponele", "agregá", "con") or "de fondo" after.
+_NEEDS_ASK = frozenset({"background_music", "effects"})
+_ASK_BEFORE = re.compile(
+    r"\b(?:pon\w+|agreg\w+|sum\w+|met\w+|anad\w+|quiero|con)\s+(?:\w+\s+){0,2}$"
+)
+_ASK_AFTER = re.compile(r"^\s+(?:\w+\s+)?de fondo\b")
 
 _TIME = r"(?:\d+|un|una|medio|media|dos|tres)\s*(?:s|seg|segs|segundos?|min|mins|minutos?)"
-_CLIP_WORD = r"(?:clips?|cortes?|videos?|fragmentos?|partes?)"
+# Not "videos" nor "partes": "un video de 10 minutos" is the source and "la
+# parte de los primeros 5 minutos" is where to look.
+_CLIP_WORD = r"(?:clips?|cortes?|fragmentos?)"
 # "clips de 30 segundos", "cortes de menos de un minuto", "que duren 20 s",
 # "clips cortos": a length for the clips. "Los primeros 5 minutos" is where to
 # look, not how long a clip is.
@@ -261,6 +272,13 @@ _CLIP_DURATION = re.compile(
     rf"|\b{_TIME}\s+(?:de\s+duracion|cada\s+(?:uno|clip))\b"
     rf"|\b{_CLIP_WORD}\s+(?:(?:bien|mas|muy)\s+)?(?:cort[oa]s?|larg[oa]s?|breves?)\b"
 )
+
+
+def _is_ask(key: str, clause: str, match) -> bool:
+    before, after = clause[: match.start()], clause[match.end():]
+    if _ABOUT.search(before):
+        return False
+    return key not in _NEEDS_ASK or bool(_ASK_BEFORE.search(before) or _ASK_AFTER.search(after))
 
 
 def unsupported_asks(prompt: Any) -> List[str]:
@@ -277,7 +295,7 @@ def unsupported_asks(prompt: Any) -> List[str]:
     for key, pattern in UNSUPPORTED_WORDS.items():
         for clause in clauses:
             if any(
-                not _ABOUT.search(clause[: match.start()])
+                _is_ask(key, clause, match)
                 for match in re.finditer(rf"{_LEFT}(?:{pattern}){_RIGHT}", clause)
             ):
                 found.append(key)
