@@ -102,6 +102,7 @@ Rutas relativas a `back/apps/videos/` salvo indicación.
 | [services/segments.py](../../back/apps/videos/services/segments.py) | Validación de los segmentos aprobados de la revisión |
 | [services/clip_preview.py](../../back/apps/videos/services/clip_preview.py) | La vista previa gratis de un clip (360p, temporal), su vencimiento y su limpieza |
 | [services/clip_media.py](../../back/apps/videos/services/clip_media.py) | `preview_url` y `thumbnail_url` del clip renderizado ([06](06-render-caras-y-hablante.md#ver-el-clip-en-la-app-preview_url-y-thumbnail_url)) |
+| [services/brand_kit_render.py](../../back/apps/videos/services/brand_kit_render.py) | Lo que el render aplica del brand kit del proyecto: fuente y colores de los subtítulos, y el logo. Nunca rompe un render ([06](06-render-caras-y-hablante.md#el-brand-kit-en-el-render)) |
 | [services/brand_kit_service.py](../../back/apps/videos/services/brand_kit_service.py) | Reglas del brand kit que tocan más de una fila o sus archivos: default único y duplicar ([01](01-creacion-de-proyecto.md#brand-kits-default-único-y-duplicar)) |
 | [services/fast_composite.py](../../back/apps/videos/services/fast_composite.py) | `for_encoding` y `accelerate`: los subtítulos, la marca de agua y los paneles se componen solo donde cambian el cuadro, con los mismos píxeles que MoviePy |
 | [services/layouts/](../../back/apps/videos/services/layouts/__init__.py) | `get_layout_strategy` y `LAYOUT_REGISTRY`, once layouts: `fill`, `fit`, `blurred`, `split`, `pip`, `versus`, `active`, `reaction`, `cinematic`, `podcast` y `trending`. Un nombre desconocido usa `fill` |
@@ -255,10 +256,10 @@ Los interruptores principales. La referencia completa está en [07](07-capacidad
 | [03-transcripcion-moderacion-seleccion.md](03-transcripcion-moderacion-seleccion.md) | Transcripción con Groq por chunks, moderación por bloques y override, selección de clips con primario y fallback |
 | [04-prompt-to-edit.md](04-prompt-to-edit.md) | Endpoint `from-prompt`, `PromptParser`, `ConfigValidator`, reintentos y capacidad del parser, `metadata['pte']` |
 | [05-seo-y-publicacion.md](05-seo-y-publicacion.md) | `ScheduledPost` y sus estados, la API de publicaciones (`scheduled-posts/`), conectar redes (`social-accounts/`), `process_video_seo` con moderación de entrada y salida, publicación, formatos y duración por red, la capa de proveedores (Ayrshare y Upload-Post) y sus códigos de error |
-| [06-render-caras-y-hablante.md](06-render-caras-y-hablante.md) | Render por clip y paper edit, renders que pide el usuario (un clip, reintento, todo de nuevo con otro formato y estilo), detener un render, el brand kit sin cobro, vista previa gratis, layouts, seguimiento de caras, detección de quién habla, resolución, cuánto tarda un render (composición rápida y preset de x264), descargas |
+| [06-render-caras-y-hablante.md](06-render-caras-y-hablante.md) | Render por clip y paper edit, renders que pide el usuario (un clip, reintento, todo de nuevo con otro formato y estilo), detener un render, el brand kit en el render (fuente, colores y logo, sin cambiar el precio), vista previa gratis, layouts, seguimiento de caras, detección de quién habla, resolución, cuánto tarda un render (composición rápida y preset de x264), descargas |
 | [07-capacidad-costos-y-operacion.md](07-capacidad-costos-y-operacion.md) | Buckets de capacidad, `AIUsageRecord` y precios, export del piloto, allowlist, chequeo de arranque, cache compartida, configuración completa y logs. Operación: métricas y alertas, reservas `RESERVED`, detener un render, renders trabados, planes y compras, cuentas y notificaciones |
 
-En camino (no unido a `dev` al 2026-11-29, sin documentar acá): el brand kit aplicado en el render (#230), el zoom guiado (#231), el layout automático (#232) y la selección v2 (#236).
+En camino (no unido a `dev` al 2026-11-29, sin documentar acá): el zoom guiado (#231), el layout automático (#232) y la selección v2 (#236).
 
 ## Referencias
 
