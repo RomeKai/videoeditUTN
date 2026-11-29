@@ -617,6 +617,22 @@ export const PaidActionResponse = z.object({
   transaction_id: Id,
 });
 
+/** `POST projects/:id/render/stop/`: what the stop did, and what happened to the tokens. */
+export const StopRenderResponse = z.object({
+  message: z.string(),
+  /** Clips that were still in the queue: they are not rendered and not charged. */
+  stopped: z.number().int().nonnegative(),
+  /** Clips a worker had already taken: they finish and are charged. */
+  finishing: z.number().int().nonnegative(),
+  /** Tokens already back in the balance (the render closed with this stop). */
+  refunded: Decimal,
+  /** Estimate of what comes back when the clips that are rendering finish. 0 when nothing is pending. */
+  refund_pending: Decimal,
+  /** The project's status after the stop: still `rendering` while a clip finishes. */
+  project_status: ProjectStatus,
+});
+export type StopRenderResponse = z.infer<typeof StopRenderResponse>;
+
 const paymentErrors = [
   { status: 402, when: 'Saldo insuficiente: `{ error, required }`. La UI abre el diálogo D2.' },
   { status: 403, when: 'El plan no lo permite (duración, resolución o SEO). La UI abre el diálogo D3.' },
@@ -856,6 +872,28 @@ export const rerenderProject = defineEndpoint({
   screens: ['D1', 'D4', 'D5'],
 });
 
+export const stopProjectRender = defineEndpoint({
+  id: 'projects.stopRender',
+  method: 'POST',
+  path: '/api/v1/projects/:id/render/stop/',
+  summary: 'Detiene el render en curso: los clips que todavía están en cola no se renderizan ni se cobran; los que ya se están renderizando terminan y se cobran.',
+  response: StopRenderResponse,
+  errors: [
+    { status: 403, when: 'El rol no puede renderizar (lector).' },
+    { status: 409, when: '`{ error, code: "not_rendering" }`: el proyecto no se está renderizando (ya terminó, o un segundo click después de detenerlo). La UI avisa y refresca.' },
+    {
+      status: 409,
+      when: '`{ error, code: "whole_video_first_render" }`: es el primer render de un video completo, que paga su reserva de creación junto con el procesamiento (todo o nada): no se detiene. La UI muestra el botón deshabilitado con ese motivo. Un video completo que se renderiza de nuevo sí se detiene.',
+    },
+  ],
+  backend: {
+    status: 'exists',
+    source: 'back/apps/videos/views_clips.py · ProjectRenderStopView',
+    note: 'Los clips en cola (`draft` con `render_queued`) pasan a `failed`, el estado que ningún worker toma: su mensaje, si sigue en la cola, no renderiza nada. Los que ya están `rendering` no se tocan. No hay un cobro ni una devolución nuevos: el render tiene una sola reserva, que se liquida una vez por los segundos entregados cuando no queda nada renderizando. Si no quedaba nada, se liquida en este pedido (`refunded`); si quedan clips terminando, al terminar el último (`refund_pending` es un estimado: la parte de los segundos detenidos). Un clip que ya tenía archivo (un «renderizar de nuevo») vuelve a ese archivo; uno que nunca se renderizó queda `failed` y se renderiza después con «Reintentar» o «Renderizar todo de nuevo», pagando ese render. La actividad dice «Render detenido: N clips sin renderizar. Te devolvimos X tokens.» con quien lo detuvo (en un video completo, «Render detenido: quedó el video anterior. …»); la campana no avisa de un render detenido entero.',
+  },
+  screens: ['D1', 'D3', 'D5'],
+});
+
 export const getProjectActivity = defineEndpoint({
   id: 'projects.activity',
   method: 'GET',
@@ -953,6 +991,7 @@ export const projectsEndpoints = [
   approvePaperEdit,
   redispatchProject,
   rerenderProject,
+  stopProjectRender,
   getProjectActivity,
   downloadAllClips,
 ] as const;
