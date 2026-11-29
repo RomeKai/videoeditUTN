@@ -26,7 +26,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 from django.conf import settings
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -178,6 +178,9 @@ class SEOOptimizationService(LiteLLMSelectionProvider):
 
     _temperature = 0.7  # creative copy (ADR-013); selection keeps 0.1
     _request: Optional[SocialMetadataRequest] = None
+    #: Asked once the primary failed, before the fallback is called: False stops there, with the
+    #: primary's error marked `fallback_skipped` (process_video_seo: the post was discarded meanwhile).
+    before_fallback: Optional[Callable[[], bool]] = None
 
     def generate_metadata(self, request: SocialMetadataRequest) -> AIExecutionResult[SocialMetadata]:
         """
@@ -208,6 +211,13 @@ class SEOOptimizationService(LiteLLMSelectionProvider):
             if not self._has_fallback():
                 error = self._classify_error(primary_exc)
                 error.usage_attempts = list(attempts)
+                raise error from primary_exc
+            if self.before_fallback is not None and not self.before_fallback():
+                # Nobody waits for the text any more: the fallback is not paid for. The primary's
+                # error and attempts travel as when there is no fallback.
+                error = self._classify_error(primary_exc)
+                error.usage_attempts = list(attempts)
+                error.fallback_skipped = True
                 raise error from primary_exc
             try:
                 result, usage = self._attempt(

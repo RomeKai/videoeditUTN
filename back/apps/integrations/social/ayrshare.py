@@ -15,6 +15,13 @@ What this module relies on, from Ayrshare's documentation (read on
   with a numeric `code` (and `retryAvailable` when Ayrshare says it can be
   tried again). TikTok answers `id: "pending"` and no `postUrl` until it
   processes the video.
+- GET /history/:id (Profile-Key; read on 2026-11-29) answers the post by the
+  `id` POST /post gave, with the same `postIds[]`: once TikTok processed the
+  video (usually 1 or 2 minutes) its line has the video's id and `postUrl`;
+  if TikTok could not process it, `id: "failed"` (which may still turn into
+  the real id later). A TikTok post with `private` visibility stays `pending`
+  until the person makes it public in TikTok. An id it does not know is a 400
+  with code 221.
 - `idempotencyKey`: unique per User Profile; a repeated key is refused
   whatever happened to the first post (success, error, pending or deleted).
   The code of that refusal is not documented: _rejection recognises it only
@@ -37,6 +44,7 @@ What this module relies on, from Ayrshare's documentation (read on
 """
 import logging
 from datetime import datetime, timezone as dt_timezone
+from urllib.parse import quote
 
 import requests
 from django.conf import settings
@@ -47,6 +55,7 @@ from .base import (
     ACCOUNTS_TIMEOUT_SECONDS,
     ADMIN_TIMEOUT_SECONDS,
     INSTAGRAM_REELS,
+    LINK_TIMEOUT_SECONDS,
     PLATFORMS,
     PUBLISH_TIMEOUT_SECONDS,
     TIKTOK,
@@ -54,6 +63,7 @@ from .base import (
     Account,
     AccountStatus,
     CreatedProfile,
+    PostLink,
     PublishResult,
     SocialProvider,
 )
@@ -209,11 +219,40 @@ class AyrshareProvider(SocialProvider):
         logger.info("social.ayrshare.published platform=%s pending=%s", request.platform, result.pending)
         return result
 
+    def post_link(self, profile, platform, external_id):
+        """GET /history/:id: the network's line of a post Ayrshare already took. Read-only."""
+        key = _key(profile)
+        if not external_id:
+            return None
+        network = NETWORK[platform]
+        response = self._send(
+            'get', f"/history/{quote(str(external_id), safe='')}", 'post_link', key, None, LINK_TIMEOUT_SECONDS,
+        )
+        body = _json(response) or {}
+        lines = _entry(body).get('postIds')
+        if not (200 <= response.status_code < 300 and isinstance(lines, list) and lines):
+            # Not the post: an error (221, the key, Ayrshare down) or an answer with no lines.
+            body = self._answer(response, 'post_link')
+            lines = _entry(body).get('postIds')
+        # The post, whatever its top-level `status` says: the history of a video the network could
+        # not process may say "error", and its line (`id: "failed"`) is what this call is for.
+        line = next(
+            (item for item in _list(lines) if isinstance(item, dict) and item.get('platform') == network),
+            None,
+        )
+        if line is None:
+            return PostLink()
+        return PostLink(post_url=_post_url(line), failed=_text(line.get('id')) == 'failed')
+
     # --- HTTP ---
 
     def _call(self, method, path, op, profile_key=None, json=None, unknown_if_maybe_sent=False, timeout=ADMIN_TIMEOUT_SECONDS):
         """A call other than publishing: its answer's body, or the error by HTTP status and Ayrshare's code."""
         response = self._send(method, path, op, profile_key, json, timeout, unknown_if_maybe_sent)
+        return self._answer(response, op, unknown_if_maybe_sent)
+
+    def _answer(self, response, op, unknown_if_maybe_sent=False):
+        """The body of a response that says it worked, or the error it means."""
         body = _json(response) or {}
         codes = _codes([body])
         if 200 <= response.status_code < 300 and body.get('status') != 'error':
@@ -348,9 +387,14 @@ def _rejection(http, codes, errors, detail, retry_after):
     return PermanentError(PROVIDER_REJECTED, detail)
 
 
-def _published(entry, line):
+def _post_url(line):
+    """The network's link of a `postIds` line: https, and short enough for ScheduledPost.post_url."""
     url = line.get('postUrl')
-    post_url = url if isinstance(url, str) and url.startswith('https://') and len(url) <= 500 else None
+    return url if isinstance(url, str) and url.startswith('https://') and len(url) <= 500 else None
+
+
+def _published(entry, line):
+    post_url = _post_url(line)
     network_id = _text(line.get('id'))
     external_id = _text(entry.get('id')) or (network_id if network_id not in ('pending', 'failed') else None)
     return PublishResult(

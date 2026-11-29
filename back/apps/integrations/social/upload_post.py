@@ -78,6 +78,7 @@ from .base import (
     ACCOUNTS_TIMEOUT_SECONDS,
     ADMIN_TIMEOUT_SECONDS,
     INSTAGRAM_REELS,
+    LINK_TIMEOUT_SECONDS,
     PLATFORMS,
     PUBLISH_TIMEOUT_SECONDS,
     TIKTOK,
@@ -86,6 +87,7 @@ from .base import (
     Account,
     AccountStatus,
     CreatedProfile,
+    PostLink,
     PublishResult,
     SocialProvider,
 )
@@ -397,6 +399,31 @@ class UploadPostProvider(SocialProvider):
         logger.error("social.upload_post.unconfirmed why=%s status=%s", why, seen)
         raise OutcomeUnknownError(detail=f'upload-post {why}; status={seen}; request_id={_safe_id(request_id)}')
 
+    def post_link(self, profile, platform, external_id):
+        """
+        GET /uploadposts/status of the upload's request_id (what `external_id` keeps): the network's
+        entry, with its `url` once Upload-Post has it. Read-only; an upload it no longer knows
+        (`not_found`) has no link.
+        """
+        _username(profile)
+        if not external_id:
+            return None
+        try:
+            response = self._send(
+                'get', '/api/uploadposts/status', 'post_link', params={'request_id': str(external_id)},
+                timeout=LINK_TIMEOUT_SECONDS,
+            )
+        except _NoAnswer as exc:
+            raise RetryableError(detail=exc.detail, maybe_sent=True) from exc
+        if response.status_code == 404:
+            # The upload, not the profile (what _body_or_raise would call any 404).
+            raise PermanentError(PROVIDER_REJECTED, 'upload-post http=404 upload not found')
+        body = self._body_or_raise(response, 'post_link')
+        entry = _entry(body.get('results'), NETWORK[platform])
+        if entry is None:
+            return PostLink()
+        return PostLink(post_url=_post_url(entry), failed=_code(entry.get('status')) == FAILED)
+
     # --- HTTP ---
 
     def _call(self, method, path, op, json=None, params=None, timeout=ADMIN_TIMEOUT_SECONDS):
@@ -647,9 +674,14 @@ def _known_error(codes, detail):
     return None
 
 
-def _published(entry, request_id):
+def _post_url(entry):
+    """The network's link of a result entry: https, and short enough for ScheduledPost.post_url."""
     url = entry.get('url') or entry.get('post_url')
-    post_url = url if isinstance(url, str) and url.startswith('https://') and len(url) <= 500 else None
+    return url if isinstance(url, str) and url.startswith('https://') and len(url) <= 500 else None
+
+
+def _published(entry, request_id):
+    post_url = _post_url(entry)
     # Upload-Post's id of the upload (ours when it kept it): its status and history are found by it.
     external_id = text_value(request_id)
     if entry.get('fallback_to_inbox') is True:
