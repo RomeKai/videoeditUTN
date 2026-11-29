@@ -51,10 +51,58 @@ test.describe('E1 · Publicar y E2 · Publicaciones', () => {
     await expect(panel.getByText('2 clips × 2 redes = 4 publicaciones')).toBeVisible();
 
     await panel.getByLabel('Quién puede ver estos videos').selectOption({ label: 'Solo yo' });
+    // As soon as the button lets it: it waits by itself while the drafts of the open tab are on their way.
     await panel.getByRole('region', { name: 'Acciones' }).getByRole('button', { name: 'Programar' }).click();
     await expect(page.getByText('4 publicaciones programadas en TikTok e Instagram')).toBeVisible({ timeout: 20_000 });
     await expect(panel).toBeHidden();
     expectClean(problems, 'programar varios');
+  });
+
+  test('programar dos clips con la API lenta: el botón espera el texto sugerido y un solo toque programa todo', async ({ page }) => {
+    // The helper drafts (the ones that bring the AI text) are held until the test lets them through: a busy
+    // machine or a slow backend, without depending on the clock. The first clip's draft comes back with its text
+    // (reused): pressed before it showed, «Programar» only answered «press again» with a toast that goes away.
+    await page.addInitScript(() => {
+      const gate = window as unknown as { __draftsAsked: number; __releaseDrafts: () => void };
+      const released = new Promise<void>((resolve) => (gate.__releaseDrafts = resolve));
+      gate.__draftsAsked = 0;
+      const send = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (request.method === 'POST' && new URL(request.url).pathname === '/api/v1/scheduled-posts/') {
+          const body = (await request.clone().json().catch(() => null)) as { draft?: boolean } | null;
+          if (body?.draft) {
+            gate.__draftsAsked += 1;
+            await released;
+          }
+        }
+        return send(request);
+      };
+    });
+    await useScenario(page, 'estudio-norte');
+    const problems = watch(page);
+    await page.goto(`/publicaciones?publicar=${CLIP},${SECOND_CLIP}`);
+    const panel = page.getByRole('dialog', { name: 'Publicar 2 clips' });
+    await panel.getByRole('group', { name: 'Cuándo publicar' }).getByRole('button', { name: 'Programar' }).click();
+    await panel.getByLabel('Quién puede ver estos videos').selectOption({ label: 'Solo yo' });
+    await expect(panel.getByText('4 de 4 requisitos · listo para publicar')).toBeVisible();
+    await page.waitForFunction(() => (window as unknown as { __draftsAsked: number }).__draftsAsked > 0);
+
+    // Everything TikTok asks for is there, and the button still waits: the suggested text is about to show.
+    const schedule = panel.getByRole('region', { name: 'Acciones' }).getByRole('button', { name: 'Programar' });
+    await expect(schedule).toBeDisabled();
+    await expect(panel.getByText('Preparando el texto sugerido…')).toBeVisible();
+    await expect(panel.getByText('Sugerido por IA')).toHaveCount(0);
+
+    await page.evaluate(() => (window as unknown as { __releaseDrafts: () => void }).__releaseDrafts());
+    await expect(panel.getByText(/^Subimos a 3\.000 metros/).first()).toBeVisible();
+    await expect(panel.getByText('Preparando el texto sugerido…')).toBeHidden();
+    await schedule.click();
+    await expect(page.getByText('4 publicaciones programadas en TikTok e Instagram')).toBeVisible({ timeout: 20_000 });
+    // One press was enough: nobody was told to press again.
+    await expect(page.getByText(/Llegó el texto sugerido/)).toHaveCount(0);
+    await expect(panel).toBeHidden();
+    expectClean(problems, 'programar varios con la API lenta');
   });
 
   test('cerrar el panel sin publicar deja todo como estaba', async ({ page }) => {
