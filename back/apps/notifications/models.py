@@ -26,6 +26,8 @@ class Notification(models.Model):
     # nothing (services.notify_clip_render_finished): its email does not say a
     # render ended (emails._content).
     CLIP_RENDER_FAILED = 'clip_render_failed'
+    # The same for a render of the project that gave nothing (services.notify_render_finished).
+    RENDER_FAILED = 'render_failed'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     # No index of its own: every read is by user and workspace (the index below starts with the user).
@@ -37,7 +39,7 @@ class Notification(models.Model):
     title = models.CharField(max_length=300)
     body = models.CharField(max_length=300, blank=True, default='')
     # Which case of its kind it is, when the kind has more than one text for its
-    # email: a code this app writes (CLIP_RENDER_FAILED; for ``post_failed``, the
+    # email: a code this app writes (CLIP_RENDER_FAILED, RENDER_FAILED; for ``post_failed``, the
     # post's error code or services.NETWORK_DISCONNECTED), never text. Empty: the
     # kind's own case. Not sent to the web app: the bell shows title and body.
     # db_default keeps the default in the database, so a worker running the

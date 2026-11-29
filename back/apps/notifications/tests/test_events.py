@@ -179,6 +179,39 @@ class RenderFinishedTests(EventHarness):
             'render_finished', 'Podcast 42: terminó el render', 'Parte del render falló. Te devolvimos 4,50 tokens.',
         ))
 
+    def test_a_render_where_every_clip_failed_says_what_the_activity_says(self):
+        from apps.videos.services.project_activity import refunded_render_text
+
+        project = self.rendering(FAILED, FAILED, reserved='9.00')
+
+        self.assertEqual(self.committed(lambda: finalize_project_render(project.id)), PipelineStage.PARTIAL)
+
+        project.refresh_from_db()
+        txn = Transaction.objects.get(pk=project.metadata['auto_render_reservation_id'])
+        self.assertEqual(txn.status, Transaction.Status.FAILED)
+        text = 'No se pudo renderizar: no se generó ningún clip. Te devolvimos 9 tokens.'
+        self.assertEqual(refunded_render_text(project, txn), text)  # Actividad
+        self.assert_everyone_got(('render_finished', 'Podcast 42: no se pudo renderizar', text))
+        # Its email is not the one of a render that ended (emails._content).
+        self.assertEqual(set(Notification.objects.values_list('reason', flat=True)), {Notification.RENDER_FAILED})
+        # Once: a second close tells nobody again.
+        self.committed(lambda: finalize_project_render(project.id))
+        self.assertEqual(Notification.objects.count(), 3)
+
+    def test_a_whole_video_whose_render_failed_says_so(self):
+        project = self.project(
+            clips=[FAILED], project_type=VideoProject.Type.SINGLE_EDIT, status=VideoProject.Status.RENDERING,
+            pipeline_stage=PipelineStage.RENDER_DISPATCHED, metadata={'priced_duration_s': 5},
+        )
+        self.reserve(project, '15.00')  # its creation pays its render
+
+        self.committed(lambda: finalize_project_render(project.id))
+
+        self.assertEqual(Transaction.objects.get(project=project).status, Transaction.Status.FAILED)
+        self.assert_everyone_got((
+            'render_finished', 'Podcast 42: no se pudo renderizar', 'El render del video falló. Te devolvimos 15 tokens.',
+        ))
+
     def test_a_render_still_running_notifies_nobody_and_closing_it_twice_notifies_once(self):
         project = self.rendering(DONE, DRAFT)
 
