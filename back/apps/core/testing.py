@@ -1,7 +1,15 @@
 """Helpers for tests (no test runs from here)."""
 
+import secrets
+
 from django.core.cache import caches
 from django.core.cache.backends.locmem import LocMemCache
+
+# A SECRET_KEY that backend.settings.prod accepts, for the tests that load the
+# production settings in a subprocess (CI's own key, ci-only-not-a-secret, is
+# too short for it). A new one for each run: a fixed key here would be a key
+# from the repository that production accepts.
+PRODUCTION_TEST_SECRET_KEY = secrets.token_urlsafe(50)
 
 
 def clear_local_caches(*aliases):

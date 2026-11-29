@@ -1,5 +1,6 @@
 """
-Attempt limits of the endpoints that check a password: the login, the token
+Attempt limits of the endpoints that check a password: the login (and the
+admin's, with the same counters: apps.users.admin.AdminLoginForm), the token
 refresh and the account endpoints that ask for `current_password`. Also of the
 account endpoints of apps.users.views_auth (sign-up, resend the verification,
 password reset, logout): they say whether an email has an account (sign-up)
@@ -26,22 +27,24 @@ from rest_framework.throttling import BaseThrottle, ScopedRateThrottle
 from apps.users.emails import InvalidEmailDomain, normalize_email
 
 
+def too_many_attempts_detail(wait=None):
+    """The sentence of a refused attempt, in Spanish, with the wait (seconds) rounded up."""
+    wait = math.ceil(wait) if wait else None
+    if wait and wait < 120:
+        return f'Demasiados intentos. Probá de nuevo en {wait} segundo{"" if wait == 1 else "s"}.'
+    if wait:
+        return f'Demasiados intentos. Probá de nuevo en {math.ceil(wait / 60)} minutos.'
+    return 'Demasiados intentos. Probá de nuevo más tarde.'
+
+
 class TooManyAttempts(Throttled):
     """429 with a sentence in Spanish: the web app shows it as it comes (`errorMessage`)."""
 
     def __init__(self, wait=None):
-        wait = math.ceil(wait) if wait else None
-        if wait and wait < 120:
-            detail = f'Demasiados intentos. Probá de nuevo en {wait} segundo{"" if wait == 1 else "s"}.'
-        elif wait:
-            minutes = math.ceil(wait / 60)
-            detail = f'Demasiados intentos. Probá de nuevo en {minutes} minutos.'
-        else:
-            detail = 'Demasiados intentos. Probá de nuevo más tarde.'
-        super().__init__(detail=detail)
+        super().__init__(detail=too_many_attempts_detail(wait))
         # Throttled only appends the English "Expected available in..." when it gets the wait,
         # so it is set afterwards: the exception handler still sends Retry-After.
-        self.wait = wait
+        self.wait = math.ceil(wait) if wait else None
 
 
 class SpanishThrottleMixin:
@@ -224,7 +227,11 @@ class LoginFailureGuard:
 
     Each attempt is counted before the password is checked, with the cache's
     atomic add + incr (an INCR in Redis), and given back if it did not fail:
-    simultaneous attempts cannot all slip under the limit. The windows are
+    simultaneous attempts cannot all slip under the limit. An attempt that a
+    window refuses is given back in every window too: it checks no password.
+    Otherwise the attempts one IP keeps sending while its window refuses them
+    would fill the account's window, and lock the owner out from everywhere
+    (and, through the admin, every staff account) for the hour. The windows are
     fixed (they start at multiples of their length), so right at the border
     up to twice the limit can go through in a short time.
 
@@ -299,7 +306,8 @@ class LoginFailureGuard:
     def reserve(self):
         """
         Counts the attempt in every window. Returns 0 when it may go on, or the
-        seconds until the fullest window ends.
+        seconds until the fullest window ends; then the attempt is given back in
+        every window, since it checks no password.
         """
         now = time.time()
         waits = []
@@ -310,10 +318,13 @@ class LoginFailureGuard:
             number = self._count(key, int(ends - now) + 1)
             if number > count:
                 waits.append(ends - now)
+        if waits:
+            self.release()
+            self.counted = []
         return max(waits, default=0)
 
     def release(self):
-        """The attempt did not reach the password check (a 400, an error): it does not count."""
+        """The attempt did not reach the password check (refused, a 400, an error): it does not count."""
         for store, key in self.counted:
             try:
                 store.decr(key)
