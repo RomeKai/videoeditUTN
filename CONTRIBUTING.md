@@ -154,7 +154,7 @@ python -m pytest \
   --junitxml=test-results.xml
 
 DJANGO_SETTINGS_MODULE=backend.settings.prod \
-SECRET_KEY=ci-only-deploy-check-key-not-a-secret-0123456789abcdef \
+SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')" \
 ALLOWED_HOSTS=localhost \
 CORS_ALLOWED_ORIGINS=https://example.invalid \
 NUM_PROXIES=0 \

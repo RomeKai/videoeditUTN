@@ -21,7 +21,7 @@ PRODUCTION = {
 }
 
 
-def _load_prod(**overrides):
+def _load_prod(script=None, **overrides):
     if (BACK / ".env").exists():
         pytest.skip("back/.env would fill the missing variables")
     env = {key: value for key, value in os.environ.items() if key not in PRODUCTION and key != "AYRSHARE_BASE_URL"}
@@ -32,11 +32,10 @@ def _load_prod(**overrides):
             env.pop(key, None)
         else:
             env[key] = value
-    code = (
-        "import django; django.setup(); from django.conf import settings; "
+    code = "import django; django.setup(); from django.conf import settings; " + (script or (
         "print(settings.REST_FRAMEWORK['NUM_PROXIES'], settings.EMAIL_HOST, settings.EMAIL_TIMEOUT, settings.FRONTEND_URL, "
         "settings.AYRSHARE_BASE_URL)"
-    )
+    ))
     return subprocess.run([sys.executable, "-c", code], env=env, cwd=BACK, capture_output=True, text=True)
 
 
@@ -103,6 +102,30 @@ def test_the_refusal_does_not_print_the_key():
 
     assert SECRET_KEY_REFUSED in result.stderr
     assert "una-clave-corta-que-nadie-debe-ver" not in result.stderr
+
+
+def test_production_names_a_key_that_starts_with_a_dollar_sign():
+    """
+    Review of #209: django-environ reads `$name` as another variable. Without one by that
+    name the key became base.py's default, and the refusal said nothing about why.
+    """
+    key = "$" + secrets.token_urlsafe(50)
+
+    result = _load_prod(SECRET_KEY=key)
+
+    assert result.returncode != 0
+    assert 'ImproperlyConfigured: SECRET_KEY starts with "$"' in result.stderr
+    assert key[1:] not in result.stderr
+
+
+def test_a_dollar_sign_inside_the_key_reaches_django_as_written():
+    """Only a leading `$` is a reference for django-environ (compose's interpolation happens before)."""
+    key = secrets.token_urlsafe(25) + "$abc" + secrets.token_urlsafe(25)
+
+    result = _load_prod("import os; print(settings.SECRET_KEY == os.environ['SECRET_KEY'])", SECRET_KEY=key)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "True"
 
 
 def test_production_takes_the_key_its_message_tells_how_to_generate():
