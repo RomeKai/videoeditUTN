@@ -7,6 +7,7 @@ import { Icon, type IconName } from './Icon';
 import { useDismiss } from './overlay';
 import type { PopoverTriggerProps } from './Popover';
 import styles from './Popover.module.css';
+import { useAnchoredTopLayer } from './top-layer';
 
 export interface MenuItem {
   key: string;
@@ -50,6 +51,8 @@ export function DropdownMenu({ trigger, items, ariaLabel, align = 'end', side = 
   }, []);
 
   useDismiss(open, [triggerRef, menuRef], (reason) => close(reason === 'escape'));
+  // Top layer: the menu of a clip card opens from inside the thumbnail, which clips its content.
+  useAnchoredTopLayer(open, triggerRef, menuRef, { side, align });
 
   const itemNodes = () =>
     Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([aria-disabled="true"])') ?? []);

@@ -43,6 +43,12 @@ const isTopLayer = (token: symbol): boolean => stack[stack.length - 1] === token
  * opens inside a dialog is a layer for Escape, but Tab must stay in the dialog.
  */
 const modals: symbol[] = [];
+
+/**
+ * Sent on `document` when a dialog or a drawer opens. What is already open in the browser's top layer
+ * (ui/top-layer.ts) leaves it: the top layer paints over everything, modal dialogs included.
+ */
+export const MODAL_OPENED_EVENT = 'oc:modal-opened';
 const isTopModal = (token: symbol): boolean => modals[modals.length - 1] === token;
 
 let lockCount = 0;
@@ -95,6 +101,7 @@ export function useModalLayer<T extends HTMLElement>(
     if (!node) return;
     const token = pushLayer();
     modals.push(token);
+    document.dispatchEvent(new Event(MODAL_OPENED_EVENT));
     lockScroll();
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 

@@ -45,6 +45,54 @@ test.describe('Proyecto', () => {
     expectClean(problems, 'Clips');
   });
 
+  test('una tarjeta de clip: el tooltip y el menú «…» se ven enteros, fuera de la miniatura, y «Borrar» se puede elegir', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await open(page, 'estudio-norte', `${READY}/clips`);
+    /** The whole box is on screen and nothing clips it: every corner answers to the element itself. */
+    const whole = (selector: string) =>
+      page.locator(selector).evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const inside = r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight;
+        (el as HTMLElement).style.pointerEvents = 'auto';
+        const corners = [
+          [r.left + 10, r.top + 10],
+          [r.right - 10, r.top + 10],
+          [r.left + 10, r.bottom - 10],
+          [r.right - 10, r.bottom - 10],
+        ].every(([x, y]) => {
+          const hit = document.elementFromPoint(x ?? 0, y ?? 0);
+          return hit !== null && (hit === el || el.contains(hit));
+        });
+        return inside && corners;
+      });
+    // First column and last column (the right edge of the grid).
+    for (const card of [page.getByRole('listitem').first(), page.getByRole('listitem').last()]) {
+      await card.hover();
+      await card.getByRole('link', { name: /^Editar «/ }).hover();
+      await expect(page.getByRole('tooltip')).toBeVisible();
+      expect(await whole('[role="tooltip"]')).toBe(true);
+      await card.getByRole('button', { name: /^Más acciones de «/ }).click();
+      const menu = page.getByRole('menu');
+      await expect(menu.getByRole('menuitem').first()).toBeFocused();
+      expect(await whole('[role="menu"]')).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+      await expect(card.getByRole('button', { name: /^Más acciones de «/ })).toBeFocused();
+      await page.mouse.move(2, 2);
+    }
+    const card = page.getByRole('listitem').last();
+    await card.hover();
+    await card.getByRole('button', { name: /^Más acciones de «/ }).click();
+    // Outside click closes it…
+    await page.getByRole('heading', { level: 1 }).click();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    // …and «Borrar» is reachable with the pointer.
+    await card.hover();
+    await card.getByRole('button', { name: /^Más acciones de «/ }).click();
+    await page.getByRole('menuitem', { name: 'Borrar' }).click();
+    await expect(page.getByRole('heading', { name: /^¿Borrar «/ })).toBeVisible();
+  });
+
   test('una tarjeta de clip: descargar y abrir el editor', async ({ page }) => {
     await open(page, 'estudio-norte', `${READY}/clips`);
     const card = page.getByRole('listitem').first();

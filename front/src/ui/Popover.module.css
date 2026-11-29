@@ -14,6 +14,21 @@
 .pop:focus-visible {
   box-shadow: var(--shadow-pop);
 }
+/* In the top layer (ui/top-layer.ts): fixed, placed with top/left by the hook. */
+.pop[popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  border: 0;
+  color: inherit;
+  /* An open panel always takes the pointer, whatever its ancestors say (a tray that only reacts on hover). */
+  pointer-events: auto;
+}
+/* The browser's padding and scroll for popovers go; :where() so what each panel sets (.menu, a panelClassName) wins. */
+:where(.pop[popover]) {
+  padding: 0;
+  overflow: visible;
+}
 .start {
   left: 0;
 }
