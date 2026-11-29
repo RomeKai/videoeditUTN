@@ -125,3 +125,12 @@
   inset: 0;
   pointer-events: none;
 }
+/* The placeholder frame (no real media) keeps its ratio in full screen, as a real video does. */
+.player.expanded .placeholder {
+  left: 50%;
+  right: auto;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: var(--ar);
+  transform: translateX(-50%);
+}

@@ -65,7 +65,7 @@ function PreviewBody({ clip, project }: { clip: Clip; project: ClipPreviewDialog
     // Big, like a rendered clip (ClipWatchDialog); the texts under it take more of the dialog than there.
     playing = true;
     stage = (
-      <div style={{ '--player-chrome': '380px' } as CSSProperties}>
+      <div style={{ '--player-chrome': '330px' } as CSSProperties}>
         <VideoPlayer
           src={preview.url}
           seed={clip.id}
