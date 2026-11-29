@@ -189,6 +189,20 @@ class HeaderPicksTheWorkspaceTests(ActiveWorkspaceHarness):
         self.assertFalse(VideoProject.objects.exists())
         self.assertEqual(self.create(self.team, brand_kit=str(theirs.pk)).status_code, 201)
 
+    def test_choosing_a_brand_kit_at_creation_costs_nothing_more(self):
+        kit = BrandKit.objects.create(workspace=self.home, name="Mío")
+
+        plain = self.create(self.home)
+        with_kit = self.create(self.home, brand_kit=str(kit.pk))
+
+        self.assertEqual((plain.status_code, with_kit.status_code), (201, 201), with_kit.content[:300])
+        amounts = [
+            Transaction.objects.get(pk=VideoProject.objects.get(pk=response.data["id"]).metadata["reservation_id"]).amount
+            for response in (plain, with_kit)
+        ]
+        self.assertEqual(amounts, [LINK_COST, LINK_COST])
+        self.assertEqual(VideoProject.objects.get(pk=with_kit.data["id"]).brand_kit, kit)
+
 
     def test_an_update_cannot_use_a_brand_kit_of_another_workspace(self):
         project = project_in(self.home, self.alice, "Mío")

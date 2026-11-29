@@ -985,6 +985,60 @@ class RerenderTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
                 delay.assert_not_called()
         self.assertFalse(Transaction.objects.filter(wallet=self.wallet, status=RESERVED).exists())
 
+    def test_a_brand_kit_alone_is_never_rendered_nor_charged(self):
+        # No render, layout or subtitle reads the kit yet: that render would give the same video.
+        project, clip = self.whole_video()
+        kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
+        movements = Transaction.objects.filter(wallet=self.wallet).count()
+
+        for body in (
+            {"brand_kit": str(kit.pk)},
+            {"brand_kit": None},
+            # The style as it is, with the kit: still nothing the render reads changes.
+            {"brand_kit": str(kit.pk), "editing_style": project.editing_style, "add_subtitles": project.add_subtitles},
+        ):
+            with self.subTest(body=body):
+                response, delay = self.post(project_url(project, "rerender"), body)
+
+                self.assertEqual(response.status_code, 400, response.content[:300])
+                self.assertEqual(response.data["code"], "brand_kit_not_rendered")
+                delay.assert_not_called()
+        self.assertEqual(Transaction.objects.filter(wallet=self.wallet).count(), movements)
+        self.assertEqual(self.balances(), (Decimal("100.00"), Decimal("0")))
+        project.refresh_from_db()
+        clip.refresh_from_db()
+        self.assertIsNone(project.brand_kit_id)  # refused whole: the PATCH of the project saves it
+        self.assertEqual((project.status, project.pipeline_stage, clip.status), (
+            VideoProject.Status.COMPLETED, PipelineStage.COMPLETED, DONE,
+        ))
+        self.assertNotIn(CLIP_RENDER.reservation_key, project.metadata)
+
+    def test_with_a_new_style_the_brand_kit_is_saved_and_the_price_does_not_change(self):
+        kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
+        plain, plain_clips = self.finished(statuses=(DONE, DONE))
+        with_kit, kit_clips = self.finished(statuses=(DONE, DONE))
+
+        plain_response, _delay = self.post(project_url(plain, "rerender"), {"render_layout": "blurred"})
+        kit_response, delay = self.post(project_url(with_kit, "rerender"), {
+            "render_layout": "blurred", "brand_kit": str(kit.pk),
+        })
+
+        self.assertEqual((plain_response.status_code, kit_response.status_code), (202, 202), kit_response.content[:300])
+        self.assertEqual(kit_response.data["final_cost"], plain_response.data["final_cost"])
+        self.assertEqual(kit_response.data["final_cost"], Decimal("10.00"))  # its 20 s, kit or not
+        self.assertEqual(sorted(call.args[0] for call in delay.call_args_list), sorted(str(c.pk) for c in kit_clips))
+        with_kit.refresh_from_db()
+        plain.refresh_from_db()
+        self.assertEqual((with_kit.brand_kit, with_kit.render_layout), (kit, "blurred"))
+        self.assertIsNone(plain.brand_kit_id)
+
+        for clip in (*plain_clips, *kit_clips):
+            self.render_with(clip)
+
+        charged = [self.clip_render(project) for project in (plain, with_kit)]
+        self.assertEqual([(txn.status, txn.amount) for txn in charged], [(CHARGED, Decimal("10.00"))] * 2)
+        self.assertEqual(self.balances(), (Decimal("80.00"), Decimal("0")))
+
     def test_the_options_of_the_layout_are_part_of_the_style(self):
         project, _clips = self.finished(statuses=(DONE, DONE))
 
@@ -1028,6 +1082,66 @@ class RerenderTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
         response, _delay = self.post(project_url(project, "rerender"))
 
         self.assertEqual((response.status_code, response.data["code"]), (409, "no_clips"))
+
+
+class ProjectBrandKitTests(ClipActionsHarness, APITestCase):
+    """The brand kit of a project changes with its PATCH, for free: no render reads it yet."""
+
+    def patch_project(self, project, body, client=None):
+        return (client or self.client).patch(reverse("project-detail", args=[project.pk]), body, format="json")
+
+    def test_it_changes_for_free_also_while_the_project_renders(self):
+        project, _clips = self.finished(statuses=(DONE,))
+        kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
+        movements = Transaction.objects.filter(wallet=self.wallet).count()
+        rendering, _delay = self.post(project_url(project, "rerender"), {"render_layout": "blurred"})
+        self.assertEqual(rendering.status_code, 202, rendering.content[:300])
+        reserved = self.balances()
+
+        response = self.patch_project(project, {"brand_kit": str(kit.pk)})
+
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertEqual((response.data["brand_kit"], response.data["brand_kit_name"]), (kit.pk, "Marca"))
+        project.refresh_from_db()
+        self.assertEqual((project.brand_kit, project.status), (kit, VideoProject.Status.RENDERING))
+        # Only the reservation of the rerender: the kit moved nothing.
+        self.assertEqual(Transaction.objects.filter(wallet=self.wallet).count(), movements + 1)
+        self.assertEqual(self.balances(), reserved)
+        # What the render reads still waits for it.
+        refused = self.patch_project(project, {"brand_kit": None, "render_layout": "fill"})
+        self.assertEqual(refused.status_code, 409, refused.content[:300])
+        project.refresh_from_db()
+        self.assertEqual((project.brand_kit, project.render_layout), (kit, "blurred"))
+
+        cleared = self.patch_project(project, {"brand_kit": None})
+        self.assertEqual(cleared.status_code, 200, cleared.content[:300])
+        project.refresh_from_db()
+        self.assertIsNone(project.brand_kit_id)
+
+    def test_only_a_kit_of_its_own_workspace(self):
+        project, _clips = self.finished(statuses=(DONE,))
+        stranger = User.objects.create_user(username="ajeno", email="ajeno@test.com", password="pw")
+        foreign_kit = BrandKit.objects.create(
+            workspace=Workspace.objects.create(name="Ajeno", owner=stranger), user=stranger, name="Ajeno",
+        )
+        VideoProject.objects.filter(pk=project.pk).update(status=VideoProject.Status.RENDERING)
+
+        response = self.patch_project(project, {"brand_kit": str(foreign_kit.pk)})
+
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn("brand_kit", response.data)
+        project.refresh_from_db()
+        self.assertIsNone(project.brand_kit_id)
+
+    def test_a_viewer_cannot_change_it(self):
+        project, _clips = self.finished(statuses=(DONE,))
+        kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
+
+        response = self.patch_project(project, {"brand_kit": str(kit.pk)}, client=self.member(WorkspaceMember.Role.VIEWER, "lector"))
+
+        self.assertEqual(response.status_code, 403, response.content[:300])
+        project.refresh_from_db()
+        self.assertIsNone(project.brand_kit_id)
 
 
 # --- Lost messages and the sweeps ----------------------------------------------
