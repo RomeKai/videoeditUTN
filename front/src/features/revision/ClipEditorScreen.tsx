@@ -5,7 +5,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { RenderResolution } from '@/api/contracts/common';
 import type { Clip, Project } from '@/api/contracts/projects';
 import { ApiError } from '@/api/errors';
-import { useClip, useClipDownload, usePricing, useProject, useRenderClip, useUpdateClip, useWallet } from '@/api/hooks';
+import { scopedKey, useClip, useClipDownload, usePricing, useProject, useRenderClip, useUpdateClip, useWallet } from '@/api/hooks';
 import { keys } from '@/api/query';
 import { ConfirmCostDialog, UnsavedChangesDialog, useBillingDialogs, useRetryClipFlow } from '@/dialogs';
 import { cx } from '@/lib/cx';
@@ -48,6 +48,7 @@ import { applyEditorDraft, editorScope, readEditorDraft, storeEditorDraft } from
 import { billedSeconds as billed, clamp, formatEdge, MIN_CLIP_SECONDS } from './lib/time';
 import { buildRows, snapEnd, snapStart, stepEdge, type Word } from './lib/transcript';
 import styles from './editor.module.css';
+import { usePlaybackRecovery } from '@/lib/usePlaybackRecovery';
 import { useFreePreview } from './useFreePreview';
 
 export const PROJECT_RENDERING_MESSAGE = 'El proyecto se está renderizando: esperá a que termine para cambiarlo.';
@@ -463,7 +464,15 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
     ) : null;
 
   // Mock media (`mock:` URLs) has no file behind it: the shared player shows its placeholder for those.
-  const src = showingPreview ? preview.preview?.url : clip.preview_url;
+  const rawSrc = showingPreview ? preview.preview?.url : clip.preview_url;
+  // The link of the render is presigned: when it expired, the clip is read again once for a fresh one.
+  const playback = usePlaybackRecovery(async () => {
+    const key = scopedKey(keys.clips.detail(clip.id));
+    await queryClient.refetchQueries({ queryKey: key, exact: true }, { throwOnError: true });
+    return queryClient.getQueryData<Clip>(key)?.preview_url;
+  });
+  const renderUnplayable = !showingPreview && hasRender && playback.state === 'failed';
+  const src = showingPreview ? rawSrc : (playback.src ?? rawSrc);
 
   return (
     <>
@@ -551,8 +560,11 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
           <Card as="section" className={styles.playerCard} aria-label="Reproductor del clip">
             <div className={styles.stage} ref={playerBox}>
               <VideoPlayer
+                key={playback.attempt}
                 ref={player}
                 className={styles.player}
+                fullscreen
+                onSourceError={showingPreview ? undefined : playback.onSourceError}
                 label={`Reproductor: ${clip.title}`}
                 src={src}
                 seed={clip.id}
@@ -599,6 +611,16 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
               </span>
             </div>
             <div className={styles.pnote}>
+              {renderUnplayable ? (
+                <div className={styles.previewRow}>
+                  <span role="alert" className={styles.previewErr}>
+                    No pudimos reproducir el render: el enlace venció o el archivo no está disponible.
+                  </span>
+                  <Button size="sm" variant="secondary" iconLeft="retry" onClick={playback.retry}>
+                    Reintentar
+                  </Button>
+                </div>
+              ) : null}
               <p role="note">
                 <Icon name="info" size={14} />
                 <span>
