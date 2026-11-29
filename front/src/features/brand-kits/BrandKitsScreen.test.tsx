@@ -178,9 +178,19 @@ describe('F1 · Brand kits', () => {
     expect(kits().map((kit) => kit.name)).toEqual(['Estudio Norte', 'Gaming nocturno']);
   });
 
+  it('con kits: avisa con calma que todavía no se aplican a los clips', async () => {
+    await open();
+    await card('Estudio Norte');
+    expect(screen.getByText('Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips.')).toBeInTheDocument();
+    expect(screen.getByText(/podés elegir otro al crearlo o cambiarlo después, gratis/)).toBeInTheDocument();
+  });
+
   it('sin kits: una frase, una acción y qué incluye un kit', async () => {
     await open('workspace-vacio');
-    expect(await screen.findByRole('heading', { name: 'Creá tu brand kit para que todos tus clips salgan con tu marca' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Creá tu brand kit con los colores, las fuentes y el logo de tu marca' })).toBeInTheDocument();
+    // No promise that the clips come out with it: the kit is stored, not applied yet.
+    expect(screen.getByText(/Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips\./)).toBeInTheDocument();
+    expect(screen.queryByText(/salgan con tu marca/)).toBeNull();
     expect(screen.getByRole('link', { name: 'Nuevo brand kit' })).toHaveAttribute('href', '/brand-kits/nuevo');
     expect(within(screen.getByRole('list', { name: 'Qué incluye un brand kit' })).getAllByRole('listitem')).toHaveLength(4);
   });

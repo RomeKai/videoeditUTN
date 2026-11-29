@@ -340,4 +340,9 @@ describe('estilo del proyecto', () => {
     expect(value({ ...trending, trending_text: '' } as Project, 'trending')).toBe('Sin texto');
     expect(value(trending, 'camera')).toBeUndefined();
   });
+
+  it('el brand kit se muestra con su aviso: se guarda, todavía no se aplica a los clips', () => {
+    const row = describeStyle({ ...base, brand_kit_name: 'Estudio Norte' } as Project).find((item) => item.key === 'brand');
+    expect(row).toMatchObject({ value: 'Estudio Norte', note: 'Todavía no se aplica a los clips.' });
+  });
 });

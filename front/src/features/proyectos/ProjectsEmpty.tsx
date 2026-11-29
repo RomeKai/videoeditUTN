@@ -54,7 +54,8 @@ function FirstSteps() {
   const teamPlan = plan && plan.max_members <= 1 ? firstPlanWith(plans.data ?? [], (item) => item.max_members > 1) : null;
   const steps: Step[] = [
     { key: 'project', title: 'Subir tu primer video', detail: 'Un archivo o un link de YouTube.', href: '/proyectos/nuevo', done: Boolean(done?.has_project) },
-    { key: 'kit', title: 'Crear tu brand kit', detail: 'Tus colores, tu tipografía y tu logo.', href: '/brand-kits', done: Boolean(done?.has_brand_kit) },
+    // Stored with each project; no render reads the kit yet (lib/brand-kit.ts).
+    { key: 'kit', title: 'Crear tu brand kit', detail: 'Tus colores, tu tipografía y tu logo. Todavía no se aplican a los clips.', href: '/brand-kits', done: Boolean(done?.has_brand_kit) },
     { key: 'social', title: 'Conectar una red', detail: 'TikTok, Instagram o YouTube.', href: '/ajustes/redes', done: Boolean(done?.has_social_account) },
     {
       key: 'invite',

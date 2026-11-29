@@ -106,12 +106,12 @@ Este es el contrato de integración entre el frontend (`front/`) y el backend Dj
 | POST | `/api/v1/projects/` | Crea un proyecto desde un archivo (multipart) o un link, reserva los tokens y arranca la ingesta. | ✅ existe | C1 |
 | POST | `/api/v1/projects/from-prompt/` | Igual que crear, más `prompt`: la IA arma la configuración al iniciar la ingesta (queda en `metadata.pte`). | ✅ existe | C1 |
 | GET | `/api/v1/projects/:id/` | Detalle del proyecto con el estado del pipeline, la metadata, la transcripción y sus clips. | ⚠️ existe en parte | D1, D1e, D1f, D3, D4, D5 |
-| PATCH | `/api/v1/projects/:id/` | Renombra el proyecto. | ✅ existe | B2, D1 |
+| PATCH | `/api/v1/projects/:id/` | Renombra el proyecto o cambia su brand kit. Gratis: no renderiza ni reserva nada. | ✅ existe | B2, D1, D5 |
 | DELETE | `/api/v1/projects/:id/` | Borra el proyecto con su video, sus clips y sus publicaciones programadas. No devuelve lo cobrado. | ✅ existe | B2, D1, D4 (diálogo) |
 | GET | `/api/v1/projects/:id/paper-edit-data/` | Datos de la revisión: video proxy, transcripción, clips sugeridos y metadata. | ✅ existe | D2 |
 | POST | `/api/v1/projects/:id/approve-paper-edit/` | Aprueba los segmentos elegidos, reserva el costo del render y lo despacha. | ✅ existe | D2 |
 | POST | `/api/v1/projects/:id/redispatch/` | Vuelve a despachar el pipeline de un proyecto que falló, desde la última etapa terminada. Si lo que falta se había devuelto, lo reserva de nuevo por el mismo monto. | ✅ existe | D1 |
-| POST | `/api/v1/projects/:id/rerender/` | Renderiza todos los clips de nuevo con otro estilo (layout, subtítulos, brand kit). Cobra el render. | ✅ existe | D1, D4, D5 |
+| POST | `/api/v1/projects/:id/rerender/` | Renderiza todos los clips de nuevo con otro estilo (layout, subtítulos). Cobra el render. | ✅ existe | D1, D4, D5 |
 | GET | `/api/v1/projects/:id/activity/` | Quién hizo qué en el proyecto y sus movimientos de tokens, del más nuevo al más viejo. | ✅ existe | D1f |
 | POST | `/api/v1/projects/:id/clips/download/` | Arma un .zip con los clips listos (todos, o los de `clip_ids`) y devuelve la URL temporal. | ✅ existe | D3 |
 | GET | `/api/v1/clips/:id/` | Un clip con sus datos, sus capas y dónde está publicado. | ✅ existe | D4, E1 |
@@ -819,18 +819,18 @@ Detalle del proyecto con el estado del pipeline, la metadata, la transcripción 
 
 #### `PATCH /api/v1/projects/:id/`
 
-Renombra el proyecto.
+Renombra el proyecto o cambia su brand kit. Gratis: no renderiza ni reserva nada.
 
 | | |
 |---|---|
 | Id | `projects.update` |
 | Backend | ✅ existe · `back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update` |
-| Nota | El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title`, así que no debería ver el 409 ni ese 400. |
+| Nota | El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver el 409 ni ese 400 del video. El brand kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: cambiarlo no vuelve a renderizar nada. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido | UpdateProjectRequest |
 | Respuesta 200 | Project |
-| Errores | **400** Título vacío. O el pedido trae `source_file` o `video_url`: el video de un proyecto no se cambia (se cobró al crear), con cualquier tipo de proyecto. 400 en ese campo: «El video de un proyecto no se puede cambiar. Creá un proyecto nuevo.»<br>**403** El rol no puede editar (Lector).<br>**409** El proyecto se está renderizando y el pedido cambia algo más que `title` (ProjectRenderingError). El cuerpo trae solo `{ detail }`; el código `project_rendering` no llega. Renombrar siempre se puede. |
-| Pantallas | B2, D1 |
+| Errores | **400** Título vacío, o un `brand_kit` que no es de este workspace (400 en `brand_kit`, como al crear). O el pedido trae `source_file` o `video_url`: el video de un proyecto no se cambia (se cobró al crear), con cualquier tipo de proyecto. 400 en ese campo: «El video de un proyecto no se puede cambiar. Creá un proyecto nuevo.»<br>**403** El rol no puede editar (Lector).<br>**409** El proyecto se está renderizando y el pedido cambia algo que el render lee, más que `title` y `brand_kit` (ProjectRenderingError, `CHANGES_WHILE_RENDERING`). El cuerpo trae solo `{ detail }`; el código `project_rendering` no llega. Renombrar y cambiar el brand kit siempre se puede. |
+| Pantallas | B2, D1, D5 |
 
 #### `DELETE /api/v1/projects/:id/`
 
@@ -890,17 +890,17 @@ Vuelve a despachar el pipeline de un proyecto que falló, desde la última etapa
 
 #### `POST /api/v1/projects/:id/rerender/`
 
-Renderiza todos los clips de nuevo con otro estilo (layout, subtítulos, brand kit). Cobra el render.
+Renderiza todos los clips de nuevo con otro estilo (layout, subtítulos). Cobra el render.
 
 | | |
 |---|---|
 | Id | `projects.rerender` |
 | Backend | ✅ existe · `back/apps/videos/views_clips.py · ProjectRerenderView` |
-| Nota | Un video completo es su único clip; en un proyecto de clips, los que se entregaron o fallaron y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión). Reserva `render_cost` de la suma de sus segundos y guarda el estilo en la misma transacción. `render_resolution` no cambia (se cobró al crear). Se cobra lo entregado (CLIP_RENDER). |
+| Nota | Un video completo es su único clip; en un proyecto de clips, los que se entregaron o fallaron y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión). Reserva `render_cost` de la suma de sus segundos y guarda el estilo en la misma transacción. `render_resolution` no cambia (se cobró al crear). Se cobra lo entregado (CLIP_RENDER). `brand_kit` junto con otro cambio se guarda con el estilo y no cambia el costo: el precio sale de los segundos y la resolución. La web no lo manda: el brand kit se cambia aparte, gratis. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido | RerenderRequest |
 | Respuesta 202 | PaidActionResponse |
-| Errores | **400** Un campo del estilo inválido (por campo, como el PATCH del proyecto), o un clip más largo de lo que un render termina.<br>**402** Saldo insuficiente: `{ error, required }`. La UI abre D2.<br>**403** El plan no permite la resolución o la suma de segundos (`code: "resolution"` / `"duration"`). La UI abre D3.<br>**409** `{ error, code }`: el proyecto está procesando o renderizando (`project_processing`, `project_rendering`, `clip_rendering`), espera la revisión (`awaiting_approval`), tiene un render sin liquidar (`render_unsettled`), un clip con publicaciones pendientes (`posts_pending`) o no tiene clips (`no_clips`). |
+| Errores | **400** Un campo del estilo inválido (por campo, como el PATCH del proyecto), o un clip más largo de lo que un render termina.<br>**400** `{ error, code: "brand_kit_not_rendered" }`: el pedido trae `brand_kit` y nada de lo que el render lee cambia. El brand kit todavía no se aplica a los clips: no se reserva nada y no se guarda; se cambia gratis con `PATCH projects/:id/`.<br>**402** Saldo insuficiente: `{ error, required }`. La UI abre D2.<br>**403** El plan no permite la resolución o la suma de segundos (`code: "resolution"` / `"duration"`). La UI abre D3.<br>**409** `{ error, code }`: el proyecto está procesando o renderizando (`project_processing`, `project_rendering`, `clip_rendering`), espera la revisión (`awaiting_approval`), tiene un render sin liquidar (`render_unsettled`), un clip con publicaciones pendientes (`posts_pending`) o no tiene clips (`no_clips`). |
 | Pantallas | D1, D4, D5 |
 
 #### `GET /api/v1/projects/:id/activity/`
@@ -1060,7 +1060,7 @@ Brand kits del workspace.
 |---|---|
 | Id | `brandKits.list` |
 | Backend | ✅ existe · `back/apps/videos/views.py · BrandKitViewSet.list + BrandKitSerializer` |
-| Nota | Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. |
+| Nota | Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. Ningún render, layout ni subtítulo lee el kit de un proyecto todavía: se guarda con el proyecto, elegirlo o cambiarlo es gratis (`projects.update`) y cada pantalla que lo elige o lo muestra lo avisa (`lib/brand-kit.ts`). |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 200 | BrandKit[] |
 | Pantallas | F1, C1, B2, D5 |
@@ -2396,6 +2396,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | Campo | Tipo |
 |---|---|
 | `title` (opcional) | string |
+| `brand_kit` (opcional) | Id \\| null |
 
 **UploadTooLargeBody**
 

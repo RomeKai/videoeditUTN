@@ -466,7 +466,11 @@ export const CreateFromPromptResponse = CreateProjectResponse.extend({
 export const RedispatchResponse = Project.extend({ cost_details: CostDetails.optional() });
 export type RedispatchResponse = z.infer<typeof RedispatchResponse>;
 
-export const UpdateProjectRequest = z.object({ title: z.string().min(1).max(255) }).partial();
+/**
+ * Body of `PATCH projects/{id}/` as the web app sends it: the title, or the brand kit (free: no render reads it
+ * yet, so changing it never renders nor reserves). `brand_kit` is a kit of the active workspace, or null for none.
+ */
+export const UpdateProjectRequest = z.object({ title: z.string().min(1).max(255), brand_kit: Id.nullable() }).partial();
 
 export const PaperEditData = z.object({
   project_id: Id,
@@ -542,7 +546,11 @@ export const ActivityItem = z.object({
 });
 export type ActivityItem = z.infer<typeof ActivityItem>;
 
-/** New style for "Renderizar todo de nuevo" / "Volver a renderizar con otro estilo". */
+/**
+ * New style for "Renderizar todo de nuevo" / "Volver a renderizar con otro estilo". `brand_kit` is saved with the
+ * style and never changes the price; sent with nothing else that changes, it is a 400 `brand_kit_not_rendered`:
+ * no render reads the kit yet, and the project's PATCH changes it for free.
+ */
 export const RerenderRequest = z
   .object({
     editing_style: EditingStyle,
@@ -677,26 +685,26 @@ export const updateProject = defineEndpoint({
   id: 'projects.update',
   method: 'PATCH',
   path: '/api/v1/projects/:id/',
-  summary: 'Renombra el proyecto.',
+  summary: 'Renombra el proyecto o cambia su brand kit. Gratis: no renderiza ni reserva nada.',
   request: UpdateProjectRequest,
   response: Project,
   errors: [
     {
       status: 400,
-      when: 'Título vacío. O el pedido trae `source_file` o `video_url`: el video de un proyecto no se cambia (se cobró al crear), con cualquier tipo de proyecto. 400 en ese campo: «El video de un proyecto no se puede cambiar. Creá un proyecto nuevo.»',
+      when: 'Título vacío, o un `brand_kit` que no es de este workspace (400 en `brand_kit`, como al crear). O el pedido trae `source_file` o `video_url`: el video de un proyecto no se cambia (se cobró al crear), con cualquier tipo de proyecto. 400 en ese campo: «El video de un proyecto no se puede cambiar. Creá un proyecto nuevo.»',
     },
     { status: 403, when: 'El rol no puede editar (Lector).' },
     {
       status: 409,
-      when: 'El proyecto se está renderizando y el pedido cambia algo más que `title` (ProjectRenderingError). El cuerpo trae solo `{ detail }`; el código `project_rendering` no llega. Renombrar siempre se puede.',
+      when: 'El proyecto se está renderizando y el pedido cambia algo que el render lee, más que `title` y `brand_kit` (ProjectRenderingError, `CHANGES_WHILE_RENDERING`). El cuerpo trae solo `{ detail }`; el código `project_rendering` no llega. Renombrar y cambiar el brand kit siempre se puede.',
     },
   ],
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update',
-    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title`, así que no debería ver el 409 ni ese 400.',
+    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver el 409 ni ese 400 del video. El brand kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: cambiarlo no vuelve a renderizar nada.',
   },
-  screens: ['B2', 'D1'],
+  screens: ['B2', 'D1', 'D5'],
 });
 
 export const deleteProject = defineEndpoint({
@@ -783,12 +791,16 @@ export const rerenderProject = defineEndpoint({
   id: 'projects.rerender',
   method: 'POST',
   path: '/api/v1/projects/:id/rerender/',
-  summary: 'Renderiza todos los clips de nuevo con otro estilo (layout, subtítulos, brand kit). Cobra el render.',
+  summary: 'Renderiza todos los clips de nuevo con otro estilo (layout, subtítulos). Cobra el render.',
   request: RerenderRequest,
   response: PaidActionResponse,
   successStatus: 202,
   errors: [
     { status: 400, when: 'Un campo del estilo inválido (por campo, como el PATCH del proyecto), o un clip más largo de lo que un render termina.' },
+    {
+      status: 400,
+      when: '`{ error, code: "brand_kit_not_rendered" }`: el pedido trae `brand_kit` y nada de lo que el render lee cambia. El brand kit todavía no se aplica a los clips: no se reserva nada y no se guarda; se cambia gratis con `PATCH projects/:id/`.',
+    },
     { status: 402, when: 'Saldo insuficiente: `{ error, required }`. La UI abre D2.' },
     { status: 403, when: 'El plan no permite la resolución o la suma de segundos (`code: "resolution"` / `"duration"`). La UI abre D3.' },
     {
@@ -799,7 +811,7 @@ export const rerenderProject = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views_clips.py · ProjectRerenderView',
-    note: 'Un video completo es su único clip; en un proyecto de clips, los que se entregaron o fallaron y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión). Reserva `render_cost` de la suma de sus segundos y guarda el estilo en la misma transacción. `render_resolution` no cambia (se cobró al crear). Se cobra lo entregado (CLIP_RENDER).',
+    note: 'Un video completo es su único clip; en un proyecto de clips, los que se entregaron o fallaron y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión). Reserva `render_cost` de la suma de sus segundos y guarda el estilo en la misma transacción. `render_resolution` no cambia (se cobró al crear). Se cobra lo entregado (CLIP_RENDER). `brand_kit` junto con otro cambio se guarda con el estilo y no cambia el costo: el precio sale de los segundos y la resolución. La web no lo manda: el brand kit se cambia aparte, gratis.',
   },
   screens: ['D1', 'D4', 'D5'],
 });

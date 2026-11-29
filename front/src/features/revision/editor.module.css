@@ -117,6 +117,12 @@
   gap: 6px;
   flex-wrap: wrap;
 }
+.styleNote {
+  flex-basis: 100%;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-subtle);
+}
 .swatch {
   width: 10px;
   height: 10px;
