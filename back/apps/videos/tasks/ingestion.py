@@ -449,6 +449,7 @@ def _generate_proxy(project, source_path, user_id):
         os.path.dirname(source_path), f"proxy_{project.id}_{uuid.uuid4().hex[:8]}.mp4"
     )
     started = time.monotonic()
+    proxy_r2_key = None
     try:
         FFmpegManager.generate_web_proxy(source_path, proxy_local_path)
         proxy_r2_key = CloudflareR2Manager.upload_video(proxy_local_path, user_id, str(project.id))
@@ -465,7 +466,10 @@ def _generate_proxy(project, source_path, user_id):
             project.id, type(proxy_exc).__name__,
         )
     finally:
-        FFmpegManager.cleanup_local_file(proxy_local_path)
+        # With local storage (USE_R2=False) upload_video keeps a file outside a temp folder where
+        # it is and answers its own path: that file is the proxy the review screen plays now.
+        if proxy_r2_key != proxy_local_path:
+            FFmpegManager.cleanup_local_file(proxy_local_path)
 
 
 @celery_app.task(name='apps.videos.tasks.generate_proxy_task', ignore_result=True)
