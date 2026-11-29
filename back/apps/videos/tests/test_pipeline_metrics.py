@@ -2,6 +2,7 @@
 INFRA-02 · Duración por etapa guardada y métricas del pipeline (servicio, comando y API).
 """
 import json
+import os
 from datetime import timedelta
 from io import StringIO
 from unittest.mock import patch
@@ -77,6 +78,37 @@ def test_the_proxy_duration_is_stored(workspace, user):
         ingestion._generate_proxy(project, project.source_file.path, "u")
     project.refresh_from_db()
     assert project.metadata["stage_durations"]["proxy"] >= 0
+
+
+@pytest.mark.parametrize("stored, removed", [
+    ("videos/u/p/proxy.mp4", True),  # R2 (or a temp file copied to storage): the local copy goes
+    (None, False),                   # local storage answered the proxy's own path: it is the proxy
+])
+def test_the_local_proxy_is_removed_only_when_storage_keeps_another_file(workspace, user, stored, removed):
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    project = make_project(workspace, user)
+    project.source_file = SimpleUploadedFile("s.mp4", b"x")
+    project.save()
+    with patch("apps.videos.utils.ffmpeg_utils.FFmpegManager.generate_web_proxy"), \
+            patch("apps.videos.services.storage_service.CloudflareR2Manager.upload_video",
+                  side_effect=lambda path, *args, **kwargs: stored or path), \
+            patch("apps.videos.utils.ffmpeg_utils.FFmpegManager.cleanup_local_file") as cleanup:
+        ingestion._generate_proxy(project, project.source_file.path, "u")
+    project.refresh_from_db()
+    assert cleanup.called is removed
+    if stored:
+        assert project.proxy_r2_key == stored
+    else:
+        assert os.path.basename(project.proxy_r2_key).startswith(f"proxy_{project.id}_")
+
+
+def test_a_proxy_that_fails_never_leaves_its_local_file(workspace, user):
+    project = make_project(workspace, user)
+    with patch("apps.videos.utils.ffmpeg_utils.FFmpegManager.generate_web_proxy", side_effect=RuntimeError), \
+            patch("apps.videos.utils.ffmpeg_utils.FFmpegManager.cleanup_local_file") as cleanup:
+        ingestion._generate_proxy(project, "/tmp/source.mp4", "u")
+    cleanup.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
