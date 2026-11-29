@@ -14,7 +14,7 @@ from django.core.files import File
 from apps.videos.models import AIUsageRecord, VideoProject, VideoClip
 from apps.payments.models import Transaction
 from apps.notifications.services import (
-    notify_clip_render_finished, notify_project_failed, notify_render_finished,
+    notify_clip_render_finished, notify_project_failed, notify_render_finished, notify_render_stopped,
 )
 from moviepy import VideoFileClip, concatenate_videoclips
 from apps.videos.services.selection_engine import GeminiFlashStrategy, SelectionEngine
@@ -98,7 +98,9 @@ def finalize_project_render(project_id):
     The call that closes it tells the workspace (the bell and its email): the
     render of the project, how it ended (one that gave nothing and was
     returned whole says so, never that it finished); the render of one clip
-    (its editor, a retry), only when it gave nothing and was returned.
+    (its editor, a retry), only when it gave nothing and was returned; a
+    render someone stopped (views_clips.ProjectRenderStopView), only when the
+    clips that were already rendering left something.
     """
     from apps.videos.tasks.ingestion import (
         RENDER_SCOPE_CLIP, _restore_rerendered_clips, _settle_clip_render_reservations,
@@ -114,7 +116,11 @@ def finalize_project_render(project_id):
     _settle_clip_render_reservations(project_id)
     if stage:
         outcome = closed.get('outcome') or {}
-        if outcome.get('scope') == RENDER_SCOPE_CLIP:
+        if outcome.get('stopped'):
+            # Someone stopped it (projects/{id}/render/stop/): never «terminó
+            # el render» nor «no se pudo renderizar» for clips nobody rendered.
+            notify_render_stopped(project_id, outcome)
+        elif outcome.get('scope') == RENDER_SCOPE_CLIP:
             # The render of one clip is not the project's: the bell only says
             # when it gave nothing (notifications.notify_clip_render_finished).
             notify_clip_render_finished(project_id, outcome['reservation'])

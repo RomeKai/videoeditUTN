@@ -28,6 +28,10 @@ export interface PlanLimitInput {
   detail?: ReactNode;
   /** "Cambiar opciones": goes back to the form with the field marked. */
   onChangeOptions?: () => void;
+  /** Title when the one of `kind` talks about something else (a rerender is not «este video»). */
+  title?: string;
+  /** Name of the secondary button where there are no options to go back to («Cerrar»). «Cambiar opciones» when absent. */
+  dismissLabel?: string;
 }
 
 export interface BillingDialogs {
@@ -173,7 +177,7 @@ function PlanLimitDialog({ input, onClose }: { input: PlanLimitInput | null; onC
       onClose={onClose}
       role="alertdialog"
       icon="lock"
-      title={LIMIT_TITLE[kind]}
+      title={input?.title ?? LIMIT_TITLE[kind]}
       description={
         input?.detail ??
         (current
@@ -193,7 +197,7 @@ function PlanLimitDialog({ input, onClose }: { input: PlanLimitInput | null; onC
               input?.onChangeOptions?.();
             }}
           >
-            Cambiar opciones
+            {input?.dismissLabel ?? 'Cambiar opciones'}
           </Button>
           <Button variant="primary" href="/uso/planes" onClick={onClose} data-autofocus>
             Ver planes

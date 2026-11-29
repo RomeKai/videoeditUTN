@@ -11,7 +11,7 @@ import { RESOLUTION_PIXELS, clipDuration, describeClip, ratioLabel, subtitlesSum
 import { useCurrentProject } from './project-context';
 import { ProjectBrandKitDialog } from './ProjectBrandKitDialog';
 import shell from './ProjectShell.module.css';
-import { RerenderDialog, useRerenderEstimate } from './RerenderDialog';
+import { RerenderDialog, rerenderPostsBlock, useRerenderEstimate } from './RerenderDialog';
 import styles from './ResultScreen.module.css';
 import { recreateHref, usePublish } from './useClipActions';
 
@@ -151,6 +151,7 @@ export function ResultScreen({ projectId }: { projectId: string }) {
                 duration={duration}
                 captionColor={project.add_subtitles ? project.subtitle_color : undefined}
                 label={`Reproductor: ${project.title}`}
+                fullscreen
               />
             </div>
           ) : (
@@ -276,7 +277,7 @@ export function ResultScreen({ projectId }: { projectId: string }) {
                 description="Te mostramos el costo antes de confirmar."
                 onClick={() => setRerendering(true)}
                 aside={estimate ? <Tokens value={estimate.total} className={styles.actionCost} /> : null}
-                disabledReason={display.group === 'rendering' ? notReady : allowed('project.review')}
+                disabledReason={display.group === 'rendering' ? notReady : (allowed('project.review') ?? rerenderPostsBlock(project))}
               />
             </div>
           </Card>

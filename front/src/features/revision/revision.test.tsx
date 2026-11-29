@@ -98,6 +98,12 @@ describe('D2 · Revisión de clips', () => {
     expect(screen.getByRole('button', { name: 'Renderizar 5 clips' })).toBeEnabled();
   });
 
+  it('el reproductor de la revisión se puede ampliar a pantalla completa', async () => {
+    renderScreen(<ReviewScreen projectId={REVIEW} />);
+    const player = await screen.findByRole('group', { name: /^Reproductor: / });
+    expect(within(player).getByRole('button', { name: 'Pantalla completa' })).toBeInTheDocument();
+  });
+
   it('al abrir, el reproductor está en el inicio del clip elegido y el contador lo dice (tiempos del video completo)', async () => {
     renderScreen(<ReviewScreen projectId={REVIEW} />);
     const player = await screen.findByRole('group', { name: /^Reproductor:/ });
@@ -614,6 +620,64 @@ describe('D4 · Editor de clip', () => {
     expect([stored()?.status, stored()?.render_queued]).toEqual(['draft', true]);
   });
 
+  it('«Cambiar formato y estilo» abre el render de todo el proyecto con otro formato, con su costo', async () => {
+    const user = userEvent.setup();
+    const bodies: unknown[] = [];
+    server.events.on('request:start', ({ request }) => {
+      if (request.method === 'POST' && /\/rerender\/$/.test(new URL(request.url).pathname)) void request.clone().json().then((body) => bodies.push(body));
+    });
+    // A clip with a scheduled post is not rendered again (409 `posts_pending`): here they all went out already.
+    editDb((db) => {
+      for (const post of db.posts) if (post.status !== 'PUBLISHED' && post.status !== 'FAILED') post.status = 'PUBLISHED';
+    });
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    await user.click(await screen.findByRole('button', { name: 'Cambiar formato y estilo' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Renderizar todo de nuevo' });
+    expect(dialog).toHaveTextContent('el formato y el estilo son del proyecto, no de un clip');
+    const current = project(READY)?.aspect_ratio;
+    const next = current === '1:1' ? '16:9 Horizontal' : '1:1 Cuadrado';
+    await user.click(within(dialog).getByRole('button', { name: next }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Ver el costo' })).toBeEnabled());
+    await user.click(within(dialog).getByRole('button', { name: 'Ver el costo' }));
+    const cost = await screen.findByRole('dialog', { name: 'Renderizar todo de nuevo' });
+    await user.click(within(cost).getByRole('button', { name: 'Renderizar' }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ aspect_ratio: next.split(' ')[0] });
+    await waitFor(() => expect([project(READY)?.aspect_ratio, project(READY)?.status]).toEqual([next.split(' ')[0], 'rendering']));
+    server.events.removeAllListeners();
+  });
+
+  it('con publicaciones programadas (el escenario tal cual) «Cambiar formato y estilo» no abre nada: dice cuáles frenan', async () => {
+    const user = userEvent.setup();
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const button = await screen.findByRole('button', { name: 'Cambiar formato y estilo' });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    await user.hover(button);
+    expect(await screen.findByText(/^Hay publicaciones programadas de «.+» \(y \d+ más\): cancelalas o esperá a que salgan antes de cambiar el formato\.$/)).toBeInTheDocument();
+    await user.click(button);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('con un recorte sin guardar pide guardarlo o descartarlo antes: el render pago no lo incluiría', async () => {
+    const user = userEvent.setup();
+    editDb((db) => {
+      for (const post of db.posts) if (post.status !== 'PUBLISHED' && post.status !== 'FAILED') post.status = 'PUBLISHED';
+    });
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const button = await screen.findByRole('button', { name: 'Cambiar formato y estilo' });
+    expect(button).not.toHaveAttribute('aria-disabled', 'true');
+    await user.click(screen.getByRole('button', { name: 'Mover el inicio 0,5 segundos antes' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cambiar formato y estilo' })).toHaveAttribute('aria-disabled', 'true'));
+    await user.hover(screen.getByRole('button', { name: 'Cambiar formato y estilo' }));
+    expect(await screen.findByText('Guardá o descartá el recorte antes de cambiar el formato')).toBeInTheDocument();
+  });
+
+  it('en un proyecto en revisión todavía no hay nada que volver a renderizar: el botón lo dice', async () => {
+    renderScreen(<ClipEditorScreen projectId={REVIEW} clipId={clipOf(3, 1)} />);
+    const button = await screen.findByRole('button', { name: 'Cambiar formato y estilo' });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+  });
+
   it('cambiar solo el título se guarda sin renderizar ni cobrar', async () => {
     const user = userEvent.setup();
     const balance = loadDb().wallets[0]?.available_balance;
@@ -725,6 +789,62 @@ describe('D4 · Editor de clip', () => {
     renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
     const player = await screen.findByRole('group', { name: /^Reproductor: / });
     await waitFor(() => expect(player.querySelector('video')).toHaveAttribute('src', 'https://media.test/videos/clip.mp4?X-Amz-Expires=3600'));
+  });
+
+  it('el render que ya existe se mira directo, sin pedir una vista previa, y se puede ampliar; con el recorte cambiado avisa que es el render anterior', async () => {
+    const user = userEvent.setup();
+    const asked: string[] = [];
+    server.events.on('request:start', ({ request }) => {
+      if (request.url.includes('/preview/')) asked.push(`${request.method} ${new URL(request.url).pathname}`);
+    });
+    editDb((db) => {
+      const clip = db.projects.find((entry) => entry.id === READY)?.clips.find((entry) => entry.id === CLIP);
+      if (!clip) throw new Error('falta el clip');
+      clip.preview_url = 'https://media.test/videos/clip.mp4?X-Amz-Signature=1';
+    });
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const player = await screen.findByRole('group', { name: /^Reproductor: / });
+    await waitFor(() => expect(player.querySelector('video')).toHaveAttribute('src', 'https://media.test/videos/clip.mp4?X-Amz-Signature=1'));
+    expect(within(player).getByRole('button', { name: 'Pantalla completa' })).toBeInTheDocument();
+    expect(within(player).getByText(/^Render actual/)).toBeInTheDocument();
+    expect(screen.getByRole('note')).toHaveTextContent('Estás viendo el render actual.');
+    expect(asked).toEqual([]);
+    // The cut changed: the file on screen is still the old render, and the editor says so and offers the free preview.
+    await user.click(screen.getByRole('button', { name: 'Mover el inicio 0,5 segundos antes' }));
+    expect(screen.getByRole('note')).toHaveTextContent('Estás viendo el render actual. El recorte nuevo se ve cuando termina el render.');
+    expect(screen.getByRole('button', { name: 'Guardar y ver vista previa' })).toBeInTheDocument();
+    expect(asked).toEqual([]);
+    server.events.removeAllListeners();
+  });
+
+  it('con el enlace del render vencido lee el clip de nuevo una sola vez; si el enlace nuevo tampoco anda, lo dice y ofrece «Reintentar»', async () => {
+    const user = userEvent.setup();
+    const setUrl = (url: string) =>
+      editDb((db) => {
+        const clip = db.projects.find((entry) => entry.id === READY)?.clips.find((entry) => entry.id === CLIP);
+        if (!clip) throw new Error('falta el clip');
+        clip.preview_url = url;
+      });
+    setUrl('https://media.test/videos/clip.mp4?X-Amz-Signature=1');
+    renderScreen(<ClipEditorScreen projectId={READY} clipId={CLIP} />);
+    const video = () => screen.getByRole('group', { name: /^Reproductor: / }).querySelector('video');
+    await waitFor(() => expect(video()).toHaveAttribute('src', 'https://media.test/videos/clip.mp4?X-Amz-Signature=1'));
+    let reads = 0;
+    server.events.on('request:start', ({ request }) => {
+      if (request.method === 'GET' && new URL(request.url).pathname.endsWith(`/clips/${CLIP}/`)) reads += 1;
+    });
+    setUrl('https://media.test/videos/clip.mp4?X-Amz-Signature=2');
+    fireEvent.error(video() as HTMLVideoElement);
+    await waitFor(() => expect(video()).toHaveAttribute('src', 'https://media.test/videos/clip.mp4?X-Amz-Signature=2'));
+    expect(reads).toBe(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.error(video() as HTMLVideoElement);
+    expect(await screen.findByRole('alert')).toHaveTextContent('No pudimos reproducir el render');
+    expect(reads).toBe(1);
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(reads).toBe(2);
+    server.events.removeAllListeners();
   });
 
   it('sin preview_url (null) el reproductor se queda con el dibujo y no arma un video', async () => {

@@ -78,9 +78,9 @@ describe('E1 · Publicar', () => {
 
     fireEvent.change(privacy, { target: { value: 'PUBLIC_TO_EVERYONE' } });
     expect(within(panel).getByRole('tab', { name: /TikTok/ })).toHaveTextContent('Listo');
-    expect(publishButton()).toBeEnabled();
     // The suggested text is on screen: what goes out is what the panel showed.
     expect(await within(panel).findByText('Sugerido por IA')).toBeInTheDocument();
+    await waitFor(() => expect(publishButton()).toBeEnabled());
     fireEvent.click(publishButton());
 
     await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
@@ -210,8 +210,11 @@ describe('E1 · Publicar', () => {
     typeAndErase(panel);
     fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
     const { sent, stop } = patches();
-    fireEvent.click(publishButton());
+    // The button waits for the draft; it arrives with its AI text still on its way.
+    expect(publishButton()).toBeDisabled();
     hold.release();
+    await waitFor(() => expect(publishButton()).toBeEnabled());
+    fireEvent.click(publishButton());
     await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
     stop();
     expect(sent).toHaveLength(1);
@@ -248,30 +251,91 @@ describe('E1 · Publicar', () => {
   it.each([
     ['sin escribir nada', false],
     ['después de escribir y borrar', true],
-  ])('«Publicar» %s antes de que llegue un borrador con texto reusado no manda un texto que la pantalla no mostró: lo muestra y pide tocar de nuevo (revisión de #223)', async (_case, erase) => {
+  ])('mientras el borrador con texto reusado está en camino, %s, el botón espera («Preparando el texto sugerido…»): sale el texto que se mostró, con un solo toque', async (_case, erase) => {
     const hold = holdDraftCreation();
     const { panel, onClose } = await openPanel([CLIPS.first], undefined, ['TIKTOK']);
     await waitFor(() => expect(hold.asked).toBe(true));
     if (erase) typeAndErase(panel);
     fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
     expect((within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value).toBe('');
+    // Everything the network asks for is there, and still the button waits: the text is about to show.
+    expect(within(panel).getByRole('tab', { name: /TikTok/ })).toHaveTextContent('Listo');
+    expect(publishButton()).toBeDisabled();
+    expect(publishButton()).toHaveAccessibleDescription('Preparando el texto sugerido…');
     const { sent, stop } = patches();
     fireEvent.click(publishButton());
     hold.release();
 
-    expect(await screen.findByText('Llegó el texto sugerido: revisalo y tocá Publicar de nuevo.')).toBeInTheDocument();
-    expect(onClose).not.toHaveBeenCalled();
-    expect(sent).toEqual([]);
-    expect(postsOf(CLIPS.first, 'DRAFT').filter((post) => post.platform === 'TIKTOK')).toHaveLength(1);
-    await waitFor(() => expect((within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value).not.toBe(''));
-    const shown = (within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value;
-
     await waitFor(() => expect(publishButton()).toBeEnabled());
+    expect(within(panel).queryByText('Preparando el texto sugerido…')).toBeNull();
+    const shown = (within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value;
+    expect(shown).not.toBe('');
+    expect(within(panel).getByText('Sugerido por IA')).toBeInTheDocument();
+    // Nothing went out, and nobody was told to press again.
+    expect(sent).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Llegó el texto sugerido/)).toBeNull();
+
     fireEvent.click(publishButton());
     await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
     stop();
     expect(sent).toHaveLength(1);
     expect(sent[0]?.caption).toBe(shown);
+  });
+
+  it('programar dos clips en dos redes apenas abre el panel: el botón espera los borradores y un solo toque programa las cuatro', async () => {
+    const hold = holdDraftCreation();
+    const { panel, onClose } = await openPanel([CLIPS.first, CLIPS.third]);
+    await waitFor(() => expect(hold.asked).toBe(true));
+    fireEvent.click(whenButton('Programar'));
+    fireEvent.change(within(panel).getByLabelText('Quién puede ver estos videos'), { target: { value: 'SELF_ONLY' } });
+    for (const name of [/TikTok/, /Instagram Reels/]) expect(within(panel).getByRole('tab', { name })).toHaveTextContent('Listo');
+    // The first clip's draft comes back with a text the screen does not show yet: pressing now would not schedule anything.
+    expect(publishButton('Programar')).toBeDisabled();
+    expect(within(panel).getByText('Preparando el texto sugerido…')).toBeInTheDocument();
+    hold.release();
+
+    await waitFor(() => expect(publishButton('Programar')).toBeEnabled());
+    expect(within(panel).getAllByText(/^Subimos a 3\.000 metros/).length).toBeGreaterThan(0);
+    fireEvent.click(publishButton('Programar'));
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
+    expect(screen.queryByText(/Llegó el texto sugerido/)).toBeNull();
+    expect(await screen.findByText('4 publicaciones programadas en TikTok e Instagram')).toBeInTheDocument();
+    for (const clipId of [CLIPS.first, CLIPS.third]) {
+      expect(postsOf(clipId, 'DRAFT').filter((post) => post.platform === 'TIKTOK')).toEqual([]);
+    }
+  });
+
+  it('un texto que llega a la caché y todavía no se dibujó no sale: se muestra y pide tocar de nuevo, con el nombre del botón (revisión de #223)', async () => {
+    // A clip with no TikTok text yet: its draft waits for the AI's.
+    const { panel, onClose, client } = await openPanel([CLIPS.third], undefined, ['TIKTOK']);
+    expect(await within(panel).findByText('Generando texto…')).toBeInTheDocument();
+    await waitFor(() => expect(postsOf(CLIPS.third, 'DRAFT')).toHaveLength(1));
+    fireEvent.change(within(panel).getByLabelText('Quién puede ver este video'), { target: { value: 'SELF_ONLY' } });
+    fireEvent.click(whenButton('Programar'));
+    await waitFor(() => expect(publishButton('Programar')).toBeEnabled());
+
+    // The text lands and reaches the cache; the press comes before the render that would show it.
+    finishSeo();
+    const [landed] = postsOf(CLIPS.third, 'DRAFT');
+    expect(landed?.caption).toMatch(/^Lo mejor de «/);
+    const query = client.getQueryCache().findAll().find((item) => (item.state.data as { results?: Array<{ id: string }> } | undefined)?.results?.some((post) => post.id === landed?.id));
+    expect(query).toBeDefined();
+    const { sent, stop } = patches();
+    client.setQueryData(query?.queryKey ?? [], (page: { results: Array<{ id: string }> }) => ({ ...page, results: page.results.map((post) => (post.id === landed?.id ? structuredClone(landed) : post)) }));
+    fireEvent.click(publishButton('Programar'));
+
+    expect(await screen.findByText('Llegó el texto sugerido: revisalo y tocá Programar de nuevo.')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    await waitFor(() => expect((within(panel).getByLabelText('Caption') as HTMLTextAreaElement).value).toMatch(/^Lo mejor de «/));
+
+    await waitFor(() => expect(publishButton('Programar')).toBeEnabled());
+    fireEvent.click(publishButton('Programar'));
+    await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 20_000 });
+    stop();
+    expect(sent).toHaveLength(1);
+    expect(String(sent[0]?.caption)).toMatch(/^Lo mejor de «/);
   });
 
   it.each([

@@ -384,6 +384,13 @@ export const Project = z.object({
    * still at the stage that failed). Null when it is not retrying. Optional for older backends.
    */
   retry: ProjectRetry.nullable().optional(),
+  /**
+   * What `POST /projects/{id}/rerender/` would render now, by the rule of the view (project_summary.rerender_clips):
+   * every clip of a whole video; in a clips project, the delivered and the failed ones and the drafts a render
+   * paid for and never delivered (their `render_queued` is false once the project ended), never a suggestion.
+   * `seconds` is what the view prices. Only in the detail. Optional for backends from before it existed.
+   */
+  rerender: z.object({ clip_ids: z.array(Id), seconds: z.number().nonnegative() }).optional(),
   /** Proposed, not sent yet: source duration in seconds, whatever the origin (today it is spread over metadata). */
   duration_seconds: z.number().nullable().optional(),
 });
@@ -391,10 +398,10 @@ export type Project = z.infer<typeof Project>;
 
 /**
  * A row of the projects list (VideoProjectListSerializer): the project without the transcript (`transcript_data`
- * and `metadata.full_text`) and without `ai_rationale_log`. Only the project's own screens read them, from
+ * and `metadata.full_text`), without `ai_rationale_log` and without `rerender`. Only the project's own screens read them, from
  * `GET /projects/:id/`; with a long video they are most of the weight of a project.
  */
-export const ProjectListItem = Project.omit({ transcript_data: true, ai_rationale_log: true });
+export const ProjectListItem = Project.omit({ transcript_data: true, ai_rationale_log: true, rerender: true });
 export type ProjectListItem = z.infer<typeof ProjectListItem>;
 
 /** Filter of the projects list (map B2). */
@@ -615,6 +622,22 @@ export const PaidActionResponse = z.object({
   transaction_id: Id,
 });
 
+/** `POST projects/:id/render/stop/`: what the stop did, and what happened to the tokens. */
+export const StopRenderResponse = z.object({
+  message: z.string(),
+  /** Clips that were still in the queue: they are not rendered and not charged. */
+  stopped: z.number().int().nonnegative(),
+  /** Clips a worker had already taken: they finish and are charged. */
+  finishing: z.number().int().nonnegative(),
+  /** Tokens already back in the balance (the render closed with this stop). */
+  refunded: Decimal,
+  /** Estimate of what comes back when the clips that are rendering finish. 0 when nothing is pending. */
+  refund_pending: Decimal,
+  /** The project's status after the stop: still `rendering` while a clip finishes. */
+  project_status: ProjectStatus,
+});
+export type StopRenderResponse = z.infer<typeof StopRenderResponse>;
+
 const paymentErrors = [
   { status: 402, when: 'Saldo insuficiente: `{ error, required }`. La UI abre el diálogo D2.' },
   { status: 403, when: 'El plan no lo permite (duración, resolución o SEO). La UI abre el diálogo D3.' },
@@ -714,7 +737,7 @@ export const getProject = defineEndpoint({
   backend: {
     status: 'partial',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.retrieve + VideoProjectSerializer',
-    note: 'Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas, más la espera hasta el próximo intento si está reintentando). `retry` mientras reintenta después de un error transitorio (`{attempt, max_attempts, next_attempt_at}`: «Reintentando (2 de 4)…»), `null` si no. Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. `render_outdated` (y `style_outdated` en cada clip) avisa que un PATCH por la API cambió el estilo sin renderizar: los clips entregados todavía tienen el anterior.',
+    note: 'Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas, más la espera hasta el próximo intento si está reintentando). `retry` mientras reintenta después de un error transitorio (`{attempt, max_attempts, next_attempt_at}`: «Reintentando (2 de 4)…»), `null` si no. Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. `rerender` (`{ clip_ids, seconds }`) dice qué renderizaría ahora `rerender/`, con la regla de la vista: la web estima el costo con eso. `render_outdated` (y `style_outdated` en cada clip) avisa que un PATCH por la API cambió el estilo sin renderizar: los clips entregados todavía tienen el anterior.',
   },
   screens: ['D1', 'D1e', 'D1f', 'D3', 'D4', 'D5'],
 });
@@ -854,6 +877,28 @@ export const rerenderProject = defineEndpoint({
   screens: ['D1', 'D4', 'D5'],
 });
 
+export const stopProjectRender = defineEndpoint({
+  id: 'projects.stopRender',
+  method: 'POST',
+  path: '/api/v1/projects/:id/render/stop/',
+  summary: 'Detiene el render en curso: los clips que todavía están en cola no se renderizan ni se cobran; los que ya se están renderizando terminan y se cobran.',
+  response: StopRenderResponse,
+  errors: [
+    { status: 403, when: 'El rol no puede renderizar (lector).' },
+    { status: 409, when: '`{ error, code: "not_rendering" }`: el proyecto no se está renderizando (ya terminó, o un segundo click después de detenerlo). La UI avisa y refresca.' },
+    {
+      status: 409,
+      when: '`{ error, code: "whole_video_first_render" }`: es el primer render de un video completo, que paga su reserva de creación junto con el procesamiento (todo o nada): no se detiene. La UI muestra el botón deshabilitado con ese motivo. Un video completo que se renderiza de nuevo sí se detiene.',
+    },
+  ],
+  backend: {
+    status: 'exists',
+    source: 'back/apps/videos/views_clips.py · ProjectRenderStopView',
+    note: 'Los clips en cola (`draft` con `render_queued`) pasan a `failed`, el estado que ningún worker toma: su mensaje, si sigue en la cola, no renderiza nada. Los que ya están `rendering` no se tocan. No hay un cobro ni una devolución nuevos: el render tiene una sola reserva, que se liquida una vez por los segundos entregados cuando no queda nada renderizando. Si no quedaba nada, se liquida en este pedido (`refunded`); si quedan clips terminando, al terminar el último (`refund_pending` es un estimado: la parte de los segundos detenidos). Un clip que ya tenía archivo (un «renderizar de nuevo») vuelve a ese archivo; uno que nunca se renderizó queda `failed` y se renderiza después con «Reintentar» o «Renderizar todo de nuevo», pagando ese render. La actividad dice «Render detenido: N clips sin renderizar. Te devolvimos X tokens.» con quien lo detuvo (en un video completo, «Render detenido: quedó el video anterior. …»); la campana no avisa de un render detenido entero.',
+  },
+  screens: ['D1', 'D3', 'D5'],
+});
+
 export const getProjectActivity = defineEndpoint({
   id: 'projects.activity',
   method: 'GET',
@@ -951,6 +996,7 @@ export const projectsEndpoints = [
   approvePaperEdit,
   redispatchProject,
   rerenderProject,
+  stopProjectRender,
   getProjectActivity,
   downloadAllClips,
 ] as const;

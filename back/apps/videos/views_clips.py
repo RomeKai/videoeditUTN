@@ -12,6 +12,9 @@ front/src/api/contracts/clips.ts and projects.ts):
   new style, the whole video of a single_edit included (D5). Paid
   (ProjectRerenderView). The brand kit alone is not a style: no render reads
   it yet, so it is a 400 and the project's PATCH saves it for free.
+- ``POST /api/v1/projects/{id}/render/stop/``: stops the render the project
+  is in (ProjectRenderStopView). The clips still in the queue leave it and
+  are never charged; the ones already rendering finish and are charged.
 - ``POST /api/v1/projects/{id}/redispatch/``: resumes a failed pipeline from
   its last finished stage (D1). Owner and admin (ProjectRedispatchView).
 
@@ -44,6 +47,7 @@ from apps.payments.services import wallet_service
 
 from .models import ClipPreview, ScheduledPost, VideoClip, VideoProject
 from .serializers import ProjectRenderingError, VideoClipSerializer, VideoProjectSerializer
+from .services.project_summary import render_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +200,7 @@ def _render_refusal(project, clips):
     return None
 
 
-def _posts_refusal(clips, before='renderizarlo de nuevo'):
+def _posts_refusal(clips, before='renderizarlo de nuevo', whole_project=False):
     """
     The 409 of a clip with a file that a post may still publish (scheduled,
     queued or uploading): its render would replace that file and delete the
@@ -209,6 +213,12 @@ def _posts_refusal(clips, before='renderizarlo de nuevo'):
     """
     with_file = [clip.pk for clip in clips if clip.s3_object_key or clip.status in _DELIVERED]
     if with_file and ScheduledPost.objects.filter(video_clip_id__in=with_file, status__in=_PENDING_POSTS).exists():
+        if whole_project:
+            # A rerender is of every clip: «este clip» would point at the one on screen.
+            return _error(409, (
+                "Hay clips con publicaciones programadas o en curso: cancelalas o esperá a que se publiquen "
+                "antes de renderizar todo de nuevo."
+            ), 'posts_pending')
         return _error(409, (
             "Este clip tiene publicaciones programadas o en curso: cancelalas o esperá a que se publiquen "
             f"antes de {before}."
@@ -445,10 +455,13 @@ def _start_paid_render(request, project_id, pick, description, style=None, whole
             clips = list(VideoClip.objects.select_for_update().filter(pk__in=ids, project_id=project_id))
             if len(clips) != len(ids):
                 raise _Refused(_error(409, "El clip ya no existe.", 'clip_gone'))
-            refusal = _render_refusal(project, clips) or _posts_refusal(clips) or _length_refusal(clips)
+            refusal = (
+                _render_refusal(project, clips) or _posts_refusal(clips, whole_project=whole_project)
+                or _length_refusal(clips)
+            )
             if refusal is not None:
                 raise _Refused(refusal)
-            seconds = round(sum(max(0.0, float(c.end_time) - float(c.start_time)) for c in clips), 3)
+            seconds = render_seconds(clips)
             cost, refusal = _price(project, seconds)
             if refusal is not None:
                 raise _Refused(refusal)
@@ -812,8 +825,6 @@ class ProjectRerenderView(_WorkspaceScoped):
     workspace_actions = {'POST': 'project.review'}
 
     def post(self, request, pk):
-        from .tasks.ingestion import _is_whole_video
-
         project = self.get_project(request, pk)
         raw = request.data if isinstance(request.data, dict) else {}
         accepted = (*RERENDER_FIELDS, *RERENDER_SAVED_FIELDS)
@@ -841,19 +852,14 @@ class ProjectRerenderView(_WorkspaceScoped):
             return _error(400, BRAND_KIT_NOT_RENDERED, 'brand_kit_not_rendered')
 
         def pick(locked):
-            from .tasks.ingestion import _paid_clip_renders, _pays_for
+            from .services.project_summary import rerender_clips
 
-            metadata = locked.metadata or {}
-            paid_renders = _paid_clip_renders(metadata)
-            clips = list(VideoClip.objects.filter(project_id=locked.pk).order_by('start_time', 'created_at'))
-            if not _is_whole_video(locked):
-                # Never a suggestion of a review; a draft a render paid for and
-                # never delivered (its render was settled) is one of the clips.
-                clips = [
-                    clip for clip in clips
-                    if clip.status != ClipStatus.DRAFT
-                    or any(_pays_for(metadata, paid, clip.pk) for paid in paid_renders)
-                ]
+            # A whole video is its one clip; a clips project, what it delivered or failed and the
+            # drafts a render paid for and never delivered (rerender_clips: also what the project's
+            # `rerender` field tells the web, so its estimate is this reservation).
+            clips = rerender_clips(
+                locked, VideoClip.objects.filter(project_id=locked.pk).order_by('start_time', 'created_at'),
+            )
             if not clips:
                 return _error(409, "El proyecto no tiene clips para renderizar.", 'no_clips')
             return clips
@@ -866,6 +872,187 @@ class ProjectRerenderView(_WorkspaceScoped):
             return started
         _project, _clips, reservation = started
         return _paid_response(reservation)
+
+
+class RenderStopResponseSerializer(serializers.Serializer):
+    """Body of ``POST projects/{id}/render/stop/``, for the OpenAPI schema."""
+
+    message = serializers.CharField(read_only=True)
+    stopped = serializers.IntegerField(read_only=True, help_text='Clips que estaban en cola y ya no se renderizan.')
+    finishing = serializers.IntegerField(read_only=True, help_text='Clips que ya se estaban renderizando: terminan y se cobran.')
+    refunded = serializers.DecimalField(
+        max_digits=20, decimal_places=10, coerce_to_string=False, read_only=True,
+        help_text='Tokens que ya volvieron al saldo.',
+    )
+    refund_pending = serializers.DecimalField(
+        max_digits=20, decimal_places=10, coerce_to_string=False, read_only=True,
+        help_text='Estimado de lo que vuelve cuando terminen los clips que se están renderizando.',
+    )
+    project_status = serializers.CharField(read_only=True)
+
+
+NOT_RENDERING = "El proyecto no se está renderizando."
+WHOLE_VIDEO_FIRST_RENDER = "El primer render del video completo no se puede detener: ya está pago con la creación del proyecto."
+
+
+class ProjectRenderStopView(_WorkspaceScoped):
+    """
+    ``POST projects/{id}/render/stop/``: stops the render the project is in.
+
+    Under the project row lock, with the rows of its clips locked:
+
+    - A clip still in the queue (DRAFT with no owner, waiting for a render
+      that pays for it: ``render_queued_rule``) goes to FAILED, the state no
+      delivery ever claims (``_claim_clip_for_render``): its message, if it
+      is still in the broker, renders nothing. Nothing is revoked (the task
+      ids are not kept): the worker reads the row and skips it.
+    - A clip already RENDERING is left alone: it finishes and is charged, as
+      in any render.
+    - The stop is written in ``metadata['render_stops']`` (RENDER_STOPS_KEY),
+      so the close of the render says it was stopped and not that it failed.
+
+    Race with a worker that starts the clip at the same time: the claim and
+    the stop both write the clip under its row lock and only from DRAFT, so
+    one of them wins. Claimed first, the clip is one of the ``finishing``;
+    stopped first, the claim finds nothing to claim.
+
+    Money: nothing new. The render has one reservation, settled by the
+    seconds delivered (``_settle_clip_render_reservation``; the creation of a
+    whole video, ``_settle_whole_video_reservation``) when its fan-out closes.
+    A stopped clip is never delivered, so its share goes back in that settle,
+    once (only a RESERVED transaction is settled): now when nothing is left
+    rendering (``refunded``), or when the clips that are rendering finish
+    (``refund_pending``, an estimate: the share of the stopped seconds). The
+    first render of a whole video is the exception: its creation reservation
+    pays the processing and the render together, all or nothing, so it is not
+    stopped (409 ``whole_video_first_render``); one rendered again later
+    (CLIP_RENDER) is stopped like any other. A
+    clip rendered again that the stop took out goes back to the file it had
+    (``_restore_rerendered_clips``); one never rendered stays FAILED and is
+    rendered again with a retry or «renderizar todo de nuevo».
+
+    200 ``{message, stopped, finishing, refunded, refund_pending,
+    project_status}``; 409 ``{error, code}``: ``not_rendering`` when the
+    project is not rendering (a second click after everything stopped), or
+    ``whole_video_first_render``.
+    """
+
+    workspace_actions = {'POST': 'project.review'}
+
+    @extend_schema(request=None, responses={
+        200: RenderStopResponseSerializer,
+        409: OpenApiResponse(description=(
+            '`{ error, code }`: `not_rendering` (el proyecto no se está renderizando) o '
+            '`whole_video_first_render` (el primer render de un video completo, pago con su creación, no se detiene).'
+        )),
+    })
+    def post(self, request, pk):
+        from decimal import ROUND_HALF_UP, Decimal
+
+        from .services.ai.pipeline_state import PipelineStage
+        from .tasks import finalize_project_render
+        from .tasks.ingestion import (
+            _metadata_with_render_stop, _open_render_reservation, render_queued_rule,
+        )
+
+        found = self.get_project(request, pk)
+        try:
+            with transaction.atomic():
+                project = VideoProject.objects.select_for_update(of=('self',)).get(pk=found.pk)
+                if project.status != Status.RENDERING or project.pipeline_stage != PipelineStage.RENDER_DISPATCHED:
+                    raise _Refused(_error(409, NOT_RENDERING, 'not_rendering'))
+                metadata = project.metadata or {}
+                waits = render_queued_rule(project)
+                # Locked in the order of the paid renders (the project, then its clips): a worker
+                # that claims one of these clips now waits for this commit, and one that claimed
+                # it first is read here as RENDERING.
+                rows = list(
+                    VideoClip.objects.select_for_update().filter(
+                        project_id=project.pk, status__in=[ClipStatus.DRAFT, ClipStatus.RENDERING],
+                    ).order_by('pk')
+                )
+                paying = _open_render_reservation(project, metadata)
+                if paying is not None and paying[1] is None:
+                    # The first render of a whole video is paid by its creation, all or nothing
+                    # with its one clip: stopping it would give back the processing too (and a
+                    # retry would then pay only the render). It is not stopped.
+                    raise _Refused(_error(409, WHOLE_VIDEO_FIRST_RENDER, 'whole_video_first_render'))
+                # Only under a reservation still RESERVED that pays this render. Without one
+                # (an approval from before the clip-by-clip renders, whose drafts are the
+                # suggestions of its review) nothing waits for a worker that would charge it.
+                queued = [
+                    clip for clip in rows
+                    if paying is not None and clip.status == ClipStatus.DRAFT
+                    and clip.render_claim_token is None and waits(clip.pk)
+                ]
+                finishing = sum(1 for clip in rows if clip.status == ClipStatus.RENDERING)
+                stopped = VideoClip.objects.filter(
+                    pk__in=[clip.pk for clip in queued], status=ClipStatus.DRAFT, render_claim_token__isnull=True,
+                ).update(status=ClipStatus.FAILED, render_unfinished_starts=0)
+                if stopped != len(queued):
+                    raise RuntimeError("render stop: a locked clip changed")  # never: the rows are locked
+                if queued:
+                    VideoProject.objects.filter(pk=project.pk).update(metadata=_metadata_with_render_stop(
+                        metadata, paying[0], [clip.pk for clip in queued], request.user.pk,
+                    ))
+                # Nothing left rendering: closes the render and settles it (what was delivered is
+                # charged, the rest goes back). Otherwise the last clip to finish does. In this
+                # transaction, under the project's lock: the stop, the close and the settle are
+                # saved together or not at all, and a second stop that waited finds the project
+                # ended (409), never a render with nothing left to render.
+                finalize_project_render(project.pk)
+        except _Refused as refused:
+            return refused.response
+        logger.info(
+            "render.stopped project_id=%s stopped=%d finishing=%d", project.pk, stopped, finishing,
+        )
+
+        refunded, pending = Decimal('0'), Decimal('0')
+        txn = Transaction.objects.filter(pk=paying[0]).first() if paying is not None else None
+        if txn is not None and stopped:
+            reserved = txn.reserved_amount if txn.reserved_amount is not None else txn.amount
+            if txn.status == Transaction.Status.FAILED:
+                refunded = reserved
+            elif txn.status == Transaction.Status.COMPLETED:
+                refunded = max(Decimal('0'), reserved - txn.amount)
+            else:
+                pending = self._pending(txn, paying[1], metadata, queued)
+                pending = pending.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        if not stopped:
+            message = (
+                "No había clips en cola para detener. Los que ya se están renderizando terminan y se cobran."
+                if finishing else "No había clips en cola para detener."
+            )
+        elif finishing:
+            message = "Render detenido. Los clips que ya se estaban renderizando terminan y se cobran."
+        else:
+            message = "Render detenido."
+        return Response({
+            "message": message,
+            "stopped": stopped,
+            "finishing": finishing,
+            "refunded": refunded,
+            "refund_pending": pending,
+            "project_status": VideoProject.objects.values_list('status', flat=True).get(pk=project.pk),
+        })
+
+    @staticmethod
+    def _pending(txn, paid, metadata, queued):
+        """
+        What the stopped clips should give back when the render closes: their
+        share of the seconds the reservation priced. An estimate: the settle
+        charges what the clips still rendering deliver.
+        """
+        from decimal import Decimal
+
+        try:
+            reserved_seconds = float(metadata.get(paid.seconds_key) or 0)
+        except (TypeError, ValueError):
+            reserved_seconds = 0.0
+        if reserved_seconds <= 0:
+            return Decimal('0')
+        seconds = sum(max(0.0, float(clip.end_time) - float(clip.start_time)) for clip in queued)
+        return Decimal(txn.amount) * Decimal(str(min(1.0, seconds / reserved_seconds)))
 
 
 class ProjectRedispatchView(_WorkspaceScoped):

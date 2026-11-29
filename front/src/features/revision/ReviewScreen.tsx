@@ -558,6 +558,7 @@ function Review({ projectId, userId, data, refreshing, loadError, onRetry }: Rev
           label={`Reproductor: ${data.title}`}
           src={data.proxy_url}
           seed={projectId}
+          fullscreen
           ratio="16:9"
           duration={total}
           range={solo && selected ? { start: selected.start, end: selected.end } : undefined}
