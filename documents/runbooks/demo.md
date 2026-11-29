@@ -47,7 +47,7 @@ Las migraciones no hay que correrlas a mano: `web` las aplica cada vez que arran
 - workspace «Demo OneCreator» en el plan Pro, con 4.860 tokens y el brand kit «Kit de la demo». Pro queda como cortesía, igual que un plan puesto en el admin: sin período pagado, así nunca vence ni baja solo a Gratis;
 - con `--with-projects`, dos proyectos **de ejemplo**, marcados `[DEMO]`: uno listo para revisar y otro con clips listos. Son datos de prueba: un patrón de colores generado con ffmpeg y un texto escrito a mano. La IA no los analizó, y así lo dicen el título y el «Por qué» de cada clip. Cada uno trae los tiempos de sus etapas (números de ejemplo): por eso el proyecto muestra Inicio y Duración, y Nuevo proyecto ya da un tiempo estimado sin haber procesado un video real. El estimado lee los proyectos de los últimos 30 días: pasado ese plazo, `--reset-projects` los crea de nuevo.
 
-Se puede correr las veces que haga falta: no duplica nada, repone el plan (sin el período ni la bajada que haya dejado un ensayo), el saldo y la contraseña, y no toca ninguna otra cuenta. `--reset-projects` borra los dos proyectos de ejemplo y los crea de nuevo (por ejemplo, después de aprobar el de revisión en un ensayo). Sin `DEBUG=True` no corre, salvo con `--force`.
+Se puede correr las veces que haga falta: no duplica nada, repone el plan (sin el período ni la bajada que haya dejado un ensayo), el saldo y la contraseña, rechaza los pagos que un ensayo dejó sin pagar (un cambio de plan o una compra de tokens) y no toca ninguna otra cuenta. Pagar después una pestaña vieja de `/dev/checkout` ya no cambia nada. `--reset-projects` borra los dos proyectos de ejemplo y los crea de nuevo (por ejemplo, después de aprobar el de revisión en un ensayo). Sin `DEBUG=True` no corre, salvo con `--force`.
 
 Para apagar: `demo down` (los datos quedan). `demo down -v` borra la base.
 
@@ -181,7 +181,7 @@ Otros riesgos:
 | **Links de YouTube o Vimeo.** Esos sitios bloquean las descargas desde IPs de datacenter, y a veces también desde otras | Usá siempre **subir archivo**. No muestres «pegar un link» |
 | **Publicar en redes** necesita una cuenta y una key de Ayrshare, un plan pago y el email verificado | Es mock. Decilo en voz alta. Nada sale a ninguna red |
 | **Pagos**: Stripe no está integrado | Comprar tokens y cambiar de plan van al backend con el proveedor simulado: `/dev/checkout` hace de pasarela y no cobra nada |
-| **Un ensayo cambió el plan** | `seed_demo` vuelve a poner Pro de cortesía, sin período ni bajada programada. Los tokens comprados en el ensayo quedan |
+| **Un ensayo cambió el plan** | `seed_demo` vuelve a poner Pro de cortesía, sin período ni bajada programada, y rechaza el pago de plan o la compra que quedó sin pagar (así Planes no dice «Estás pasando al plan …»). Los tokens comprados en el ensayo quedan |
 | **Un proveedor de IA tarda** | Probá las keys el mismo día, con el video de la demo |
 | **Cambiaste `back/.env`** | `demo up -d --force-recreate web worker beat`. Lo que cambia en `docker-compose.demo.yml` para `front` pide `--build`. El proxy encuentra solo a los contenedores recreados, en unos segundos |
 | **El puerto 8080 está ocupado** | `DEMO_PORT=9090 demo up -d --build`. La URL pública sale de `DEMO_PORT` y queda fija en el build de `front`: por eso el `--build`. Usá el mismo valor en cada comando `demo` (o ponelo en un `.env` en la raíz del repo) |
