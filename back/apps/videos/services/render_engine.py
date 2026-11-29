@@ -8,7 +8,7 @@ from apps.videos.models import VideoClip
 from apps.videos.services.layouts import get_layout_strategy
 from apps.videos.services.transcription_engine import TranscriptionEngine
 from apps.videos.services.subtitle_engine import SubtitleEngine, StyleConfig
-from apps.videos.services.brand_kit_render import apply_brand_logo, kit_font, project_kit, subtitle_look
+from apps.videos.services.brand_kit_render import apply_brand_logo, drawn_style, kit_font, project_kit, subtitle_look
 from apps.videos.services.watermark import apply_watermark, project_needs_watermark
 from apps.videos.utils.ffmpeg_utils import FFmpegManager
 from apps.videos.utils.moviepy_utils import RENDER_FPS, RENDER_CODEC, RENDER_AUDIO_CODEC, RENDER_PRESET, FFMPEG_PARAMS, ensure_even
@@ -124,7 +124,7 @@ class RenderEngine:
 
         # The kit's font is a file of its own while the texts are drawn (they are
         # images from then on); its colors and outline come with it (subtitle_look).
-        with kit_font(kit) as font_path:
+        with kit_font(kit, project) as font_path:
             config = StyleConfig(
                 font_size_percent=size_map.get(project.subtitle_size, 0.06),
                 y_position_percent=pos_map.get(project.subtitle_position, 0.85),
@@ -227,7 +227,7 @@ class RenderEngine:
                 s3_object_key=s3_key,
                 rendered_start_time=clip_obj.start_time,
                 rendered_end_time=clip_obj.end_time,
-                rendered_style=project.render_style(),
+                rendered_style=drawn_style(project),
                 thumbnail_object_key=thumbnail_key,
                 status=VideoClip.Status.COMPLETED,
                 render_claim_token=None,

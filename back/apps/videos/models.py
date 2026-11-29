@@ -8,12 +8,15 @@ from django.utils.translation import gettext_lazy as _
 # --- 1. BRAND KIT ---
 def _kit_file_path(folder, instance, filename):
     """
-    Each kit keeps its files in a folder of its own, so a file keeps the name
-    it was uploaded with: two kits with a «logo.png» never make the storage
-    add a suffix. Files stored before this (``assets/logos/logo.png``) stay
-    where they are.
+    Each kit keeps its files in a folder of its own, and each upload in a
+    folder of its own inside it, so a file keeps the name it was uploaded with
+    (what the person sees) and a storage name is never used twice: a render
+    tells a new «logo.png» from the one it replaced by its name
+    (VideoProject.kit_render_style). Files stored before this
+    (``assets/logos/logo.png``, ``assets/logos/<kit>/logo.png``) stay where
+    they are.
     """
-    return f"{folder}/{instance.pk}/{filename}"
+    return f"{folder}/{instance.pk}/{uuid.uuid4().hex[:12]}/{filename}"
 
 
 def kit_font_path(instance, filename):
@@ -299,8 +302,23 @@ class VideoProject(models.Model):
             name: self.render_style_value(name, changes[name] if name in changes else getattr(self, name))
             for name in self.RENDER_STYLE_FIELDS
         }
-        style.update(self.kit_render_style(changes['brand_kit'] if 'brand_kit' in changes else self.brand_kit))
+        style.update(self.kit_render_style(changes['brand_kit'] if 'brand_kit' in changes else self.current_brand_kit()))
         return style
+
+    def current_brand_kit(self):
+        """The project's kit, or None: without one, or deleted since this row was read (SET_NULL)."""
+        try:
+            return self.brand_kit
+        except BrandKit.DoesNotExist:
+            return None
+
+    def legacy_render_style(self):
+        """
+        The style of a file rendered before VideoClip.rendered_style, as far as
+        anyone knows: the one the project has now, without a kit. No render
+        drew a kit before each one recorded its style.
+        """
+        return {**self.render_style(), **self.kit_render_style(None)}
 
     # Fields a render only reads with one setting of another: the options of one
     # layout, and how the subtitles look when there are any.
@@ -336,8 +354,9 @@ class VideoProject(models.Model):
         delivered them (the project's PATCH, the style of a rerender that may
         fail): the clips whose file has no style of its own (rendered before
         VideoClip.rendered_style) get the style the project has now, the one
-        they were rendered with as far as anyone knows. Call it with the
-        project's row locked, before saving.
+        they were rendered with as far as anyone knows, without a kit
+        (legacy_render_style). Call it with the project's row locked, before
+        saving.
         """
         current = self.render_style()
         wanted = self.render_style(changes)
@@ -348,7 +367,7 @@ class VideoProject(models.Model):
             (
                 VideoClip.objects.filter(project_id=self.pk, rendered_style__isnull=True)
                 .exclude(s3_object_key__isnull=True).exclude(s3_object_key='')
-                .update(rendered_style=current)
+                .update(rendered_style=self.legacy_render_style())
             )
 
     def layout_options(self):

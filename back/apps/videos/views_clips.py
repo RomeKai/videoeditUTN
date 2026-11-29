@@ -808,13 +808,33 @@ class ProjectRerenderView(_WorkspaceScoped):
     A kit whose font, subtitle colors or logo differ from what the project
     draws now is a change of style, rendered and charged like any other.
     Sent with nothing the render reads changing (the kit's applied parts
-    included), it is a 400 ``{error, code: brand_kit_not_rendered}`` before
-    anything is reserved: that render would give the same video. An empty
+    included), and with every delivered file already drawn with that kit, it
+    is a 400 ``{error, code: brand_kit_not_rendered}`` before anything is
+    reserved: that render would give the same video. An empty
     body is still a render of the same style (a whole video that failed, for
     one).
     """
 
     workspace_actions = {'POST': 'project.review'}
+
+    @staticmethod
+    def _a_clip_lacks_the_kit(project, wanted):
+        """
+        True when a delivered file was not drawn with the kit of ``wanted`` (a render_style()):
+        rendered before any render drew a kit (no style of its own, or one without the kit's
+        fields), with another kit, or with a font or logo that could not be read. Rendering
+        the same kit then gives another video, so it is not refused as «no cambia nada».
+        """
+        blank = VideoProject.kit_render_style(None)
+        target = VideoProject.effective_render_style(wanted)
+        delivered = VideoClip.objects.filter(project_id=project.pk, status__in=_DELIVERED).exclude(
+            s3_object_key__isnull=True).exclude(s3_object_key='')
+        for rendered in delivered.values_list('rendered_style', flat=True):
+            had = rendered if isinstance(rendered, dict) else {}
+            drawn = {**wanted, **{name: had.get(name, blank[name]) for name in VideoProject.KIT_STYLE_FIELDS}}
+            if VideoProject.effective_render_style(drawn) != target:
+                return True
+        return False
 
     def post(self, request, pk):
         from .tasks.ingestion import _is_whole_video
@@ -839,7 +859,9 @@ class ProjectRerenderView(_WorkspaceScoped):
             # as this project draws them: no subtitle look without subtitles, no text color over
             # one the person chose).
             wanted = project.render_style(style)
-            if VideoProject.effective_render_style(wanted) != VideoProject.effective_render_style(current):
+            if VideoProject.effective_render_style(wanted) != VideoProject.effective_render_style(current) or (
+                self._a_clip_lacks_the_kit(project, wanted)
+            ):
                 rendered_changes.append('brand_kit')
         if (
             any(key in style for key in RERENDER_SAVED_FIELDS) and not rendered_changes

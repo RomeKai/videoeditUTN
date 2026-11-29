@@ -40,9 +40,9 @@ def keep_rendered_style_of_projects(kit: BrandKit) -> None:
     """
     Before ``kit`` changes or is deleted: the clips of the projects that use it whose file
     has no style of its own (rendered before VideoClip.rendered_style) get the style those
-    projects read now, as VideoProject.keep_rendered_style does for a PATCH of the project.
-    The render applies the kit's font, colors and logo, so from then on those clips read
-    ``style_outdated`` until they are rendered again. Call it in the transaction that saves.
+    projects read now, without a kit (no render drew one back then), as
+    VideoProject.keep_rendered_style does for a PATCH of the project. Call it in the
+    transaction that saves.
     """
     from apps.videos.models import VideoClip, VideoProject
 
@@ -51,7 +51,35 @@ def keep_rendered_style_of_projects(kit: BrandKit) -> None:
         .exclude(s3_object_key__isnull=True).exclude(s3_object_key='')
     )
     for project in VideoProject.objects.filter(pk__in=legacy.values('project_id')).select_related('brand_kit'):
-        legacy.filter(project_id=project.pk).update(rendered_style=project.render_style())
+        legacy.filter(project_id=project.pk).update(rendered_style=project.legacy_render_style())
+
+
+KIT_RENDERING = "Un proyecto que usa este brand kit se está renderizando: esperá a que termine para cambiarlo."
+# What a render draws of a kit (VideoProject.KIT_STYLE_FIELDS).
+DRAWN_FIELDS = ('primary_font', 'primary_color', 'secondary_color', 'watermark_logo')
+
+
+def used_by_a_render(kit: BrandKit) -> bool:
+    """True while a project that uses ``kit`` renders: its clips read the kit one by one."""
+    from apps.videos.models import VideoProject
+
+    return VideoProject.objects.filter(brand_kit=kit, status=VideoProject.Status.RENDERING).exists()
+
+
+def changes_what_is_drawn(kit: BrandKit, changes: dict) -> bool:
+    """True when ``changes`` (validated data of an update) changes a font, color or logo a render draws."""
+    from apps.videos.models import normalize_color
+
+    for name in DRAWN_FIELDS:
+        if name not in changes:
+            continue
+        new, old = changes[name], getattr(kit, name)
+        if name.endswith('_color'):
+            if normalize_color(new) != normalize_color(old):
+                return True
+        elif new or old:  # a new upload, or a file removed
+            return True
+    return False
 
 
 def _delete_copies(copies, source_names=()) -> None:

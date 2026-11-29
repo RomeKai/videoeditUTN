@@ -1,4 +1,5 @@
 import math
+import re
 
 from django.db import models, transaction
 from drf_spectacular.utils import extend_schema_field
@@ -81,6 +82,15 @@ _NOT_SENT_BOOLEANS = {
 
 
 LOGO_NOT_AN_IMAGE = "El logo no es una imagen válida. Subí una imagen PNG."
+FONT_NOT_A_FONT = "La fuente no se puede leer. Subí un archivo .ttf u .otf válido."
+COLOR_NOT_HEX = "Tiene que ser un color hexadecimal de seis dígitos, como #FF2D55."
+
+
+def _brand_kit_color(self, value):
+    """A color of the kit: ``#RRGGBB``, stored in capitals."""
+    if not isinstance(value, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', value.strip()):
+        raise serializers.ValidationError(COLOR_NOT_HEX, code='invalid_color')
+    return normalize_color(value)
 
 
 def _brand_kit_file_cap(field, what):
@@ -111,19 +121,58 @@ class BrandKitSerializer(serializers.ModelSerializer):
             'watermark_logo': {'error_messages': {'invalid_image': LOGO_NOT_AN_IMAGE}},
         }
 
-    # Stored in capitals (models.normalize_color): the same color is the same text.
-    def validate_primary_color(self, value):
-        return normalize_color(value)
+    # Stored in capitals (models.normalize_color): the same color is the same text. Only
+    # #RRGGBB: it is what the render draws the subtitles with.
+    validate_primary_color = _brand_kit_color
+    validate_secondary_color = _brand_kit_color
+    validate_accent_color = _brand_kit_color
 
-    def validate_secondary_color(self, value):
-        return normalize_color(value)
+    _primary_font_cap = _brand_kit_file_cap('primary_font', 'La fuente')
+    _secondary_font_cap = _brand_kit_file_cap('secondary_font', 'La fuente')
+    _logo_cap = _brand_kit_file_cap('watermark_logo', 'El logo')
 
-    def validate_accent_color(self, value):
-        return normalize_color(value)
+    def validate_primary_font(self, value):
+        return self._readable_font(self._primary_font_cap(value))
 
-    validate_primary_font = _brand_kit_file_cap('primary_font', 'La fuente')
-    validate_secondary_font = _brand_kit_file_cap('secondary_font', 'La fuente')
-    validate_watermark_logo = _brand_kit_file_cap('watermark_logo', 'El logo')
+    def validate_secondary_font(self, value):
+        return self._readable_font(self._secondary_font_cap(value))
+
+    @staticmethod
+    def _readable_font(value):
+        """A font the render can draw with: PIL opens it as it does at render time."""
+        if value:
+            from PIL import ImageFont
+
+            try:
+                value.seek(0)
+                ImageFont.truetype(value, 24).getbbox("Ag")
+            except Exception:
+                raise serializers.ValidationError(FONT_NOT_A_FONT, code='invalid_font')
+            finally:
+                value.seek(0)
+        return value
+
+    def validate_watermark_logo(self, value):
+        """An image small enough to open at render time (brand_kit_render.logo_too_large)."""
+        value = self._logo_cap(value)
+        if value:
+            from PIL import Image
+
+            from .services.brand_kit_render import LOGO_MAX_SIDE, logo_too_large
+
+            try:
+                value.seek(0)
+                with Image.open(value) as image:  # reads the header only
+                    too_large = logo_too_large(*image.size)
+            except Exception:
+                raise serializers.ValidationError(LOGO_NOT_AN_IMAGE, code='invalid_image')
+            finally:
+                value.seek(0)
+            if too_large:
+                raise serializers.ValidationError(
+                    f"El logo es demasiado grande: como mucho {LOGO_MAX_SIDE} px de lado.", code='logo_too_large',
+                )
+        return value
     validate_intro_video = _brand_kit_file_cap('intro_video', 'El video')
     validate_outro_video = _brand_kit_file_cap('outro_video', 'El video')
 

@@ -551,11 +551,11 @@ El render aplica el brand kit del proyecto (su fuente, los colores de los subtí
 |--------|--------|
 | Crear un proyecto con un kit | Lo mismo que sin kit: `price_new_project` no lo lee. |
 | Guardar otro kit en el proyecto (`PATCH projects/:id/`) | Nada. No renderiza. Si el kit dibuja otra cosa, los clips entregados quedan con `style_outdated` hasta que un render los entregue. |
-| Editar o borrar un kit (`brand-kits/:id/`) | Nada. Los clips de los proyectos que lo usan quedan con `style_outdated` si cambió algo que se dibuja. |
+| Editar o borrar un kit (`brand-kits/:id/`) | Nada. Los clips renderizados con él quedan con `style_outdated` si cambió algo que se dibuja. Mientras un proyecto que lo usa renderiza, cambiar lo que se dibuja o borrarlo es 409 `brand_kit_rendering`: un render pagado no mezcla dos versiones del kit. |
 | `rerender` con un kit que dibuja otra cosa | Una reserva de `render_cost` (segundos y resolución), como cualquier cambio de estilo. Se liquida por lo entregado y se devuelve si falla, con las reglas de `CLIP_RENDER`. Nunca dos reservas: el kit se guarda en la misma transacción que la reserva. |
-| `rerender` que solo trae un kit que dibuja lo mismo | 400 `brand_kit_not_rendered` antes de reservar: daría el mismo video. |
+| `rerender` que solo trae un kit que dibuja lo mismo | 400 `brand_kit_not_rendered` antes de reservar: daría el mismo video. Solo si los archivos entregados ya tienen ese kit: sobre uno de antes del kit, o uno cuyo logo o fuente no se pudo leer, es un render y se cobra. |
 | `rerender` sin cuerpo, o el render de un clip | El precio de siempre. Aplica el estilo guardado, con el kit que el proyecto tenga en ese momento. |
-| Fuente o logo del kit ilegible, o kit borrado | El render no falla por eso: sale con los valores por defecto y se cobra como entregado. Queda `render.kit_font_unusable` o `render.kit_logo_unusable` en el log. |
+| Fuente o logo del kit ilegible, o kit borrado | El render no falla por eso: sale con los valores por defecto y se cobra como entregado. Queda `render.kit_font_unusable` o `render.kit_logo_unusable` en el log y el clip con `style_outdated` (no guarda como dibujado lo que no dibujó). Nada lo renderiza de nuevo solo: no hay cobro sin que alguien lo pida. La subida rechaza las fuentes que no abren y los logos demasiado grandes, así que solo pasa con archivos de antes o perdidos del storage. |
 
 Al desplegar esto no cambia el saldo de nadie ni queda ningún clip marcado: un clip renderizado antes no tiene los campos del kit en `rendered_style`, y un campo que falta cuenta como sin cambios. Esos clips siguen sin el kit hasta que alguien los renderice de nuevo.
 

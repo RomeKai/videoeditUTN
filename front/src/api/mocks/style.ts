@@ -101,7 +101,27 @@ export function keepRenderedStyle(project: MockProject, kits: BrandKit[], change
   const wanted = renderStyle(project, kits, changes);
   // A field of the style, or a kit that draws something else (never the kit for its own sake).
   if (!RENDER_STYLE_FIELDS.some((name) => wanted[name] !== current[name]) && sameVideo(wanted, current)) return;
-  for (const clip of project.clips) if (clip.s3_object_key && !clip._renderedStyle) clip._renderedStyle = current;
+  const legacy = legacyRenderStyle(project, kits);
+  for (const clip of project.clips) if (clip.s3_object_key && !clip._renderedStyle) clip._renderedStyle = legacy;
+}
+
+/** VideoProject.legacy_render_style: the style of a file from before each render kept its own, without a kit (none drew one then). */
+export function legacyRenderStyle(project: MockProject, kits: BrandKit[]): RenderStyle {
+  return { ...renderStyle(project, kits), ...kitRenderStyle(null) };
+}
+
+/**
+ * ProjectRerenderView._a_clip_lacks_the_kit: a delivered file that was not drawn with the kit of `wanted`
+ * (from before the kit was drawn, or rendered with another one). The same kit then gives another video.
+ */
+export function aClipLacksTheKit(project: MockProject, wanted: RenderStyle): boolean {
+  const blank = kitRenderStyle(null);
+  return project.clips.some((clip) => {
+    if (!clip.s3_object_key || (clip.status !== 'completed' && clip.status !== 'published')) return false;
+    const had = clip._renderedStyle ?? {};
+    const drawn = { ...wanted, ...Object.fromEntries(KIT_STYLE_FIELDS.map((name) => [name, name in had ? had[name] : blank[name]])) };
+    return !sameVideo(drawn, wanted);
+  });
 }
 
 /**
@@ -111,7 +131,7 @@ export function keepRenderedStyle(project: MockProject, kits: BrandKit[], change
 export function keepRenderedStyleOfKit(projects: MockProject[], kits: BrandKit[], kitId: string): void {
   for (const project of projects) {
     if (project.brand_kit !== kitId) continue;
-    const current = renderStyle(project, kits);
-    for (const clip of project.clips) if (clip.s3_object_key && !clip._renderedStyle) clip._renderedStyle = current;
+    const legacy = legacyRenderStyle(project, kits);
+    for (const clip of project.clips) if (clip.s3_object_key && !clip._renderedStyle) clip._renderedStyle = legacy;
   }
 }

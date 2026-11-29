@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { useBrandKit } from '@/api/hooks';
-import { BRAND_KIT_APPLIES, BRAND_KIT_PENDING } from '@/lib/brand-kit';
+import { BRAND_KIT_APPLIES, BRAND_KIT_PENDING, BRAND_KIT_WAITS_RENDER } from '@/lib/brand-kit';
 import { LABELS } from '@/lib/project-status';
 import { usePermissions } from '@/shell/session';
 import { Badge, Banner, Button, Card, CardHead, Duration, EmptyState, Icon, Spinner, StatusDot, Tokens, Tooltip, VideoPlayer, VideoThumb, type IconName } from '@/ui';
@@ -232,7 +232,14 @@ export function ResultScreen({ projectId }: { projectId: string }) {
                     'Sin brand kit'
                   )}
                   {/* Saving it is free (PATCH of the project); the render reads it, so it waits while the video renders (409). */}
-                  <Button size="sm" variant="ghost" aria-label="Cambiar el brand kit" onClick={() => setChangingKit(true)} {...gate('project.rename')}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label="Cambiar el brand kit"
+                    onClick={() => setChangingKit(true)}
+                    {...gate('project.rename')}
+                    {...(project.status === 'rendering' ? { disabledReason: BRAND_KIT_WAITS_RENDER } : {})}
+                  >
                     Cambiar
                   </Button>
                   <small>{project.render_outdated ? `${BRAND_KIT_APPLIES} ${BRAND_KIT_PENDING}` : BRAND_KIT_APPLIES}</small>

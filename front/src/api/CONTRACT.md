@@ -1077,7 +1077,7 @@ Crea un brand kit (multipart por las fuentes, el logo y los videos).
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido (multipart) | BrandKitInput |
 | Respuesta 201 | BrandKit |
-| Errores | **400** Validación por campo (nombre vacío, color que no es hex, archivo inválido, archivo más pesado que su tope).<br>**413** El pedido pesa más que los archivos del kit juntos (112 MB) más 1 MB: `{ error, code: "file_too_large", limit_bytes }`, sin leer el cuerpo. Cada archivo tiene su tope (fuentes 5 MB, logo 2 MB, intro y outro 50 MB): pasado de ese, es un 400 en su campo con el texto de la web. La web revisa los dos antes de subir.<br>**403** El rol no puede crear ni editar brand kits (Lector). |
+| Errores | **400** Validación por campo (nombre vacío, color que no es `#RRGGBB`, fuente que no se puede leer, logo que no es una imagen o de más de 4096 px de lado o 16 MP, archivo más pesado que su tope).<br>**413** El pedido pesa más que los archivos del kit juntos (112 MB) más 1 MB: `{ error, code: "file_too_large", limit_bytes }`, sin leer el cuerpo. Cada archivo tiene su tope (fuentes 5 MB, logo 2 MB, intro y outro 50 MB): pasado de ese, es un 400 en su campo con el texto de la web. La web revisa los dos antes de subir.<br>**403** El rol no puede crear ni editar brand kits (Lector). |
 | Pantallas | F1, F2 |
 
 #### `GET /api/v1/brand-kits/:id/`
@@ -1105,7 +1105,7 @@ Edita un brand kit. Con `is_default: true` pasa a ser el default del workspace.
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido (multipart) | { name?: string, description?: string, primary_color?: HexColor, secondary_color?: HexColor, accent_color?: HexColor, primary_font?: unknown \\| "", secondary_font?: unknown \\| "", watermark_logo?: unknown \\| "", intro_video?: unknown \\| "", outro_video?: unknown \\| "", is_default?: boolean, watermark_position?: WatermarkPosition } |
 | Respuesta 200 | BrandKit |
-| Errores | **400** Validación por campo, también un archivo más pesado que su tope.<br>**413** El pedido pesa más que los archivos del kit juntos (112 MB) más 1 MB: `{ error, code: "file_too_large", limit_bytes }`, sin leer el cuerpo. Cada archivo tiene su tope (fuentes 5 MB, logo 2 MB, intro y outro 50 MB): pasado de ese, es un 400 en su campo con el texto de la web. La web revisa los dos antes de subir.<br>**403** El rol no puede crear ni editar brand kits (Lector).<br>**404** No existe o es de otro workspace. |
+| Errores | **400** Validación por campo, como al crear.<br>**413** El pedido pesa más que los archivos del kit juntos (112 MB) más 1 MB: `{ error, code: "file_too_large", limit_bytes }`, sin leer el cuerpo. Cada archivo tiene su tope (fuentes 5 MB, logo 2 MB, intro y outro 50 MB): pasado de ese, es un 400 en su campo con el texto de la web. La web revisa los dos antes de subir.<br>**403** El rol no puede crear ni editar brand kits (Lector).<br>**404** No existe o es de otro workspace.<br>**409** `{ detail, error, code: "brand_kit_rendering" }`: un proyecto que usa el kit se está renderizando y el pedido cambia algo que el render dibuja (fuente principal, color de texto o de fondo, logo) o lo borra. El nombre, la descripción, el acento, la intro, el outro y el default cambian igual. |
 | Pantallas | F1, F2 |
 
 #### `DELETE /api/v1/brand-kits/:id/`
@@ -1119,7 +1119,7 @@ Borra un brand kit. Los proyectos que lo usaban quedan sin kit (SET_NULL).
 | Nota | Borrar el kit default deja al workspace sin default: ningún otro kit se promueve solo. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 204 | NoContent |
-| Errores | **403** El rol no puede crear ni editar brand kits (Lector). |
+| Errores | **403** El rol no puede crear ni editar brand kits (Lector).<br>**409** `{ detail, error, code: "brand_kit_rendering" }`: un proyecto que usa el kit se está renderizando y el pedido cambia algo que el render dibuja (fuente principal, color de texto o de fondo, logo) o lo borra. El nombre, la descripción, el acento, la intro, el outro y el default cambian igual. |
 | Pantallas | F1, F2 |
 
 #### `POST /api/v1/brand-kits/:id/duplicate/`

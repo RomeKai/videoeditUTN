@@ -1,8 +1,8 @@
 import type { BrandKit } from '../../contracts/brandkits';
 import * as contract from '../../contracts/brandkits';
 import { newId, type MockDb } from '../db';
-import { badRequest, notFound, route } from '../http';
-import { keepRenderedStyleOfKit } from '../style';
+import { badRequest, conflict, notFound, route } from '../http';
+import { keepRenderedStyleOfKit, kitRenderStyle } from '../style';
 import { FILE_RULES } from '@/features/brand-kits/kit';
 
 const FILE_FIELDS = ['primary_font', 'secondary_font', 'watermark_logo', 'intro_video', 'outro_video'] as const;
@@ -54,7 +54,8 @@ function apply(kit: BrandKit, form: FormData, { partial }: { partial: boolean })
       throw badRequest({ [field]: ['Subí una fuente .ttf u .otf.'] });
     }
     if (field === 'watermark_logo' && !/\.png$/i.test(file.name)) throw badRequest({ [field]: ['Subí una imagen PNG.'] });
-    kit[field] = `/media/${FILE_DIR[field]}/${file.name}`;
+    // A folder per kit and one per upload (models._kit_file_path): a storage name is never used twice, the file keeps its name.
+    kit[field] = `/media/${FILE_DIR[field]}/${kit.id}/${newId().replace(/-/g, '').slice(0, 12)}/${file.name}`;
   }
   const position = form.get('watermark_position');
   if (typeof position === 'string') {
@@ -65,6 +66,10 @@ function apply(kit: BrandKit, form: FormData, { partial }: { partial: boolean })
   const isDefault = form.get('is_default');
   if (typeof isDefault === 'string') kit.is_default = ['true', '1', 'on'].includes(isDefault.toLowerCase());
 }
+
+/** brand_kit_service.KIT_RENDERING: the kit waits for the render that reads it (409 `brand_kit_rendering`). */
+export const KIT_RENDERING = 'Un proyecto que usa este brand kit se está renderizando: esperá a que termine para cambiarlo.';
+const usedByARender = (db: MockDb, kitId: string) => db.projects.some((project) => project.brand_kit === kitId && project.status === 'rendering');
 
 /** A single default per workspace, as the backend keeps it (BrandKitViewSet._save_one_default). */
 function enforceSingleDefault(db: MockDb, kit: BrandKit): void {
@@ -107,9 +112,13 @@ export const brandKitsHandlers = [
   route(contract.updateBrandKit, ({ db, workspace, params, form, require }) => {
     require('brandkit.manage');
     const kit = own(db, params.id, workspace.id);
+    // Never under a render that reads it (BrandKitViewSet.perform_update): what it draws waits; its name does not.
+    const next = { ...kit };
+    apply(next, form ?? new FormData(), { partial: true });
+    if (JSON.stringify(kitRenderStyle(next)) !== JSON.stringify(kitRenderStyle(kit)) && usedByARender(db, kit.id)) throw conflict(KIT_RENDERING, 'brand_kit_rendering');
     // The render reads the kit: the clips its projects delivered keep the style they have.
     keepRenderedStyleOfKit(db.projects, db.brandKits, kit.id);
-    apply(kit, form ?? new FormData(), { partial: true });
+    Object.assign(kit, next);
     enforceSingleDefault(db, kit);
     for (const project of db.projects) if (project.brand_kit === kit.id) project.brand_kit_name = kit.name;
     return { data: kit };
@@ -118,6 +127,7 @@ export const brandKitsHandlers = [
   route(contract.deleteBrandKit, ({ db, workspace, params, require }) => {
     require('brandkit.manage');
     const kit = own(db, params.id, workspace.id);
+    if (usedByARender(db, kit.id)) throw conflict(KIT_RENDERING, 'brand_kit_rendering');
     keepRenderedStyleOfKit(db.projects, db.brandKits, kit.id);
     db.brandKits = db.brandKits.filter((item) => item.id !== kit.id);
     // on_delete=SET_NULL
@@ -141,7 +151,7 @@ export const brandKitsHandlers = [
     // Each file is copied to the folder of the new kit with its name, as the backend does: the two kits never share one.
     for (const field of FILE_FIELDS) {
       const url = kit[field];
-      if (url) copy[field] = url.replace(/(\/[0-9a-f-]{36})?\/([^/]+)$/, `/${copy.id}/$2`);
+      if (url) copy[field] = url.replace(/(\/[0-9a-f-]{36})?(\/[0-9a-f]{12})?\/([^/]+)$/, `/${copy.id}/${newId().replace(/-/g, '').slice(0, 12)}/$3`);
     }
     db.brandKits.push(copy);
     return { data: copy };

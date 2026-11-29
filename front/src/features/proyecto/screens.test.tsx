@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { MockDb, MockProject } from '@/api/mocks/db';
 import { server } from '@/api/mocks/server';
 import { loadDb, saveDb } from '@/api/mocks/state';
-import { BRAND_KIT_APPLIES, BRAND_KIT_FREE, BRAND_KIT_PENDING, BRAND_KIT_RERENDER_NOTE } from '@/lib/brand-kit';
+import { BRAND_KIT_APPLIES, BRAND_KIT_FREE, BRAND_KIT_PENDING, BRAND_KIT_RERENDER_NOTE, BRAND_KIT_WAITS_RENDER, RERENDER_APPLIES_SAVED } from '@/lib/brand-kit';
 import { formatTime } from '@/lib/format';
 import { ActivityScreen } from './ActivityScreen';
 import { ClipsScreen } from './ClipsScreen';
@@ -1070,6 +1070,45 @@ describe('Brand kit del proyecto: el render lo aplica, guardarlo es gratis y los
     const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
     expect(within(style).getByText(BRAND_KIT_RERENDER_NOTE)).toBeInTheDocument();
     expect(within(style).queryByLabelText('Brand kit')).toBeNull();
+  });
+
+  it('sin cambiar nada, sobre clips que no tienen el estilo guardado, no dice que saldría el mismo video', async () => {
+    // Its clip was rendered without the kit the project has now: the same style is another video.
+    const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte', 'lucia', (project) => {
+      for (const clip of project.clips) if (clip.s3_object_key) clip._renderedStyle = { kit_logo: '', kit_font: '', kit_primary_color: '', kit_secondary_color: '' };
+    });
+    await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
+    const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
+    expect(within(style).getByText(RERENDER_APPLIES_SAVED)).toBeInTheDocument();
+    expect(within(style).queryByText(/saldría el mismo video/)).toBeNull();
+  });
+
+  it('con los clips al día y sin cambiar nada, sí dice que saldría el mismo video', async () => {
+    const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte');
+    await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
+    const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
+    expect(within(style).getByText('Todavía no cambiaste nada: saldría el mismo video.')).toBeInTheDocument();
+  });
+
+  const rendering = (project: MockProject) => {
+    project.status = 'rendering';
+  };
+
+  it('D5: mientras el video renderiza, «Cambiar» el brand kit espera y dice por qué', async () => {
+    const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte', 'lucia', rendering);
+    const details = await screen.findByRole('region', { name: 'Detalles' });
+    const change = within(details).getByRole('button', { name: 'Cambiar el brand kit' });
+    expect(change).toHaveAttribute('aria-disabled', 'true');
+    await user.hover(change);
+    expect(await screen.findByText(BRAND_KIT_WAITS_RENDER)).toBeInTheDocument();
+    await user.click(change);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('D1: mientras el proyecto renderiza, «Cambiar» el brand kit espera', async () => {
+    open('Vlog Mendoza', '', 'estudio-norte', 'lucia', rendering);
+    const config = await screen.findByRole('region', { name: 'Configuración aplicada' });
+    expect(within(config).getByRole('button', { name: 'Cambiar el brand kit' })).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('un Lector ve el aviso pero no puede cambiarlo', async () => {

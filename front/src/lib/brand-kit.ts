@@ -23,3 +23,9 @@ export const BRAND_KIT_PENDING = 'Los clips todavía no tienen el estilo guardad
 
 /** Which text color wins (VideoProject.DEFAULT_SUBTITLE_COLOR in the backend): the kit's, unless the person chose one. */
 export const BRAND_KIT_COLOR_RULE = 'Con un kit, los subtítulos usan su color de texto mientras dejes el amarillo por defecto; si elegís otro color, gana el tuyo.';
+
+/** Why «Cambiar» the kit of a project is off while it renders: the render reads the kit (409 from the API). */
+export const BRAND_KIT_WAITS_RENDER = 'El proyecto se está renderizando: esperá a que termine para cambiar el brand kit.';
+
+/** In the paid re-render, with nothing changed, over clips that do not have the saved style yet (`render_outdated`). */
+export const RERENDER_APPLIES_SAVED = 'Los clips todavía no tienen el estilo guardado del proyecto: este render lo aplica.';

@@ -22,6 +22,7 @@ import { USER_IDS, WORKSPACE_IDS } from './seed';
 import { NETWORK_DISPLAY } from './publish-errors';
 import { server } from './server';
 import { reservationStateOf, serveActivity, SIM, tick } from './sim';
+import { renderStyle } from './style';
 import { applyScenario, loadDb, mockTokens, saveDb } from './state';
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
@@ -806,8 +807,9 @@ describe('mocks', () => {
       if (withFiles[field] === null) expect(twin[field]).toBeNull();
       else {
         expect(twin[field]).not.toBe(withFiles[field]);
-        // The folder of the copy, the same file name: no storage suffix.
-        expect(twin[field]?.split('/').slice(0, -1)).toEqual([...(withFiles[field]?.split('/').slice(0, -1) ?? []), twin.id]);
+        // The folder of the copy and one of its own, the same file name: a storage name is never used twice.
+        expect(twin[field]?.split('/').slice(0, -2)).toEqual([...(withFiles[field]?.split('/').slice(0, -1) ?? []), twin.id]);
+        expect(twin[field]?.split('/').at(-2)).toMatch(/^[0-9a-f]{12}$/);
         expect(twin[field]?.split('/').pop()).toBe(withFiles[field]?.split('/').pop());
       }
     }
@@ -1312,6 +1314,16 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     edit(title, (item, db) => {
       db.posts = db.posts.filter((post) => post.clip.project_id !== item.id);
     });
+  /** No other project of the seed is rendering with the kit of this one (a kit waits for the renders that read it). */
+  const noOtherRenderWithItsKit = (title: string) =>
+    edit(title, (item, db) => {
+      for (const other of db.projects) if (other.id !== item.id && other.brand_kit === item.brand_kit && other.status === 'rendering') other.brand_kit = null;
+    });
+  /** Its delivered files were rendered with the style and the kit it has now (the seed's are from before each render kept its style). */
+  const renderedAsSaved = (title: string) =>
+    edit(title, (item, db) => {
+      for (const clip of item.clips) if (clip.s3_object_key) clip._renderedStyle = renderStyle(item, db.brandKits);
+    });
 
   /** Another kit of the project's workspace that draws the same as the one it has: only its name, accent, intro and outro differ. */
   const twinKit = (title: string) => {
@@ -1326,6 +1338,7 @@ describe('mocks · renders pagos (views_clips.py)', () => {
 
   it('un rerender que solo trae un brand kit que dibuja lo mismo responde 400 brand_kit_not_rendered: no reserva ni guarda nada', async () => {
     withoutPosts('Vlog Mendoza');
+    renderedAsSaved('Vlog Mendoza');
     const project = projectByTitle('Vlog Mendoza');
     const twin = twinKit('Vlog Mendoza');
     const movements = loadDb().transactions.length;
@@ -1369,7 +1382,46 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     }
   });
 
+  it('el mismo brand kit sobre archivos que no lo tienen sí es un render; los de antes quedan como renderizados sin kit', async () => {
+    withoutPosts('Vlog Mendoza');
+    noOtherRenderWithItsKit('Vlog Mendoza');
+    const project = projectByTitle('Vlog Mendoza');
+    const kitId = project.brand_kit as string;
+    // The seed's files are from before any render drew a kit: nothing is flagged by itself…
+    expect((await apiCall(projects.getProject, { params: { id: project.id } })).render_outdated).toBe(false);
+    // …editing what the kit draws stamps them as rendered without one…
+    await apiCall(brandKits.updateBrandKit, { params: { id: kitId }, body: { secondary_color: '#FF00FF' } });
+    const stamped = loadDb().projects.find((item) => item.id === project.id)?.clips.find((clip) => clip.s3_object_key)?._renderedStyle;
+    expect([stamped?.kit_logo, stamped?.kit_font, stamped?.kit_secondary_color]).toEqual(['', '', '']);
+    // …and rendering them with that same kit is not «no cambia nada».
+    const movements = loadDb().transactions.length;
+    await apiCall(projects.rerenderProject, { params: { id: project.id }, body: { brand_kit: kitId } });
+    expect(loadDb().transactions).toHaveLength(movements + 1);
+  });
+
+  it('un brand kit no cambia lo que dibuja, ni se borra, mientras un proyecto que lo usa renderiza', async () => {
+    withoutPosts('Vlog Mendoza');
+    const project = projectByTitle('Vlog Mendoza');
+    const kitId = project.brand_kit as string;
+    await apiCall(projects.rerenderProject, { params: { id: project.id }, body: { editing_style: 'hormozi' } });
+
+    for (const attempt of [
+      () => apiCall(brandKits.updateBrandKit, { params: { id: kitId }, body: { primary_color: '#010203' } }),
+      () => apiCall(brandKits.updateBrandKit, { params: { id: kitId }, body: { secondary_color: '#010203' } }),
+      () => apiCall(brandKits.deleteBrandKit, { params: { id: kitId } }),
+    ]) {
+      const error = await fail(attempt());
+      expect([error.status, error.code]).toEqual([409, 'brand_kit_rendering']);
+      expect(error.message).toMatch(/se está renderizando/);
+    }
+    // What no render draws still changes.
+    const named = await apiCall(brandKits.updateBrandKit, { params: { id: kitId }, body: { name: 'Otro nombre', accent_color: '#123456' } });
+    expect(named.name).toBe('Otro nombre');
+  });
+
   it('guardar un brand kit que dibuja otra cosa es gratis y deja los clips desactualizados; editar o borrar el kit, también', async () => {
+    renderedAsSaved('Vlog Mendoza');
+    noOtherRenderWithItsKit('Vlog Mendoza');
     const project = projectByTitle('Vlog Mendoza');
     // The mock database is live: the kit it has now, before anything changes it.
     const kitId = project.brand_kit as string;
@@ -1418,11 +1470,12 @@ describe('mocks · renders pagos (views_clips.py)', () => {
 
   it('el mismo color con otras mayúsculas no es un cambio de estilo, y un segundo click con kit es el 409 de cualquier render', async () => {
     withoutPosts('Vlog Mendoza');
+    renderedAsSaved('Vlog Mendoza');
     const project = projectByTitle('Vlog Mendoza');
     const kit = otherKit(project);
     const movements = loadDb().transactions.length;
     for (const style of [{ trending_color: project.trending_color.toLowerCase() }, { subtitle_color: project.subtitle_color.toLowerCase() }]) {
-      // With the kit it already has: the kit draws the same.
+      // With the kit it already has, which its files were rendered with: the kit draws the same.
       const error = await fail(apiCall(projects.rerenderProject, { params: { id: project.id }, body: { brand_kit: project.brand_kit, ...style } }));
       expect([error.status, error.code]).toEqual([400, 'brand_kit_not_rendered']);
     }

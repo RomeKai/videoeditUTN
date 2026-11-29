@@ -7,7 +7,7 @@ import { adoptProject } from '../hybrid';
 import { priceOf, PRICING, stageStatusFor } from '../seed';
 import { planOf, serializeClip, serializeProject, serializeProjectRow } from '../serialize';
 import { startPaidRender } from '../render';
-import { keepRenderedStyle, normalizeColor, renderStyle, sameVideo, storedStyle, styleValue } from '../style';
+import { aClipLacksTheKit, keepRenderedStyle, normalizeColor, renderStyle, sameVideo, storedStyle, styleValue } from '../style';
 import { addActivity, InsufficientFunds, reserveAutoRender, reserveFunds, serveActivity, startRender } from '../sim';
 import { linkProvider } from '@/features/proyectos/project-view';
 import { formatBytes } from '@/lib/format';
@@ -521,7 +521,9 @@ export const projectsHandlers = [
     // The kit is saved with the style and never priced. One that draws something else (font, subtitle colors,
     // logo) is a change of style; one that draws the same, alone, would pay a render of the same video.
     const changes = Object.entries(style).filter(([key, value]) => styleValue(key, (project as Record<string, unknown>)[key]) !== value);
-    const kitChanges = kit !== undefined && !sameVideo(renderStyle(project, db.brandKits, { ...style, brand_kit: kit }), renderStyle(project, db.brandKits));
+    const wanted = renderStyle(project, db.brandKits, { ...style, ...(kit !== undefined ? { brand_kit: kit } : {}) });
+    // Also the same kit over files that do not have it (from before the kit was drawn): that render gives another video.
+    const kitChanges = kit !== undefined && (!sameVideo(wanted, renderStyle(project, db.brandKits)) || aClipLacksTheKit(project, wanted));
     // While it renders, a second click is the 409 of any render (startPaidRender), not «no cuesta tokens».
     if (kit !== undefined && changes.length === 0 && !kitChanges && project.status !== 'rendering') throw new MockHttpError(400, { error: BRAND_KIT_NOT_RENDERED, code: 'brand_kit_not_rendered' });
     // A whole video is its one clip; a clips project, the clips it delivered or failed (never a suggested draft; a draft a render paid for is one of them).

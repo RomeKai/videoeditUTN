@@ -1002,7 +1002,7 @@ def _render_final_edit(project_id, lock, attempt):
                         curr_t += dur
 
                     # Drawn with the project's brand kit, as every clip (services/brand_kit_render.py).
-                    with kit_font(kit) as kit_font_path:
+                    with kit_font(kit, project) as kit_font_path:
                         sub_config = StyleConfig(
                             font_size_percent=size_map.get(project.subtitle_size, 0.06),
                             y_position_percent=pos_map.get(project.subtitle_position, 0.85),

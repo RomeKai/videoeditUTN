@@ -53,6 +53,11 @@ export const BrandKitInput = z.object({
 });
 export type BrandKitInput = z.infer<typeof BrandKitInput>;
 
+/** The render reads the kit (font, subtitle colors, logo): it waits for the renders of the projects that use it. */
+const kitRenderingError = {
+  status: 409,
+  when: '`{ detail, error, code: "brand_kit_rendering" }`: un proyecto que usa el kit se está renderizando y el pedido cambia algo que el render dibuja (fuente principal, color de texto o de fondo, logo) o lo borra. El nombre, la descripción, el acento, la intro, el outro y el default cambian igual.',
+};
 const roleError = { status: 403, when: 'El rol no puede crear ni editar brand kits (Lector).' };
 /**
  * Each file has its cap (back/apps/core/upload_limits.py · BRAND_KIT_FILE_MAX_BYTES, the same as features/brand-kits/kit.ts):
@@ -89,7 +94,7 @@ export const createBrandKit = defineEndpoint({
   bodyType: 'multipart',
   response: BrandKit,
   successStatus: 201,
-  errors: [{ status: 400, when: 'Validación por campo (nombre vacío, color que no es hex, archivo inválido, archivo más pesado que su tope).' }, uploadTooLargeError, roleError],
+  errors: [{ status: 400, when: 'Validación por campo (nombre vacío, color que no es `#RRGGBB`, fuente que no se puede leer, logo que no es una imagen o de más de 4096 px de lado o 16 MP, archivo más pesado que su tope).' }, uploadTooLargeError, roleError],
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · BrandKitViewSet.create/perform_create',
@@ -119,7 +124,7 @@ export const updateBrandKit = defineEndpoint({
   request: BrandKitInput.partial(),
   bodyType: 'multipart',
   response: BrandKit,
-  errors: [{ status: 400, when: 'Validación por campo, también un archivo más pesado que su tope.' }, uploadTooLargeError, roleError, { status: 404, when: 'No existe o es de otro workspace.' }],
+  errors: [{ status: 400, when: 'Validación por campo, como al crear.' }, uploadTooLargeError, roleError, { status: 404, when: 'No existe o es de otro workspace.' }, kitRenderingError],
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · BrandKitViewSet.perform_update/_save_one_default + brand_kit_service',
@@ -135,7 +140,7 @@ export const deleteBrandKit = defineEndpoint({
   summary: 'Borra un brand kit. Los proyectos que lo usaban quedan sin kit (SET_NULL).',
   response: NoContent,
   successStatus: 204,
-  errors: [roleError],
+  errors: [roleError, kitRenderingError],
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · BrandKitViewSet.destroy',
