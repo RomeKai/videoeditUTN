@@ -104,10 +104,11 @@ class ScheduledPostSerializer(serializers.ModelSerializer):
     @extend_schema_field({'type': 'string', 'enum': ['none', 'pending', 'ready', 'failed']})
     def get_seo_status(self, post):
         from .services.scheduled_posts import seo_request_pending
+        from .tasks.social import _SEO_FROZEN_STATUSES
 
-        going_out = post.status in (ScheduledPost.Status.PROCESSING, ScheduledPost.Status.PUBLISHED)
+        going_out = post.status in _SEO_FROZEN_STATUSES
         if going_out:
-            # Its text is final: SEO never changes a post going out or out.
+            # Its text is final: SEO never changes a post queued, going out or out, so no text is on its way.
             return 'ready' if post.generated_caption and post.generated_hashtags is not None else 'none'
         if seo_request_pending(post):
             # Asked for (signals.queue_post_seo) and not answered yet: the previous text stays meanwhile.

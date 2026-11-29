@@ -110,13 +110,20 @@ class ClearKeyFailuresStayPlainTests(PublisherHarness, TestCase):
         self.assertEqual((post.status, post.error_log), (Status.FAILED, "Lock unavailable after 4 attempts: ConnectionError"))
 
     def test_an_error_before_the_first_call(self):
-        """The attempt marks the key before the call: that mark is not an earlier attempt's."""
+        """
+        The attempt marks the key before the call: that mark is not an earlier attempt's, and it goes once
+        the call never happened (review of #212, P4: the admin counted it as «may be out»).
+        """
+        from apps.integrations.admin import posts_in_flight
+
         post = self.make_post()
         with patch(PRESIGN, side_effect=RuntimeError("r2 down")), patch(PUBLISH) as send:
             self.run_task(post)
 
         send.assert_not_called()
         self.assertEqual((post.status, post.error_log), (Status.FAILED, "Critical: r2 down"))
+        self.assertFalse(post.publish_key_unclear)
+        self.assertFalse(posts_in_flight(self.workspace.pk))
 
 
 class LateCopyOfAPostThatMovedOnTests(PublisherHarness, TestCase):

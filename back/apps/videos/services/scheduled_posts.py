@@ -672,6 +672,11 @@ def _queue_dispatch():
     logger.info("posts.dispatch_queued")
 
 
+def goes_out_now(post, now):
+    """SCHEDULED for now: `publish_at` no later than NOW_TOLERANCE from ``now``, what _when calls "now"."""
+    return post.status == Status.SCHEDULED and post.publish_at <= now + NOW_TOLERANCE
+
+
 def dispatch_if_due(posts, now, waiting=()):
     """
     Call inside the write's transaction. When one of ``posts`` is SCHEDULED
@@ -686,8 +691,7 @@ def dispatch_if_due(posts, now, waiting=()):
     rolls back.
     """
     if any(
-        post.status == Status.SCHEDULED and post.publish_at <= now + NOW_TOLERANCE
-        and post.pk not in waiting and not waits_for_ai_text(post, now)
+        goes_out_now(post, now) and post.pk not in waiting and not waits_for_ai_text(post, now)
         for post in posts
     ):
         transaction.on_commit(_queue_dispatch)
@@ -814,7 +818,14 @@ def create_posts(workspace, items, *, key=None, print_=None, many=False):
             # The API decides about the AI text here; the post_save signal leaves it alone.
             post.seo_decided = True
             seo = 'none'
-            if seo_requested(projects[clip.project_id]) and not (post.caption and post.hashtags):
+            # A post that goes out now with a caption of its own goes out as this answer shows it: an AI
+            # text asked for it could land before the dispatcher queues it (its message is sent first)
+            # and add hashtags nobody saw. Scheduled for later, the text lands on a post the API shows
+            # and the user can still change before it is queued.
+            if (
+                seo_requested(projects[clip.project_id]) and not (post.caption and post.hashtags)
+                and not (post.caption and goes_out_now(post, now))
+            ):
                 reused = reusable_ai_text(clip, post.platform)
                 if reused:
                     post.generated_caption, post.generated_hashtags = reused
@@ -918,6 +929,15 @@ def update_post(workspace, post_id, data):
         elif edited and post.status == Status.SCHEDULED:
             # Emptying the text of a post that goes out, after its AI text failed.
             _check_has_text(post, data.get('allow_empty_text', False), now)
+        if (
+            post.caption and goes_out_now(post, now) and seo_request_pending(post, now)
+            and (edited or not waits_for_ai_text(post, now))
+        ):
+            # It goes out now with a caption of its own (saved after the request, so it does not wait):
+            # the AI text on its way no longer lands (process_video_seo stores a text only while its request
+            # is on record), and it goes out as this answer shows it. The same rule as create_posts.
+            post.seo_requested_at = None
+            fields.append('seo_requested_at')
         post.save(update_fields=fields)
         if edited:
             post.refresh_from_db(fields=['text_edited_at'])

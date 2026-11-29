@@ -122,6 +122,57 @@ class TrimSavedWithoutRenderTests(RenderedClipHarness, TestCase):
         self.assertEqual(overlong_clip_duration(self.clip, Platform.YOUTUBE_SHORTS), 200)
 
 
+class TrimWithAPendingPostTests(RenderedClipHarness, TestCase):
+    """
+    Review of #212 (P1): «Guardar» of a new trim was accepted while the clip had a SCHEDULED post, the
+    render that fixes it was 409 `posts_pending`, moving the post was 400, and at its time the post
+    failed `clip_render_outdated` although the file it was confirmed with was still there.
+    """
+
+    def setUp(self):
+        super().setUp()
+        VideoProject.objects.filter(pk=self.project.pk).update(pipeline_stage=VideoProject.PipelineStage.COMPLETED)
+        self.rendered(0, 30)
+
+    def patch_clip(self, **body):
+        return self.api.patch(reverse("clip-detail", args=[self.clip.pk]), body, format="json", **self.headers)
+
+    def test_the_trim_waits_for_the_post_and_the_post_goes_out_with_its_file(self):
+        for status in (Status.SCHEDULED, Status.QUEUED, Status.PROCESSING):
+            with self.subTest(status=status):
+                post = self.make_post(Platform.INSTAGRAM_REELS, status=status, caption="x")
+
+                response = self.patch_clip(end_time=20)
+
+                self.assertEqual((response.status_code, response.json()), (409, {
+                    "error": "Este clip tiene publicaciones programadas o en curso: cancelalas o esperá a que se "
+                             "publiquen antes de cambiar su recorte.",
+                    "code": "posts_pending",
+                }))
+                self.clip.refresh_from_db()
+                self.assertEqual((self.clip.end_time, render_outdated(self.clip)), (30, False))
+                post.delete()
+
+        post = self.make_post(Platform.INSTAGRAM_REELS, caption="x")
+        with patch(PUBLISH, return_value=PUBLISHED) as publish:
+            self.run_task(post)
+        self.assertEqual((post.status, publish.call_count), (Status.PUBLISHED, 1))
+
+    def test_the_title_still_changes(self):
+        self.make_post(Platform.INSTAGRAM_REELS, status=Status.SCHEDULED, caption="x")
+
+        response = self.patch_clip(title="Otro título")
+
+        self.assertEqual((response.status_code, response.json()["title"]), (200, "Otro título"))
+
+    def test_a_draft_or_a_failed_post_does_not_hold_the_trim(self):
+        """Neither goes out before it is sent or retried, which ask for the render (clip_render_outdated)."""
+        self.make_post(Platform.INSTAGRAM_REELS, status=Status.DRAFT)
+        self.make_post(Platform.TIKTOK, status=Status.FAILED, error_log="provider_rejected")
+
+        self.assertEqual(self.patch_clip(end_time=20).status_code, 200)
+
+
 class RenderRecordsItsTrimTests(ClaimHarness, TestCase):
     def test_the_render_saves_the_trim_it_read_with_its_file(self):
         clip = self.make_clip()

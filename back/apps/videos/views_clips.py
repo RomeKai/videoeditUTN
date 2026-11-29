@@ -185,17 +185,22 @@ def _render_refusal(project, clips):
     return None
 
 
-def _posts_refusal(clips):
+def _posts_refusal(clips, before='renderizarlo de nuevo'):
     """
     The 409 of a clip with a file that a post may still publish (scheduled,
     queued or uploading): its render would replace that file and delete the
-    old one under the post. The post is cancelled or published first.
+    old one under the post. The post is cancelled or published first. The
+    trim of such a clip does not change either (ClipDetailView.patch): its
+    file would no longer be its cut (scheduled_posts.render_outdated), and the
+    post confirmed with it would fail at its time with no way out, since the
+    render that fixes it is this same 409. ``before``: what the person wants
+    to do, for the sentence.
     """
     with_file = [clip.pk for clip in clips if clip.s3_object_key or clip.status in _DELIVERED]
     if with_file and ScheduledPost.objects.filter(video_clip_id__in=with_file, status__in=_PENDING_POSTS).exists():
         return _error(409, (
             "Este clip tiene publicaciones programadas o en curso: cancelalas o esperá a que se publiquen "
-            "antes de renderizarlo de nuevo."
+            f"antes de {before}."
         ), 'posts_pending')
     return None
 
@@ -555,6 +560,9 @@ class ClipDetailView(_WorkspaceScoped):
     the clip's previews (rows now, files after the commit): they show the old one.
     Its file stays the old cut (``rendered_start_time``/``rendered_end_time``), so
     the clip is not published until it is rendered again (scheduled_posts.render_outdated).
+    So the trim does not change either while a post of the clip is scheduled,
+    queued or uploading (409 ``posts_pending``, as its render): that post goes
+    out with the file it was confirmed with.
 
     ``DELETE``: the clip with its scheduled posts, layers and previews, and its
     files after the commit. 409 while the project renders or processes (a
@@ -575,7 +583,8 @@ class ClipDetailView(_WorkspaceScoped):
         400: OpenApiResponse(description='Por campo: recorte inválido, fuera del video o más largo que un render.'),
         409: OpenApiResponse(description=(
             'El recorte no cambia mientras el proyecto renderiza (`project_rendering`) o se procesa '
-            '(`project_processing`).'
+            '(`project_processing`), ni mientras el clip tiene publicaciones programadas, en cola o '
+            'subiéndose (`posts_pending`).'
         )),
     })
     def patch(self, request, clip_id):
@@ -633,6 +642,10 @@ class ClipDetailView(_WorkspaceScoped):
         if project.status in _PROCESSING:
             # An auto-render may have priced these bounds already.
             raise _Refused(_error(409, PROJECT_PROCESSING, 'project_processing'))
+        # A post confirmed with this file goes out with it: its trim stays the file's (_posts_refusal).
+        refusal = _posts_refusal([clip], before='cambiar su recorte')
+        if refusal is not None:
+            raise _Refused(refusal)
         if end <= start:
             raise _Refused(Response({"end_time": ["El fin tiene que ser mayor que el inicio."]}, status=400))
         duration = _source_duration(project)

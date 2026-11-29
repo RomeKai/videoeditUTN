@@ -489,8 +489,13 @@ def upload_to_social_network(self, post_id):
                 error_log = unclear if unclear_before else error_log
             else:
                 error_log = _unless_unclear(error_log, unclear)
+        changes = {'error_log': error_log}
+        if loaded and not unclear_before and not sending and not published:
+            # This attempt set the flag before a call it never made: nothing went out with this key, and
+            # the flag would count it as «may be out» (integrations.admin.posts_in_flight).
+            changes['publish_key_unclear'] = False
         # Not loaded: this copy may be a late one of a post that is out or moved on (_fail_post).
-        _fail_post(post_id, unread=not loaded, error_log=error_log)
+        _fail_post(post_id, unread=not loaded, **changes)
         # Re-raised so Celery records FAILURE instead of reporting a silent SUCCESS.
         raise
 
@@ -912,14 +917,20 @@ def _generate_post_metadata(task, post, capacity_waited_s, regenerate=False):
             caption=Case(When(asked, then=Value('')), default=F('caption'), output_field=TextField()),
             hashtags=Case(When(asked, then=Value([], output_field=JSONField())), default=F('hashtags'), output_field=JSONField()),
         )
-    stored = ScheduledPost.objects.filter(id=post.id).exclude(
-        status__in=_SEO_FROZEN_STATUSES,
-    ).update(**fields)
+    target = ScheduledPost.objects.filter(id=post.id)
+    if served is not None:
+        # Only while its request is on record (this one, or a newer «Regenerar»): a request that ended
+        # meanwhile (the post went out now with its own caption, scheduled_posts.update_post) waits for
+        # no text, and the API already showed the post without it.
+        target = target.filter(seo_requested_at__gte=served)
+    stored = target.exclude(status__in=_SEO_FROZEN_STATUSES).update(**fields)
     if not stored:
-        # Queued or publishing since this run read it: its text is final (_SEO_FROZEN_STATUSES).
+        # Queued or publishing since this run read it (its text is final, _SEO_FROZEN_STATUSES), or its
+        # request is over.
+        over = served is not None and not ScheduledPost.objects.filter(id=post.id, seo_requested_at__gte=served).exists()
         _seo_pending_clear(post.id)
         _end_seo_request(post.id)
-        logger.info("seo.skipped post_id=%s reason=publishing", post.id)
+        logger.info("seo.skipped post_id=%s reason=%s", post.id, 'request_over' if over else 'publishing')
         return "SEO Skipped"
     _recover_seo_failed_post(post.id)
     _seo_pending_clear(post.id)

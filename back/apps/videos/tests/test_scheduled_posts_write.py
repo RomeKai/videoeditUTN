@@ -875,9 +875,10 @@ class DispatchNowTests(PostsWriteHarness):
         self.assertEqual(response.json()["seo_status"], "pending")
         self.seo_delay.assert_called_once()
         self.dispatch.assert_not_called()
-        # Its own caption does not need the AI's (the hashtags may still come from it).
+        # Its own caption goes now as the answer shows it: no AI text is asked (review of #212: its hashtags
+        # could land before the dispatcher queued it, unseen).
         response = self.committed(lambda: self.create(video_clip=str(clip.pk), platform=Platform.YOUTUBE_SHORTS, caption="Mío"))
-        self.assertEqual(self.seo_delay.call_count, 2)
+        self.assertEqual((response.json()["seo_status"], self.seo_delay.call_count), ("none", 1))
         self.dispatch.assert_called_once_with(retry=False)
 
     def test_a_batch_runs_the_dispatcher_only_for_the_posts_that_do_not_wait(self):

@@ -18,8 +18,7 @@ from rest_framework.test import APIClient
 from apps.integrations.models import SocialProfile
 from apps.integrations.tests.helpers import PUBLISH, PUBLISHED, give_social_profile
 from apps.videos.models import ScheduledPost, VideoClip
-from apps.videos.services.scheduled_posts import waits_for_ai_text
-from apps.videos.tasks import dispatch_scheduled_posts_batch, upload_to_social_network
+from apps.videos.tasks import dispatch_scheduled_posts_batch, process_video_seo, upload_to_social_network
 from apps.videos.tests.test_publisher import PRESIGN
 from apps.videos.tests.test_seo_regenerate_state import SeoStateHarness
 from apps.videos.tests.test_seo_task import CAPTION, TAGS
@@ -139,25 +138,112 @@ class QueuedTextIsFinalTests(QueuedPostHarness, TestCase):
         self.assertEqual((self.post.status, self.post.caption, self.post.generated_caption), (Status.QUEUED, "Lo escribí yo", None))
         self.assertIsNone(self.post.seo_requested_at)
 
-    def test_publish_now_with_a_caption_goes_out_as_the_api_showed_it(self):
-        """Review: «Publicar ahora» with a caption only, in a project with SEO: the AI hashtags landed on the
-        QUEUED post before the worker read it, and went out unconfirmed."""
+    def test_a_queued_post_never_reads_pending(self):
+        """Review of #212: its text is final, so no text is on its way, whatever its request says."""
+        asked = timezone.now()
+        self.set_post(
+            status=Status.SCHEDULED, publish_at=timezone.now() + timedelta(minutes=40), caption="Mío", hashtags=[],
+            seo_requested_at=asked, text_edited_at=asked,
+        )
+        self.assertEqual(self.dispatch(), Status.QUEUED)  # its caption came with the request: it does not wait
+
+        shown = self.seo_status()
+        self.assertEqual((shown["status"], shown["seo_status"]), ("QUEUED", "none"))
+
+
+class PublishNowWithACaptionTests(QueuedPostHarness, TestCase):
+    """
+    «Publicar ahora» with a caption of its own, in a project with SEO, goes out as the API's answer showed
+    it. Review of #212: the AI text was asked for it, its message was sent before the dispatcher's, and a
+    worker that took it first stored hashtags on the SCHEDULED post that then went out unseen.
+    """
+
+    def create_now(self, **body):
         ScheduledPost.objects.filter(pk=self.post.pk).delete()
-        with patch("apps.videos.tasks.process_video_seo.delay"), \
-                patch("apps.videos.tasks.dispatch_scheduled_posts_batch.apply_async"), \
+        order = []
+        with patch.object(process_video_seo, "delay", side_effect=lambda *a, **k: order.append("seo")), \
+                patch.object(dispatch_scheduled_posts_batch, "apply_async", side_effect=lambda *a, **k: order.append("dispatch")), \
                 self.captureOnCommitCallbacks(execute=True):
             created = self.api.post(reverse("scheduled-post-list"), {
-                "video_clip": str(self.clip.pk), "platform": Platform.INSTAGRAM_REELS, "caption": "Solo mi texto",
+                "video_clip": str(self.clip.pk), "platform": Platform.INSTAGRAM_REELS, **body,
             }, format="json", **self.headers)
         self.assertEqual(created.status_code, 201, created.content)
-        self.assertEqual(created.json()["seo_status"], "pending")
         self.post = ScheduledPost.objects.get(pk=created.json()["id"])
-        self.assertFalse(waits_for_ai_text(self.post))  # its caption came with the request
+        return created.json(), order
 
+    def test_no_ai_text_is_asked_and_it_goes_out_as_shown(self):
+        body, order = self.create_now(caption="Solo mi texto")
+
+        self.assertEqual(order, ["dispatch"])  # no SEO message to race the dispatcher
+        self.assertEqual((body["caption"], body["hashtags"], body["seo_status"]), ("Solo mi texto", [], "none"))
+        self.assertIsNone(self.post.seo_requested_at)
         self.assertEqual(self.dispatch(), Status.QUEUED)
-        # The worker is late (renders on the same pool): the AI text comes first, and does not land.
-        self.assertEqual(self.run_task(), "SEO Skipped")
-        shown = self.seo_status()
-        self.assertEqual((shown["caption"], shown["hashtags"], shown["seo_status"]), ("Solo mi texto", [], "none"))
-
         self.assertEqual(self.publish(), "Solo mi texto")
+
+    def test_scheduled_for_later_it_still_gets_the_ai_text(self):
+        """Programar: the text lands on a post the API shows and the user can change before it is queued."""
+        body, order = self.create_now(caption="Solo mi texto", publish_at=(timezone.now() + timedelta(days=1)).isoformat())
+
+        self.assertEqual((order, body["seo_status"]), (["seo"], "pending"))
+
+    def test_without_a_caption_it_waits_for_the_text(self):
+        body, order = self.create_now()
+
+        self.assertEqual((order, body["seo_status"]), (["seo"], "pending"))
+        self.assertEqual(self.dispatch(), Status.SCHEDULED)
+
+    def test_a_draft_sent_now_with_a_caption_does_not_take_the_text_on_its_way(self):
+        """The E1 panel: its draft asked for the text; the user writes a caption and publishes it now."""
+        self.set_post(status=Status.DRAFT, publish_at=timezone.now(), seo_requested_at=timezone.now())
+        with patch.object(dispatch_scheduled_posts_batch, "apply_async"), self.captureOnCommitCallbacks(execute=True):
+            response = self.api.patch(
+                reverse("scheduled-post-detail", args=[self.post.pk]),
+                {"caption": "Mi texto", "hashtags": [], "publish_at": None}, format="json", **self.headers,
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual((response.json()["hashtags"], response.json()["seo_status"]), ([], "none"))
+
+        # The generation that was already running ends without storing anything.
+        self.assertEqual(self.run_task(), "SEO Skipped")
+        self.post.refresh_from_db()
+        self.assertEqual((self.post.status, self.post.generated_hashtags), (Status.SCHEDULED, None))
+        self.assertEqual(self.dispatch(), Status.QUEUED)
+        self.assertEqual(self.publish(), "Mi texto")
+
+    def test_a_text_whose_request_ended_while_it_was_generated_is_not_stored(self):
+        self.set_post(status=Status.SCHEDULED, caption="Mi texto", seo_requested_at=timezone.now())
+
+        def request_ended_meanwhile(request):
+            ScheduledPost.objects.filter(pk=self.post.pk).update(seo_requested_at=None)
+            return self.generate.return_value
+
+        generated = self.generate.return_value
+        self.generate.side_effect = request_ended_meanwhile
+        self.generate.return_value = generated
+
+        self.assertEqual(self.run_task(), "SEO Skipped")
+        self.post.refresh_from_db()
+        self.assertEqual((self.post.status, self.post.generated_caption), (Status.SCHEDULED, None))
+
+
+class DispatcherWithEmptyColumnsTests(QueuedPostHarness, TestCase):
+    """Review of #212 (P3): what the dispatcher queues, with the NULL columns of waiting_for_ai_text."""
+
+    def queued(self, **fields):
+        self.set_post(status=Status.SCHEDULED, publish_at=timezone.now() - timedelta(minutes=1), **fields)
+        return self.dispatch() == Status.QUEUED
+
+    def test_cases(self):
+        now = timezone.now()
+        cases = {
+            "no request, no caption": (dict(caption="", seo_requested_at=None, text_edited_at=None, generated_caption="g"), True),
+            "no request, caption, edited null": (dict(caption="c", seo_requested_at=None, text_edited_at=None), True),
+            "no request, caption, edited set": (dict(caption="c", seo_requested_at=None, text_edited_at=now), True),
+            "pending, caption, edited null": (dict(caption="c", seo_requested_at=now, text_edited_at=None), False),
+            "pending, caption, edited after": (dict(caption="c", seo_requested_at=now, text_edited_at=now + timedelta(seconds=1)), True),
+            "pending, caption, edited equal": (dict(caption="c", seo_requested_at=now, text_edited_at=now), True),
+            "pending, caption, edited before": (dict(caption="c", seo_requested_at=now, text_edited_at=now - timedelta(seconds=1)), False),
+            "pending, no caption, edited after": (dict(caption="", seo_requested_at=now, text_edited_at=now + timedelta(seconds=1)), False),
+        }
+        got = {name: self.queued(**fields) for name, (fields, _) in cases.items()}
+        self.assertEqual(got, {name: queued for name, (_, queued) in cases.items()})
