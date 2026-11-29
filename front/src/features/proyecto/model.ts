@@ -6,7 +6,7 @@ import { groupTranscript, type TranscriptLine } from '@/lib/download';
 import { autoRenderSkippedMessage } from '@/lib/error-messages';
 import { formatDuration, formatMinutes, formatNumber, formatRelative, formatTime, formatTokens, plural } from '@/lib/format';
 import { estimateCost, type CostEstimate } from '@/lib/pricing';
-import { countClips, describeProjectStatus, etaLabel, LABELS, type ProjectStatusView, type StatusTone } from '@/lib/project-status';
+import { countClips, describeProjectStatus, etaLabel, retryLabel, LABELS, type ProjectStatusView, type StatusTone } from '@/lib/project-status';
 import type { IconName } from '@/ui/Icon';
 import type { StageState } from '@/ui/StageStepper';
 
@@ -164,7 +164,7 @@ type StepsProject = Pick<
   Project,
   'status' | 'pipeline_stage' | 'pipeline_stage_status' | 'pipeline_error_code' | 'clips' | 'project_type' | 'auto_render_bypass' | 'stage_timings' | 'metadata'
 > &
-  Partial<Pick<Project, 'ai_rationale_log'>>;
+  Partial<Pick<Project, 'ai_rationale_log' | 'retry'>>;
 
 /**
  * How many clips the selection suggested (`ai_rationale_log.suggestions_count`, what Actividad says in
@@ -212,7 +212,7 @@ export function buildProcessSteps(project: StepsProject, now: number = Date.now(
     else {
       const mapped = fromStatus(project.pipeline_stage_status?.[stage]);
       // The backend marks a stage `failed` on every failure it is going to retry, while the project stays
-      // `ingesting` during the backoff. Internal retries are not shown (map §3): it keeps saying "En curso".
+      // `ingesting` during the backoff: the step keeps running, and says it is retrying (`retry`, below).
       if (mapped === 'fail' && !failed) state = 'run';
       else if (mapped && mapped !== 'done') state = mapped;
       else if (finished === index - 1 && active) state = 'run';
@@ -237,9 +237,14 @@ export function buildProcessSteps(project: StepsProject, now: number = Date.now(
       else description = 'No arranca sola: empieza cuando revises y apruebes los clips.';
     }
 
+    // The step that is retried says so: nobody should watch "En curso" for minutes without knowing why.
+    const retrying = key !== 'render' && state === 'run' && project.retry ? project.retry : null;
+    if (retrying) description = `Tuvimos un problema y lo estamos intentando de nuevo: intento ${retrying.attempt} de ${retrying.max_attempts}.`;
+    const stateLabel = retrying ? 'Reintentando' : STATE_LABEL[state];
+
     const { startedAt, durationSeconds } = stepTimes(timing, state, now);
     const gated = key === 'render' && !single && !bypass && state === 'pending' && !failed;
-    return { key, label: single && key === 'render' ? 'Editar el video' : text.label, state, stateLabel: STATE_LABEL[state], description, startedAt, durationSeconds, gated };
+    return { key, label: single && key === 'render' ? 'Editar el video' : text.label, state, stateLabel, description, startedAt, durationSeconds, gated };
   });
 
   if (queued && steps[0]) {
@@ -293,15 +298,18 @@ export function totalProcessSeconds(project: Pick<Project, 'stage_timings'>): nu
 
 /* ── Header ─────────────────────────────────────────────────────────────── */
 
-type HeaderProject = Pick<Project, 'status' | 'pipeline_error_at' | 'eta_seconds' | 'stage_timings' | 'project_type' | 'metadata' | 'created_at'>;
+type HeaderProject = Pick<Project, 'status' | 'pipeline_error_at' | 'eta_seconds' | 'stage_timings' | 'project_type' | 'metadata' | 'created_at'> &
+  Partial<Pick<Project, 'retry'>>;
 
-/** Line under the title: the text of map §3, with the estimate, the wait or when it failed. */
+/** Line under the title: the text of map §3, with the retry, the estimate, the wait or when it failed. */
 export function headerStatusText(project: HeaderProject, view: ProjectStatusView, now: number = Date.now()): string {
   // While it goes through the steps, and in the queue too: the estimate counts the stages from the first one.
   const eta = etaLabel(project, view);
-  if (eta) {
+  // «Paso 4 de 4 · Reintentando (2 de 4)… · faltan ≈ 45 s para revisar»: the estimate includes the wait.
+  const retry = retryLabel(project, view);
+  if (eta || retry) {
     const goal = isWholeVideo(project) ? 'para terminar' : 'para revisar';
-    return `${view.text.replace(/\.$/, '')} · faltan ${eta} ${goal}`;
+    return [view.text.replace(/\.$/, ''), retry, eta ? `faltan ${eta} ${goal}` : null].filter(Boolean).join(' · ');
   }
   if (view.key === 'waiting') {
     const finishedAt = Object.values(project.stage_timings ?? {})
@@ -628,12 +636,31 @@ export function pteAppliedLines(applied: Record<string, unknown>): PteLine[] {
   });
 }
 
-export function pteIgnoredLines(ignored: ReadonlyArray<{ field: string; reason: string }>): PteLine[] {
-  return ignored.map((item) => ({
-    key: item.field,
-    title: PTE_FIELD_LABEL[item.field] ?? item.field,
-    detail: PTE_REASON[item.reason] ?? 'Todavía no está disponible.',
-  }));
+/** What a prompt may ask for and the product does not do yet (reason `unsupported`): its name and why. */
+const PTE_UNSUPPORTED: Record<string, { title: string; detail: string }> = {
+  clip_duration: { title: 'Duración de los clips', detail: 'Todavía no se puede pedir una duración: la ajustás clip por clip en la revisión.' },
+  background_music: { title: 'Música de fondo', detail: 'Todavía no agregamos música a los clips.' },
+  brand_logo: { title: 'Logo de tu marca', detail: 'Todavía no ponemos el logo en los clips.' },
+  transitions: { title: 'Transiciones', detail: 'Todavía no agregamos transiciones.' },
+  effects: { title: 'Efectos', detail: 'Todavía no agregamos efectos ni filtros.' },
+  voiceover: { title: 'Voz en off', detail: 'Todavía no agregamos voz en off ni doblaje.' },
+  translation: { title: 'Traducción', detail: 'Todavía no traducimos los subtítulos.' },
+};
+
+export function pteIgnoredLines(ignored: ReadonlyArray<{ field: string; reason: string; text?: string }>): PteLine[] {
+  return ignored.map((item, index) => {
+    if (item.reason === 'unsupported') {
+      const known = PTE_UNSUPPORTED[item.field];
+      if (known) return { key: item.field, ...known };
+      // Something else the AI could not map: the person's own words.
+      if (item.text) return { key: `other-${index}`, title: `«${item.text}»`, detail: 'No lo pudimos aplicar: todavía no está disponible.' };
+    }
+    return {
+      key: item.field,
+      title: PTE_FIELD_LABEL[item.field] ?? item.field,
+      detail: PTE_REASON[item.reason] ?? 'Todavía no está disponible.',
+    };
+  });
 }
 
 /* ── Clips ──────────────────────────────────────────────────────────────── */

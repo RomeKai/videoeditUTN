@@ -109,9 +109,10 @@ La lista corta. El detalle de cada punto está abajo.
 
 - [ ] Keys de IA en `back/.env`: `OPENAI_API_KEY` y `GEMINI_API_KEY`, y `GROQ_API_KEY` si va V2. Con cuota.
 - [ ] `AI_CORE_V2_ENABLED` decidido y probado con el video de la demo.
-- [ ] **El modelo principal responde.** Si `gemini-3.8-flash` está saturado (503, o no contesta), poné `AI_DEFAULT_LLM_MODEL=gemini/gemini-3.5-flash-lite` en `back/.env` y recreá `web`, `worker` y `beat`. Con el principal colgado, cada paso con IA (elegir los clips, leer el prompt, el texto de una publicación) espera 60 s (`AI_LLM_TIMEOUT_SECONDS`) antes de pasar al de respaldo: en el ensayo 8 el principal contestó 1 llamada de 23.
+- [ ] **El modelo principal responde.** Si `gemini-3.8-flash` está saturado (503, o no contesta), poné `AI_DEFAULT_LLM_MODEL=gemini/gemini-3.5-flash-lite` en `back/.env` y recreá `web`, `worker` y `beat`. Con el principal colgado, cada paso con IA (elegir los clips, leer el prompt, el texto de una publicación) espera 20 s (`AI_LLM_PRIMARY_TIMEOUT_SECONDS`; eran 60 s hasta el ensayo 8) antes de pasar al de respaldo: en el ensayo 8 el principal contestó 1 llamada de 23.
 - [ ] `SECRET_KEY` cambiada, `USE_R2=False`, `MAINTENANCE_MODE=False`.
-- [ ] El video de prueba, en un archivo, en la máquina de la presentación, **con habla en español**: la transcripción fuerza `language="es"`, y en el ensayo 8 partes de un audio en inglés volvieron traducidas, con subtítulos que no coinciden con lo que se oye.
+- [ ] El video de prueba, en un archivo, en la máquina de la presentación, **con habla en español**, que es lo que se ensayó. Para la demo, poné `AI_TRANSCRIPTION_LANGUAGE=es` en `back/.env` (y recreá `web`, `worker` y `beat`): la transcripción se comporta igual que en todos los ensayos, con el idioma fijo. Sin esa variable Whisper detecta el idioma, y eso todavía no corrió contra el Whisper real con un video en español. Con `es` fijo, un audio en otro idioma vuelve traducido: en el ensayo 8, con el idioma forzado, partes de un audio en inglés volvieron traducidas, con subtítulos que no coinciden con lo que se oye.
+- [ ] `AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE` sin tocar (`False`): los modelos reciben la misma temperatura que en los ensayos. En el log del worker, LiteLLM avisa en cada llamada que una temperatura menor a 1.0 en Gemini 3 «can cause infinite loops»: es esperado y no pasó en ningún ensayo.
 - [ ] `demo up -d --build`, y `demo ps` con `web` en «healthy». Las migraciones corren solas al arrancar `web`.
 - [ ] `demo exec web python manage.py seed_demo --with-projects --reset-projects`.
 - [ ] Un ensayo completo del [recorrido](#4-el-recorrido) el día anterior, en esa máquina y en ese Chrome.
@@ -152,7 +153,7 @@ Cuánto tarda cada cosa en CPU:
 | Render con seguimiento de caras, 1080p o layout «Quien habla» | Hasta 4 veces la duración del clip | `RENDER_CLIP_SECONDS_PER_SECOND` |
 | Transcripción con Groq (`AI_CORE_V2_ENABLED=True`) | Segundos | ADR-002 (addendum), sin medir acá |
 | Transcripción con Whisper local (`False`) | 5 a 7 min por cada 10 min de video. La primera vez cada proceso del worker baja el modelo (139 MB) | ADR-002 (addendum); la descarga, medida |
-| Elegir los clips (Gemini) | Hasta 60 s por llamada | `AI_LLM_TIMEOUT_SECONDS`, sin medir acá |
+| Elegir los clips (Gemini) | Hasta 20 s el modelo principal y hasta 60 s el de respaldo | `AI_LLM_PRIMARY_TIMEOUT_SECONDS` y `AI_LLM_TIMEOUT_SECONDS`, sin medir acá |
 | Construir las imágenes la primera vez | Varios minutos, según la conexión | Sin medir |
 
 Regla práctica: con Groq, un video de 2 minutos está listo para revisar en alrededor de un minuto. Con Whisper local no lo proceses en vivo: usá lo que dejaste preparado.

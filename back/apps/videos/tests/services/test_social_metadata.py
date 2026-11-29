@@ -126,7 +126,8 @@ class ServiceTests(SimpleTestCase):
         call = fake.calls[0]
         self.assertEqual(call["api_key"], "gemini-key")
         self.assertEqual(fake.api_key, "GLOBAL-UNTOUCHED")  # the global key is never touched
-        self.assertEqual(call["timeout"], 42.0)
+        # The primary's first-attempt timeout (AI_LLM_PRIMARY_TIMEOUT_SECONDS), below the 42 s.
+        self.assertEqual(call["timeout"], 20.0)
         self.assertEqual(call["num_retries"], 0)
         self.assertEqual(call["temperature"], 0.7)
         self.assertEqual(call["response_format"]["response_schema"]["required"], ["caption", "hashtags"])

@@ -146,14 +146,15 @@
   "expected": {}
  },
  {
-  "name": "color en palabras",
+  "name": "color en palabras: lo completa el vocabulario fijo",
   "prompt": "subtítulos en rojo",
   "llm": {
    "subtitle_color": "red",
    "add_subtitles": true
   },
   "expected": {
-   "add_subtitles": true
+   "add_subtitles": true,
+   "subtitle_color": "#FF0000"
   }
  },
  {

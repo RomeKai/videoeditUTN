@@ -14,7 +14,11 @@ Resumen and Actividad), read from what the backend already keeps:
 - ``uploaded_by_detail``: who created the project, as a ``UserRef``.
 - ``eta_seconds``: while a project is processing, how long until "Listo para
   revisar": the estimate for its duration (the same one Nuevo proyecto shows,
-  apps.payments.services.estimate) minus what its finished stages took.
+  apps.payments.services.estimate) minus what its finished stages took, plus
+  the wait until the next attempt while it retries.
+- ``retry``: the retry the ingestion scheduled after a transient error
+  (``metadata['pipeline_retry']``), while the project is still at the stage
+  that failed: which attempt, out of how many, and when it starts.
 """
 import math
 import uuid
@@ -30,7 +34,7 @@ from .project_activity import user_ref
 CREATION_RESERVATION_KEY = 'reservation_id'
 _CACHE_KEY = '_project_creation_reservations'
 _ROOT_KEY = '_project_creation_reservations_root'
-_RATIO_KEY = '_project_review_seconds_per_second'
+_MODEL_KEY = '_project_review_eta_model'
 
 # No stage and no video lasts this long (115 days): a larger number in the
 # metadata is not a duration, and it would overflow the dates and the ETA.
@@ -217,27 +221,72 @@ def uploaded_by_detail(project):
     return user_ref(project.uploaded_by) if project.uploaded_by_id else None
 
 
-def _review_ratio(context):
+PIPELINE_RETRY_KEY = 'pipeline_retry'
+# More attempts than any configuration gives: a larger number is not a count.
+MAX_ATTEMPTS = 1000
+
+
+def retry_state(project):
     """
-    Seconds of processing per second of video, read once per response and kept
-    in the serializer ``context``: when the cache does not have it (or does
-    not answer), a list of projects being processed costs one query, not one
-    per project.
+    ``{attempt, max_attempts, next_attempt_at}`` while the ingestion retries
+    after a transient error, else None: not processing, never retried, the
+    project already moved past the stage that failed (the retry worked), or
+    what the metadata holds is not a retry.
     """
-    from apps.payments.services.estimate import review_seconds_per_second
+    from apps.videos.models import VideoProject
+
+    if project.status not in (VideoProject.Status.UPLOADED, VideoProject.Status.INGESTING):
+        return None
+    state = _metadata(project).get(PIPELINE_RETRY_KEY)
+    if not isinstance(state, dict) or state.get('stage') != project.pipeline_stage:
+        return None
+    attempt, max_attempts = state.get('attempt'), state.get('max_attempts')
+    for count in (attempt, max_attempts):
+        if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_ATTEMPTS:
+            return None
+    if attempt > max_attempts:
+        return None
+    return {
+        'attempt': attempt,
+        'max_attempts': max_attempts,
+        'next_attempt_at': _iso(_parse(state.get('next_attempt_at'))),
+    }
+
+
+def _retry_wait_seconds(project, now=None):
+    """Seconds until the next attempt of a project that retries; 0 once it is due."""
+    state = retry_state(project)
+    next_at = _parse(state['next_attempt_at']) if state else None
+    if next_at is None:
+        return 0
+    try:
+        wait = (next_at - (now or datetime.now(timezone.utc))).total_seconds()
+    except (OverflowError, TypeError):
+        return 0
+    return wait if 0 < wait <= MAX_SECONDS else 0
+
+
+def _review_model(context):
+    """
+    The ETA model (fixed seconds, seconds per second of video), read once per
+    response and kept in the serializer ``context``: when the cache does not
+    have it (or does not answer), a list of projects being processed costs
+    one query, not one per project.
+    """
+    from apps.payments.services.estimate import review_eta_model
 
     if context is None:
-        return review_seconds_per_second()
-    if _RATIO_KEY not in context:
-        context[_RATIO_KEY] = review_seconds_per_second()
-    return context[_RATIO_KEY]
+        return review_eta_model()
+    if _MODEL_KEY not in context:
+        context[_MODEL_KEY] = review_eta_model()
+    return context[_MODEL_KEY]
 
 
 def eta_seconds(project, context=None):
     """
     Seconds until the review of a project still being processed, or None: not
     processing, a whole-video edit (its render comes after and is not in the
-    estimate), past the selection, no duration, or no history to estimate from.
+    estimate), past the selection, or no duration.
     """
     from apps.payments.services.estimate import REVIEW_STAGES, review_eta_seconds
     from apps.videos.models import VideoProject
@@ -257,8 +306,9 @@ def eta_seconds(project, context=None):
         duration = source.get('duration_s') if isinstance(source, dict) else None
     if not _seconds(duration) or not duration:
         return None
-    total = review_eta_seconds(duration, ratio=_review_ratio(context))
+    total = review_eta_seconds(duration, model=_review_model(context))
     if total is None:
         return None
     spent = sum(durations[stage] for stage in REVIEW_STAGES if _seconds(durations.get(stage)))
-    return max(0, int(round(total - spent)))
+    # A retry waits before it runs: that wait is part of what is left.
+    return max(0, int(round(total - spent))) + int(round(_retry_wait_seconds(project)))

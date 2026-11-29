@@ -254,7 +254,29 @@ describe('D1 · Proyecto', () => {
     expect(screen.getByText('Lo que aplicamos')).toBeInTheDocument();
     expect(screen.getByText('Layout Fondo desenfocado')).toBeInTheDocument();
     expect(screen.getByText('Tu plan no lo incluye.')).toBeInTheDocument();
+    // The prompt asked for "clips de 30 s": listed, not passed over (rehearsal 9).
+    expect(screen.getByText('Duración de los clips')).toBeInTheDocument();
+    expect(screen.getByText(/Todavía no se puede pedir una duración/)).toBeInTheDocument();
+    // The note is there with a list too: what the AI did not understand is in neither.
+    expect(screen.getByText(/Si algo de tu pedido no está en ninguna de las dos listas/)).toBeInTheDocument();
+    expect(screen.queryByText(/Aplicamos todo lo que pediste/)).toBeNull();
     expect(screen.getByText('Ver pasos')).toBeInTheDocument();
+  });
+
+  it('prompt sin nada descartado: no dice que aplicó todo lo pedido (ensayo 8)', async () => {
+    open('Prompt aplicado sin nada afuera', '');
+    expect(await screen.findByText('Lo que no pudimos aplicar')).toBeInTheDocument();
+    // The model had dropped «formato cuadrado» and the screen said «Aplicamos todo lo que pediste.»
+    expect(screen.queryByText(/Aplicamos todo lo que pediste/)).toBeNull();
+    expect(screen.getByText('No dejamos afuera nada de lo que entendimos.')).toBeInTheDocument();
+    expect(screen.getByText(/Si algo de tu pedido no está en ninguna de las dos listas, no lo llegamos a interpretar/)).toBeInTheDocument();
+  });
+
+  it('reintentando: la cabecera y el paso lo dicen (ensayo 8)', async () => {
+    open('Paso 4: reintentando la selección', '');
+    expect(await screen.findByText(/Paso 4 de 4 · Reintentando \(2 de 4\)… · faltan ≈ \d+ s para revisar/)).toBeInTheDocument();
+    expect(screen.getByText('Reintentando')).toBeInTheDocument();
+    expect(screen.getByText('Tuvimos un problema y lo estamos intentando de nuevo: intento 2 de 4.')).toBeInTheDocument();
   });
 
   it('renombrar desde el lápiz guarda el título nuevo', async () => {

@@ -347,6 +347,11 @@ class VideoProjectSerializer(serializers.ModelSerializer):
         "duration minus what its finished stages took). Null otherwise, for a whole-video edit and without "
         "history to estimate from."
     ))
+    retry = serializers.SerializerMethodField(help_text=(
+        "While the processing retries after a transient error: {attempt, max_attempts, next_attempt_at}. "
+        "attempt is the one that comes next (2 for the first retry), max_attempts the first try plus its "
+        "retries, next_attempt_at when it starts (null if unknown). Null when it is not retrying."
+    ))
     stage_timings = serializers.SerializerMethodField(help_text=(
         "{stage: {started_at, finished_at, duration_s}} of the stages that finished (their last successful "
         "run). started_at and finished_at are null for stages that finished before they were recorded. A stage "
@@ -427,6 +432,10 @@ class VideoProjectSerializer(serializers.ModelSerializer):
     def get_eta_seconds(self, obj) -> int | None:
         from .services.project_summary import eta_seconds
         return eta_seconds(obj, self.context)
+
+    def get_retry(self, obj) -> dict | None:
+        from .services.project_summary import retry_state
+        return retry_state(obj)
 
     def get_stage_timings(self, obj) -> dict:
         from .services.project_summary import stage_timings

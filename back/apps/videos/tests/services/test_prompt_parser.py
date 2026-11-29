@@ -123,7 +123,9 @@ class ContractTests(SimpleTestCase):
         metadata_keys = {
             "max_clips", "selection_criteria", "render_resolution", "use_seo", "use_ai_thumbnail",
         }
-        self.assertLessEqual(set(ProjectConfig.model_fields), model_fields | metadata_keys)
+        # ``not_applied`` is not a setting: what the request asks and no field covers.
+        self.assertLessEqual(set(ProjectConfig.model_fields) - {"not_applied"}, model_fields | metadata_keys)
+        self.assertNotIn("not_applied", ProjectConfig(not_applied=["música de fondo"]).requested())
 
     def test_no_price_plan_tier_or_approval_field(self):
         for name in ProjectConfig.model_fields:
@@ -151,10 +153,12 @@ class CallPathTests(SimpleTestCase):
         call = fake.calls[0]
         self.assertEqual(call["api_key"], "gemini-key")
         self.assertEqual(fake.api_key, "GLOBAL-UNTOUCHED")
-        self.assertEqual(call["timeout"], 30.0)
+        # The primary's first-attempt timeout (AI_LLM_PRIMARY_TIMEOUT_SECONDS), below the 30 s.
+        self.assertEqual(call["timeout"], 20.0)
         self.assertEqual(call["num_retries"], 0)
         schema = call["response_format"]["response_schema"]
-        self.assertEqual(set(schema["properties"]), set(ProjectConfig.model_fields))
+        # ``not_applied`` is only asked for with AI_PTE_MODEL_NOT_APPLIED on.
+        self.assertEqual(set(schema["properties"]), set(ProjectConfig.model_fields) - {"not_applied"})
         self.assertEqual([a.role for a in result.attempts], ["primary"])
         self.assertEqual(result.usage.prompt_tokens, 200)
 

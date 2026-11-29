@@ -573,7 +573,7 @@ Estimado del backend para una configuración: costo, descuento, saldo después y
 |---|---|
 | Id | `billing.estimate` |
 | Backend | ✅ existe · `back/apps/payments/views.py · EstimateView + services/estimate.py · estimate` |
-| Nota | El precio sale de la misma función que la creación (`price_new_project`, apps/videos/services/render_pricing.py): un archivo por sus segundos enteros con PricingEngine.calculate_render_cost y el plan del workspace; un link, precio fijo más el SEO con descuento. El brand kit no entra: el pedido no lo trae y la creación no lo cobra, así que el estimado es lo que reserva un proyecto con kit o sin él. `discount_amount` es base + adicionales − total (incluye el redondeo). No escribe nada: lo pide cualquier rol (`wallet.view`). `eta_seconds` sale de los tiempos por etapa de los últimos 50 proyectos de 30 días que llegaron a la revisión (`metadata.stage_durations`), guardado 5 minutos en el cache: null para un link o mientras no hay ninguno. 404 si el usuario no tiene workspace. |
+| Nota | El precio sale de la misma función que la creación (`price_new_project`, apps/videos/services/render_pricing.py): un archivo por sus segundos enteros con PricingEngine.calculate_render_cost y el plan del workspace; un link, precio fijo más el SEO con descuento. El brand kit no entra: el pedido no lo trae y la creación no lo cobra, así que el estimado es lo que reserva un proyecto con kit o sin él. `discount_amount` es base + adicionales − total (incluye el redondeo). No escribe nada: lo pide cualquier rol (`wallet.view`). `eta_seconds` es una parte fija más una parte por segundo de video, ajustadas a los tiempos por etapa de los últimos 50 proyectos de 30 días que llegaron a la revisión (`metadata.stage_durations`, sin los proyectos de ejemplo de la demo) y guardadas 5 minutos en el cache; mientras no hay ninguno usa los valores medidos (9 s + 0,07 s por segundo de video). Null para un link. 404 si el usuario no tiene workspace. |
 | Sesión | JWT · `X-Workspace-Id` · se puede repetir (una respuesta perdida no deja nada para revisar) |
 | Pedido | EstimateRequest |
 | Respuesta 200 | Estimate |
@@ -811,7 +811,7 @@ Detalle del proyecto con el estado del pipeline, la metadata, la transcripción 
 |---|---|
 | Id | `projects.detail` |
 | Backend | ⚠️ existe en parte · `back/apps/videos/views.py · VideoProjectViewSet.retrieve + VideoProjectSerializer` |
-| Nota | Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas). Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. `render_outdated` (y `style_outdated` en cada clip) avisa que un PATCH por la API cambió el estilo sin renderizar: los clips entregados todavía tienen el anterior. |
+| Nota | Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas, más la espera hasta el próximo intento si está reintentando). `retry` mientras reintenta después de un error transitorio (`{attempt, max_attempts, next_attempt_at}`: «Reintentando (2 de 4)…»), `null` si no. Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. `render_outdated` (y `style_outdated` en cada clip) avisa que un PATCH por la API cambió el estilo sin renderizar: los clips entregados todavía tienen el anterior. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 200 | Project |
 | Errores | **404** No existe o es de otro workspace. La UI muestra K1. |
@@ -1956,6 +1956,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `cost` (opcional) | ProjectCost \\| null |
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
 | `eta_seconds` (opcional) | number \\| null |
+| `retry` (opcional) | ProjectRetry \\| null |
 | `duration_seconds` (opcional) | number \\| null |
 | `cost_details` | CostDetails |
 | `message` | string |
@@ -2053,6 +2054,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `cost` (opcional) | ProjectCost \\| null |
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
 | `eta_seconds` (opcional) | number \\| null |
+| `retry` (opcional) | ProjectRetry \\| null |
 | `duration_seconds` (opcional) | number \\| null |
 | `cost_details` | CostDetails |
 | `message` | string |
@@ -2160,6 +2162,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `cost` (opcional) | ProjectCost \\| null |
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
 | `eta_seconds` (opcional) | number \\| null |
+| `retry` (opcional) | ProjectRetry \\| null |
 | `duration_seconds` (opcional) | number \\| null |
 
 **ProjectCost**
@@ -2225,6 +2228,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `cost` (opcional) | ProjectCost \\| null |
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
 | `eta_seconds` (opcional) | number \\| null |
+| `retry` (opcional) | ProjectRetry \\| null |
 | `duration_seconds` (opcional) | number \\| null |
 
 **ProjectMetadata**
@@ -2250,6 +2254,14 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `auto_render_reservation_id` (opcional) | string |
 | `auto_render_seconds` (opcional) | number |
 | `auto_render_clip_ids` (opcional) | string[] |
+
+**ProjectRetry**
+
+| Campo | Tipo |
+|---|---|
+| `attempt` | number |
+| `max_attempts` | number |
+| `next_attempt_at` | IsoDateTime \\| null |
 
 **ProjectsQuery**
 
@@ -2293,7 +2305,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 |---|---|
 | `status` | "applied" \\| "empty" \\| "failed" |
 | `applied` (opcional) | { [clave]: unknown } |
-| `ignored` (opcional) | { field: string, reason: string }[] |
+| `ignored` (opcional) | { field: string, reason: string, text?: string }[] |
 | `error_code` (opcional) | string |
 
 **RedispatchResponse**
@@ -2353,6 +2365,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `cost` (opcional) | ProjectCost \\| null |
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
 | `eta_seconds` (opcional) | number \\| null |
+| `retry` (opcional) | ProjectRetry \\| null |
 | `duration_seconds` (opcional) | number \\| null |
 | `cost_details` (opcional) | CostDetails |
 

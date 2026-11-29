@@ -66,7 +66,7 @@ sequenceDiagram
     T-->>Q: ack al terminar (acks_late)
 ```
 
-1. La tarea se declara con `bind=True`, `max_retries=PIPELINE_MAX_RETRIES` (5), `acks_late=True`, `reject_on_worker_lost=True`, `soft_time_limit=PIPELINE_SOFT_TIME_LIMIT` y `time_limit=PIPELINE_TIME_LIMIT`. Los límites se leen de `settings` al importar el módulo. `attempt` es `self.request.retries + 1` y solo se usa en los logs.
+1. La tarea se declara con `bind=True`, `max_retries=PIPELINE_MAX_RETRIES` (3), `acks_late=True`, `reject_on_worker_lost=True`, `soft_time_limit=PIPELINE_SOFT_TIME_LIMIT` y `time_limit=PIPELINE_TIME_LIMIT`. Los límites se leen de `settings` al importar el módulo. `attempt` es `self.request.retries + 1` y solo se usa en los logs.
 2. `project_lock` toma la clave `lock:pipeline:project:<id>` sin bloquear. Si está tomada lanza `ProjectLockedError`; si Redis no responde lanza `RetryableAIError` (`provider="redis"`), que sigue el camino de los errores reintentables. Un hilo de heartbeat renueva el TTL cada `TTL / 3`.
 3. `_run_ingestion` guarda en `progress['stage']` la etapa que cree que tiene el proyecto. Los handlers de error usan ese valor para escribir solo si el proyecto sigue ahí.
 4. Si el proyecto está `failed` (re-despacho manual), `last_completed_stage` busca la última etapa `completed` y `reopen` lo mueve ahí, limpia `pipeline_error_code` y `pipeline_error_at`, y pone `status` en `ingesting` (o `rendering` si reabre en `render_dispatched`). Uno con `pipeline_error_code=IngestionNotQueued` no se reabre (`pipeline.redispatch_skipped reason=not_queued`): la creación lo falló y lo devolvió porque el broker no tomó su mensaje, y si ese mensaje llega tarde correría todo sin cobrar ([01](01-creacion-de-proyecto.md)). Solo lo reabre un mensaje de la cadena guardada en el proyecto ([cadenas de mensajes](#cadenas-de-mensajes)): el de un re-despacho o del override del admin. Una copia vieja que llega tarde (un re-encolado de `recover_stuck_renders`, el mensaje original) no lo reabre (`pipeline.redispatch_skipped reason=stale_chain`): correría gratis lo que se devolvió. Al reabrir, se borran `ingestion_recovery_requeues`, `ingestion_recovery_requeues_total` e `ingestion_recovery_requeued_at`: el re-despacho es una corrida nueva y tiene sus propios re-encolados.
@@ -261,7 +261,8 @@ sequenceDiagram
     alt reintentable
         T->>DB: _record_pipeline_failure con final=False
         Note over DB: pipeline_attempts + 1, pipeline_error_code y pipeline_error_at
-        T->>Q: self.retry con countdown _retry_countdown(retries)
+        T->>DB: _record_retry escribe metadata.pipeline_retry
+        T->>Q: self.retry con countdown _ingestion_retry_countdown(retries)
     else final
         T->>DB: _record_pipeline_failure con final=True
         T->>DB: mark_failed(expected_stage = etapa de progress)
@@ -275,7 +276,10 @@ sequenceDiagram
 
 1. `_is_retryable_pipeline_error` decide. Un `AIError` respeta su `is_retryable`. Fuera de eso reintentan: `TimeoutError` y `ConnectionError`; una `ModerationError` con `retryable=True`; `OperationalError` e `InterfaceError` de Django; `ClientError` de R2 con HTTP 5xx, 408, 429 o un código de `_TRANSIENT_S3_ERROR_CODES`; un `S3UploadFailedError` de boto3 (lo que lanza `upload_file`), salvo que envuelva un `ClientError` que no reintenta (por ejemplo, `AccessDenied`); cualquier `BotoCoreError`; un `DownloadError` de yt-dlp sin ninguna marca de `_PERMANENT_DOWNLOAD_MARKERS`; errores del broker o de Redis; y un `OSError` que no sea de `_DETERMINISTIC_OS_ERRORS`. Todo lo demás es final, incluidos `UnsafeContentError`, `ImproperlyConfigured`, `ValueError` y `SoftTimeLimitExceeded`.
 2. `_record_pipeline_failure` corre en **todo** fallo, se reintente o no: suma 1 a `pipeline_attempts` y guarda la clase del error en `pipeline_error_code` (`record_error`). Con `final=True` llama a `mark_failed(expected_stage=stage)`: si el proyecto ya no está en esa etapa (otro worker lo movió), no escribe nada.
-3. `_retry_countdown(retries)` es backoff exponencial con "equal jitter": techo `min(30 × 2^retries, 600)` y espera entre la mitad del techo y el techo. Para los 5 reintentos: 15–30 s, 30–60 s, 60–120 s, 120–240 s y 240–480 s (entre ~8 y ~15 min en total).
+3. `_ingestion_retry_countdown(retries)` es backoff exponencial con "equal jitter": techo `min(15 × 2^retries, 120)` y espera entre la mitad del techo y el techo. Para los 3 reintentos: 7,5–15 s, 15–30 s y 30–60 s (menos de 2 min de espera en total). La persona está mirando la pantalla del proyecto: hasta el ensayo 8 eran 5 reintentos con esperas de hasta 480 s, y un proyecto quedó 11 min en un paso antes de fallar. Las tareas que nadie mira en pantalla (el render de un clip, el texto de una publicación) siguen con `_retry_countdown`: 30 s × 2^n con tope de 600 s.
+   - **El reintento se muestra.** Antes de `self.retry`, `_record_retry` escribe `metadata['pipeline_retry']` = `{attempt, max_attempts, next_attempt_at, stage}`: el intento que viene (2 en el primer reintento), el total (el primero más los reintentos), cuándo arranca y la etapa en la que estaba el proyecto. Nunca rompe el pipeline: si no se puede escribir, se loguea `pipeline.retry_not_saved` y el reintento sigue.
+   - **La API.** `VideoProjectSerializer` lo expone como `retry` (`retry_state`, en `services/project_summary.py`): `{attempt, max_attempts, next_attempt_at}` mientras el proyecto está `uploaded` o `ingesting` y sigue en la etapa que falló; `null` en cualquier otro caso. Cuando el reintento funciona, el proyecto avanza de etapa y la API deja de mostrarlo sin borrar nada. Una corrida nueva de un proyecto fallido lo saca de la metadata (`_metadata_for_new_run`).
+   - **La pantalla.** La cabecera del proyecto dice «Paso 4 de 4 · Reintentando (2 de 4)… · faltan ≈ 45 s para revisar», el paso de la línea de tiempo dice «Reintentando» y la lista de proyectos lo agrega a su línea. `eta_seconds` suma la espera hasta `next_attempt_at`.
 4. Si el fallo final llega antes de leer el proyecto (`stage` es `None`, por ejemplo Redis caído al tomar el lock) y el proyecto ya está en `clips_selected` o más adelante (`_work_already_done`), no se lo marca `failed` (`pipeline.fail_skipped`).
 5. Solo la llamada que efectivamente pasó el proyecto a `failed` (`mark_failed` devuelve `True`) llama a `_refund_ingestion_reservation`. En la misma transacción que `mark_failed`, esa llamada le pone al proyecto una cadena nueva (`_fail_with_new_chain`): ninguna copia de un mensaje anterior, ni siquiera de la entrega que lo falló, lo reabre ([cadenas de mensajes](#cadenas-de-mensajes)). El reembolso exige que el proyecto siga `failed`, que no tenga ningún `VideoClip` (en un video completo, ninguno `rendering` ni `completed`), que tenga `metadata.reservation_id` y que esa `Transaction` siga `reserved`. Nunca lanza: un error de pagos se loguea como `pipeline.refund_failed`. El ciclo de la reserva está en [01-creacion-de-proyecto](01-creacion-de-proyecto.md).
 
@@ -283,7 +287,7 @@ sequenceDiagram
 
 | Contador | Dónde viaja | Lo incrementa | Tope | Al agotarse |
 |----------|-------------|---------------|------|-------------|
-| `self.request.retries` | En el mensaje de Celery. Los re-encolados por lock, parser y capacidad lo pasan con `retries=` | `self.retry` tras un error reintentable | `PIPELINE_MAX_RETRIES` = 5 | El error pasa a final: `mark_failed` y reembolso |
+| `self.request.retries` | En el mensaje de Celery. Los re-encolados por lock, parser y capacidad lo pasan con `retries=` | `self.retry` tras un error reintentable | `PIPELINE_MAX_RETRIES` = 3 | El error pasa a final: `mark_failed` y reembolso |
 | `lock_retries` | kwarg de la tarea | Re-encolado por `ProjectLockedError` (cada `PIPELINE_LOCK_RETRY_SECONDS` = 45 s) | `PIPELINE_LOCK_MAX_RETRIES` = 8 | `pipeline.skipped`: se asume que un worker vivo tiene el proyecto. No falla ni cobra |
 | `parse_retries` | kwarg de la tarea | Re-encolado por `PromptParseRetry` (30 s y después 90 s, `PTE_PARSE_RETRY_SECONDS`) | `PTE_PARSE_MAX_RETRIES` = 2 | `can_retry=False`: el parser guarda `pte.status=failed` y el proyecto sigue con su configuración |
 
@@ -469,7 +473,9 @@ Correr la tarea dos veces sobre el mismo proyecto es seguro. Las piezas:
 
 Constantes de la ingesta que no avanza, en [tasks/render_recovery.py](../../back/apps/videos/tasks/render_recovery.py): `INGESTION_STUCK_AFTER_SECONDS` = 1800 (el mínimo de `ingestion_stuck_after()`), `INGESTION_RECOVERY_MAX_REQUEUES` = 2 (seguidos sin empezar), `INGESTION_RECOVERY_MAX_REQUEUES_TOTAL` = 4, `INGESTION_FAIL_MARGIN_SECONDS` = 900 (lo que `ingestion_fail_after()` suma a `PIPELINE_TIME_LIMIT`) e `INGESTION_REQUEUE_MAX_AGE_SECONDS` = 86400 (después de un día desde la reserva, no se re-encola lo que gasta).
 
-Constantes del código (no son settings): `PIPELINE_MAX_RETRIES` = 5, `PIPELINE_RETRY_BASE_SECONDS` = 30, `PIPELINE_RETRY_CAP_SECONDS` = 600, `PIPELINE_LOCK_RETRY_SECONDS` = 45, `PIPELINE_LOCK_MAX_RETRIES` = 8, `REQUEUE_NOT_PUBLISHED_PAUSE_SECONDS` = 5 ([tasks/shared.py](../../back/apps/videos/tasks/shared.py); los del lock los usa también el render del paper edit); `PTE_PARSE_MAX_RETRIES` = 2, `PTE_PARSE_RETRY_SECONDS` = (30, 90) ([tasks/ingestion.py](../../back/apps/videos/tasks/ingestion.py)). `CELERY_WORKER_PREFETCH_MULTIPLIER` = 1 en `settings/base.py`.
+Los reintentos de la ingesta son settings, leídos al importar el módulo de tareas: `PIPELINE_MAX_RETRIES` = 3, `PIPELINE_INGESTION_RETRY_BASE_SECONDS` = 15 y `PIPELINE_INGESTION_RETRY_CAP_SECONDS` = 120.
+
+Constantes del código (no son settings): `PIPELINE_RETRY_BASE_SECONDS` = 30 y `PIPELINE_RETRY_CAP_SECONDS` = 600 (el backoff del render y del texto de las publicaciones), `PIPELINE_LOCK_RETRY_SECONDS` = 45, `PIPELINE_LOCK_MAX_RETRIES` = 8, `REQUEUE_NOT_PUBLISHED_PAUSE_SECONDS` = 5 ([tasks/shared.py](../../back/apps/videos/tasks/shared.py); los del lock los usa también el render del paper edit); `PTE_PARSE_MAX_RETRIES` = 2, `PTE_PARSE_RETRY_SECONDS` = (30, 90) ([tasks/ingestion.py](../../back/apps/videos/tasks/ingestion.py)). `CELERY_WORKER_PREFETCH_MULTIPLIER` = 1 en `settings/base.py`.
 
 ## Referencias
 

@@ -150,6 +150,9 @@ RenderResolutionValue = Literal["720p", "1080p", "4K"]
 PLAN_GATED_FIELDS = ("render_resolution", "use_seo", "use_ai_thumbnail")
 
 PROJECT_CONFIG_MAX_CLIPS = 20
+# ProjectConfig.not_applied: how many phrases and how long each may be.
+NOT_APPLIED_MAX_ITEMS = 6
+NOT_APPLIED_MAX_CHARS = 80
 
 
 class ProjectConfig(BaseModel):
@@ -184,6 +187,10 @@ class ProjectConfig(BaseModel):
     render_resolution: Optional[RenderResolutionValue] = None
     use_seo: Optional[bool] = None
     use_ai_thumbnail: Optional[bool] = None
+    # Not a setting: the parts of the request no setting covers (music, a
+    # logo...), in the user's words, as the model reports them. Never applied;
+    # the validator lists them as ignored with reason ``unsupported``.
+    not_applied: Optional[List[str]] = None
 
     @field_validator("aspect_ratio", mode="before")
     @classmethod
@@ -202,9 +209,27 @@ class ProjectConfig(BaseModel):
 
         return normalize_selection_criteria(value) if value is not None else None
 
+    @field_validator("not_applied", mode="before")
+    @classmethod
+    def _clean_not_applied(cls, value: Any) -> Any:
+        """Short single-line phrases: at most NOT_APPLIED_MAX_ITEMS of NOT_APPLIED_MAX_CHARS."""
+        if value is None:
+            return None
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("not_applied must be a list of phrases")
+        phrases: List[str] = []
+        for item in value:
+            if not isinstance(item, str):
+                continue
+            phrase = " ".join("".join(ch if ch.isprintable() else " " for ch in item).split())
+            phrase = phrase[:NOT_APPLIED_MAX_CHARS].strip()
+            if phrase and phrase.lower() not in {known.lower() for known in phrases}:
+                phrases.append(phrase)
+        return phrases[:NOT_APPLIED_MAX_ITEMS] or None
+
     def requested(self) -> Dict[str, Any]:
-        """Only the settings the prompt asked for."""
-        return self.model_dump(exclude_none=True)
+        """Only the settings the prompt asked for (``not_applied`` is not one)."""
+        return self.model_dump(exclude_none=True, exclude={"not_applied"})
 
 
 # ==============================================================================

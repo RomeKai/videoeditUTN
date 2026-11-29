@@ -76,6 +76,7 @@ from apps.videos.tasks.shared import (
     _capacity_countdown,
     _capacity_gate,
     _capacity_granted,
+    _ingestion_retry_countdown,
     _is_current_wait,
     _is_retryable_pipeline_error,
     _llm_demand,
@@ -85,7 +86,6 @@ from apps.videos.tasks.shared import (
     _persist_then_record_usage,
     _publish_requeue,
     _record_call_failure,
-    _retry_countdown,
     _selection_failure_usage,
     _selection_models,
     _transcription_demand,
@@ -272,6 +272,7 @@ def _metadata_for_new_run(metadata):
     run look days old if nothing overwrote it.
     """
     fresh = {key: value for key, value in metadata.items() if key not in INGESTION_RECOVERY_KEYS}
+    fresh.pop(PIPELINE_RETRY_KEY, None)  # the retries of the run that failed
     started = fresh.get('stage_started_at')
     if isinstance(started, dict):
         durations = _metadata_dict(fresh.get('stage_durations'))
@@ -404,6 +405,38 @@ def _record_stage_start(project_id, stage, attempt):
         logger.warning(
             "pipeline.stage_start_not_saved project_id=%s stage=%s error=%s",
             project_id, stage, type(exc).__name__,
+        )
+
+
+# The retry the ingestion scheduled after a transient error, for the project
+# screen ("Reintentando (2 de 4)…"): {attempt, max_attempts, next_attempt_at,
+# stage}. ``stage`` is the stage the project was at: once it moves on, the
+# retry is over and the API stops showing it (project_summary.retry_state).
+PIPELINE_RETRY_KEY = 'pipeline_retry'
+
+
+def _record_retry(project_id, attempt, max_attempts, countdown):
+    """
+    Writes the retry about to be scheduled: which attempt comes next, out of
+    how many, and when. What the person sees must never break the pipeline:
+    any database error is logged and swallowed, and the retry goes on.
+    """
+    try:
+        with transaction.atomic():
+            project = (
+                VideoProject.objects.select_for_update().only('metadata', 'pipeline_stage').get(pk=project_id)
+            )
+            metadata = _metadata_dict(project.metadata)
+            metadata[PIPELINE_RETRY_KEY] = {
+                'attempt': int(attempt),
+                'max_attempts': int(max_attempts),
+                'next_attempt_at': (timezone.now() + timedelta(seconds=float(countdown))).isoformat(),
+                'stage': str(project.pipeline_stage),
+            }
+            VideoProject.objects.filter(pk=project_id).update(metadata=metadata)
+    except Exception as exc:
+        logger.warning(
+            "pipeline.retry_not_saved project_id=%s error=%s", project_id, type(exc).__name__,
         )
 
 
@@ -2424,7 +2457,9 @@ def process_initial_ingestion(self, project_id, lock_retries=0, parse_retries=0,
                 project_id, wait_exc, attempt, final=not will_retry, stage=progress.get('stage')
             )
             if will_retry:
-                raise self.retry(exc=wait_exc, countdown=_retry_countdown(self.request.retries))
+                countdown = _ingestion_retry_countdown(self.request.retries)
+                _record_retry(project_id, attempt + 1, self.max_retries + 1, countdown)
+                raise self.retry(exc=wait_exc, countdown=countdown)
             raise
     except Exception as exc:
         will_retry = _is_retryable_pipeline_error(exc) and self.request.retries < self.max_retries
@@ -2444,7 +2479,9 @@ def process_initial_ingestion(self, project_id, lock_retries=0, parse_retries=0,
             project_id, exc, attempt, final=final, stage=progress.get('stage')
         )
         if will_retry:
-            raise self.retry(exc=exc, countdown=_retry_countdown(self.request.retries))
+            countdown = _ingestion_retry_countdown(self.request.retries)
+            _record_retry(project_id, attempt + 1, self.max_retries + 1, countdown)
+            raise self.retry(exc=exc, countdown=countdown)
         raise
 
 @celery_app.task(name='apps.videos.tasks.process_video_pipeline', bind=True)

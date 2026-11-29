@@ -306,6 +306,21 @@ AI_DEFAULT_LLM_MODEL = env('AI_DEFAULT_LLM_MODEL', default='gemini/gemini-3.8-fl
 AI_FALLBACK_LLM_MODEL = env('AI_FALLBACK_LLM_MODEL', default='gemini/gemini-3.5-flash-lite')
 # Hard timeout per LLM call; retries are owned by Celery, not LiteLLM.
 AI_LLM_TIMEOUT_SECONDS = env.float('AI_LLM_TIMEOUT_SECONDS', default=60.0)
+# First-attempt timeout of the PRIMARY model while a fallback can still answer (selection, prompt
+# parser and post texts). A primary that hangs made every AI step wait the 60 s above before the
+# fallback (rehearsal 8); the fallback, and a primary without fallback, keep AI_LLM_TIMEOUT_SECONDS.
+# 0 turns it off. Raise it if the primary is cut off on very long videos (a cut call may be billed).
+AI_LLM_PRIMARY_TIMEOUT_SECONDS = env.float('AI_LLM_PRIMARY_TIMEOUT_SECONDS', default=20.0)
+# LiteLLM warns on every call to a Gemini 3 model that a temperature below 1.0 "can cause infinite
+# loops, degraded reasoning performance". True stops sending one to those models (they keep their
+# default). False (the default) sends the same temperatures as always (0.1 selection and prompt
+# parser, 0.7 post texts): it is what every rehearsal ran with. Try True in a rehearsal first.
+AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE = env.bool('AI_LLM_GEMINI_3_DEFAULT_TEMPERATURE', default=False)
+# Prompt-to-Edit: what a request asks and no setting covers (music, a logo, a clip length) is
+# always listed as not applied from a fixed vocabulary. True also asks the MODEL to report it
+# (the `not_applied` field of its answer). False by default: it has never run against the real
+# model, and a model that lists something it also applied would make the screen contradict itself.
+AI_PTE_MODEL_NOT_APPLIED = env.bool('AI_PTE_MODEL_NOT_APPLIED', default=False)
 # ADR-012 / AICORE-14: caps the selection model's hidden reasoning (billed as output).
 # minimal | low | medium | high; empty keeps the provider default. Only sent to models
 # LiteLLM knows can reason (see services/ai/llm_options.py).
@@ -326,6 +341,12 @@ AI_DEFAULT_TRANSCRIPTION_MODEL = env('AI_DEFAULT_TRANSCRIPTION_MODEL', default='
 # wait for the answer). SDK-level retries are disabled: Celery owns retries, and
 # a timeout is a retryable AITimeoutError whose billing is uncertain.
 AI_TRANSCRIPTION_TIMEOUT_SECONDS = env.float('AI_TRANSCRIPTION_TIMEOUT_SECONDS', default=120.0)
+# Language every audio is transcribed in (ISO-639-1: es, en, pt...). Empty (the default) lets
+# Whisper detect it per video: a forced language makes it TRANSLATE speech in any other one,
+# with missing words and wrong timestamps (rehearsal 8). Set it only for a deployment whose
+# videos are all in one language: `es` behaves exactly as before rehearsal 8, when it was fixed
+# in the code. An unknown value is logged as an error and the language is detected.
+AI_TRANSCRIPTION_LANGUAGE = env('AI_TRANSCRIPTION_LANGUAGE', default='')
 
 # Transcription backend when AI_CORE_V2_ENABLED=True: 'groq' (default) | 'local'.
 # There is no automatic fallback between backends (ADR-008): Groq failures are
@@ -579,6 +600,13 @@ CELERY_BROKER_TRANSPORT_OPTIONS = {
 # SoftTimeLimitExceeded inside the task: the project fails with that static code
 # and the lock is released. The hard limit only kills a worker that ignored it.
 # Both must stay below CELERY_VISIBILITY_TIMEOUT.
+# Retries of the ingestion after a transient error (provider 429/5xx/timeout, R2, database,
+# broker), and their backoff: 15, 30, 60 s... up to the cap, with jitter. The person waits on
+# the project screen, which shows each retry ("Reintentando (2 de 4)…"); when they run out the
+# project fails and its reservation is returned (apps/videos/tasks/shared.py).
+PIPELINE_MAX_RETRIES = env.int('PIPELINE_MAX_RETRIES', default=3)
+PIPELINE_INGESTION_RETRY_BASE_SECONDS = env.float('PIPELINE_INGESTION_RETRY_BASE_SECONDS', default=15)
+PIPELINE_INGESTION_RETRY_CAP_SECONDS = env.float('PIPELINE_INGESTION_RETRY_CAP_SECONDS', default=120)
 PIPELINE_SOFT_TIME_LIMIT = env.int('PIPELINE_SOFT_TIME_LIMIT', default=2 * 3600)
 PIPELINE_TIME_LIMIT = env.int('PIPELINE_TIME_LIMIT', default=PIPELINE_SOFT_TIME_LIMIT + 300)
 # Ceiling for one paper-edit render (render_video_segments). The soft limit is a
