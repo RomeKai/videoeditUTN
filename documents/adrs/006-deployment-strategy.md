@@ -103,13 +103,15 @@ Archivo: [`docker-compose.prod.yml`](../../docker-compose.prod.yml). Secretos en
 
 - gunicorn en lugar de `runserver`, sin bind mounts del código;
 - migraciones al arrancar `web`, restart automático y healthchecks de db y redis;
-- servicio `beat`, que el compose de desarrollo no tiene: sin él no corre `CELERY_BEAT_SCHEDULE`;
+- servicio `beat`: sin él no corre `CELERY_BEAT_SCHEDULE`;
+- `CACHE_REDIS_URL` en web, worker y beat: la cache compartida que hace del lock de cada publicación uno solo;
 - la API publicada solo en `127.0.0.1`, detrás del reverse proxy.
 
 **Cómo correrla** (local con Docker o en el VPS):
 
 ```bash
-cp back/.env.example back/.env.prod   # SECRET_KEY, ALLOWED_HOSTS, R2 y keys de IA
+cp back/.env.example back/.env.prod   # SECRET_KEY, ALLOWED_HOSTS, R2, keys de IA, NUM_PROXIES=1 detrás del proxy,
+                                      # FRONTEND_URL (https), CORS_ALLOWED_ORIGINS, DEFAULT_FROM_EMAIL y EMAIL_HOST
 export POSTGRES_PASSWORD=<una-clave>
 docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml ps          # db y redis healthy, web/worker/beat up
