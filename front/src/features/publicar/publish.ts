@@ -111,6 +111,15 @@ export interface CheckInput {
   tiktok: TikTokForm;
 }
 
+/** "formato 16:9", with a note (never a blocker) when the network takes it but recommends another: the first of its list. */
+function formatMet(noun: string, accepted: string[], clips: PanelClip[]): string {
+  const recommended = accepted[0] ?? '9:16';
+  const other = clips.find((clip) => clip.aspectRatio !== recommended);
+  if (!other) return `formato ${clips[0]?.aspectRatio ?? recommended}`;
+  const bands = other.aspectRatio === '16:9' && recommended === '9:16' ? ': en horizontal se ve con bandas' : '';
+  return `formato ${other.aspectRatio} (${noun} recomienda ${recommended}${bands})`;
+}
+
 /** The short list of what the clip must meet for one network (map E1.5). TikTok's privacy counts as a requirement. */
 export function checkNetwork({ platform, account, clips, textOf, tiktok }: CheckInput): NetworkCheck {
   const noun = NETWORK_NOUN[platform];
@@ -118,13 +127,15 @@ export function checkNetwork({ platform, account, clips, textOf, tiktok }: Check
   const limits = account?.limits ?? { caption_max_chars: 2200, hashtags_max: 30, max_duration_seconds: 600, aspect_ratios: ['9:16'] };
   const requirements: Requirement[] = [];
 
+  // "9:16, 1:1 o 16:9"
+  const accepted = limits.aspect_ratios.join(', ').replace(/, ([^,]*)$/, ' o $1');
   const offFormat = clips.find((clip) => !limits.aspect_ratios.includes(clip.aspectRatio));
   requirements.push({
     key: 'format',
     ok: !offFormat,
-    met: `formato ${clips[0]?.aspectRatio ?? '9:16'}`,
-    missing: offFormat ? `${many ? `«${offFormat.title}» está` : 'el clip está'} en ${offFormat.aspectRatio} y ${noun} pide ${limits.aspect_ratios.join(' o ')}` : '',
-    action: `${noun} pide el formato ${limits.aspect_ratios.join(' o ')}`,
+    met: formatMet(noun, limits.aspect_ratios, clips),
+    missing: offFormat ? `${many ? `«${offFormat.title}» está` : 'el clip está'} en ${offFormat.aspectRatio} y ${noun} pide ${accepted}` : '',
+    action: `${noun} pide el formato ${accepted}`,
     severe: true,
   });
 
