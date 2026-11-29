@@ -99,6 +99,18 @@ export function LayoutDiagram({ layout, ratio }: { layout: Layout; ratio: Aspect
         </>
       );
       break;
+    case 'guided_zoom':
+      // A slide with lines of text, and the frame around the one being named.
+      shapes = (
+        <>
+          {box({ inset: 0 }, styles.dgBlur)}
+          {box({ left: '12%', right: '30%', top: '18%', height: '7%' }, styles.dgV2)}
+          {box({ left: '12%', right: '18%', top: '44%', height: '9%' }, styles.dgText)}
+          {box({ left: '12%', right: '40%', top: '72%', height: '7%' }, styles.dgV2)}
+          {box({ left: '6%', right: '10%', top: '36%', height: '25%' }, styles.dgRing)}
+        </>
+      );
+      break;
     case 'trending':
       shapes = (
         <>

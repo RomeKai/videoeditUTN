@@ -120,6 +120,15 @@ export const PRICING = {
   prompt_max_chars: 1000,
 } as const;
 
+/** Backend settings the mock imitates. A test turns one on and puts it back. */
+export const MOCK_SETTINGS = {
+  /** AI_GUIDED_ZOOM_ENABLED: off by default, as in the backend. */
+  guidedZoomEnabled: false,
+};
+
+/** DRF's 400 on `render_layout` while AI_GUIDED_ZOOM_ENABLED is off (serializers.py · GUIDED_ZOOM_DISABLED). */
+export const GUIDED_ZOOM_DISABLED = 'El zoom guiado todavía no está disponible. Elegí otro layout.';
+
 export const TOKEN_PACKAGES = {
   packages: [
     { id: 'pack-1000', tokens: 1000, price_usd: 10, discount_rate: 0 },

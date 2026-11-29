@@ -18,7 +18,7 @@ import { ApiError, SessionExpiredError } from '../errors';
 import { API_URL } from '../config';
 import { setActiveWorkspaceId, setTokens } from '../session';
 import { mockedEndpointIds } from './http';
-import { USER_IDS, WORKSPACE_IDS } from './seed';
+import { MOCK_SETTINGS, USER_IDS, WORKSPACE_IDS } from './seed';
 import { NETWORK_DISPLAY } from './publish-errors';
 import { server } from './server';
 import { reservationStateOf, serveActivity, SIM, tick } from './sim';
@@ -1451,5 +1451,27 @@ describe('mocks · renders pagos (views_clips.py)', () => {
     // One of its own workspace is saved with the project.
     const created = await apiCall(projects.createProject, { body: { source_file: file(), brand_kit: own.id } });
     expect([created.brand_kit, created.brand_kit_name]).toEqual([own.id, own.name]);
+  });
+
+  it('«Zoom guiado»: apagado se rechaza en el campo sin reservar nada; prendido es un layout más', async () => {
+    const file = () => new File(['x'], 'clase.mp4', { type: 'video/mp4' });
+    try {
+      expect((await apiCall(billing.getPricing)).guided_zoom_enabled).toBe(false);
+      const before = await apiCall(billing.getWallet);
+      const refused = await fail(apiCall(projects.createProject, { body: { source_file: file(), render_layout: 'guided_zoom' } }));
+      expect(refused.status).toBe(400);
+      expect(refused.fieldErrors.render_layout?.[0]).toMatch(/zoom guiado todavía no está disponible/);
+      const project = projectByTitle('Vlog Mendoza');
+      const again = await fail(apiCall(projects.rerenderProject, { params: { id: project.id }, body: { render_layout: 'guided_zoom' } }));
+      expect(again.fieldErrors.render_layout).toBeTruthy();
+      expect((await apiCall(billing.getWallet)).available_balance).toBe(before.available_balance);
+
+      MOCK_SETTINGS.guidedZoomEnabled = true;
+      expect((await apiCall(billing.getPricing)).guided_zoom_enabled).toBe(true);
+      const created = await apiCall(projects.createProject, { body: { source_file: file(), render_layout: 'guided_zoom' } });
+      expect(created.render_layout).toBe('guided_zoom');
+    } finally {
+      MOCK_SETTINGS.guidedZoomEnabled = false;
+    }
   });
 });

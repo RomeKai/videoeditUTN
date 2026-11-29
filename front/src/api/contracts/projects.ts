@@ -50,7 +50,11 @@ export type IntelligenceLevel = z.infer<typeof IntelligenceLevel>;
 export const AspectRatio = z.enum(['9:16', '1:1', '16:9']);
 export type AspectRatio = z.infer<typeof AspectRatio>;
 
-export const Layout = z.enum(['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending']);
+/**
+ * `guided_zoom` («Zoom guiado (IA)»): the frame goes to the text on screen that is being named. Opt-in:
+ * the backend takes it only with `AI_GUIDED_ZOOM_ENABLED` (`Pricing.guided_zoom_enabled`); otherwise a 400 on the field.
+ */
+export const Layout = z.enum(['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending', 'guided_zoom']);
 export type Layout = z.infer<typeof Layout>;
 
 export const Position = z.enum(['left', 'center', 'right']);

@@ -4,7 +4,7 @@ import type { RenderResolution } from '../../contracts/common';
 import { newId, type MockDb, type MockProject, type ProjectSim } from '../db';
 import { badRequest, conflict, dec, MockHttpError, notFound, paginate, route } from '../http';
 import { adoptProject } from '../hybrid';
-import { priceOf, PRICING, stageStatusFor } from '../seed';
+import { GUIDED_ZOOM_DISABLED, MOCK_SETTINGS, priceOf, PRICING, stageStatusFor } from '../seed';
 import { planOf, serializeClip, serializeProject, serializeProjectRow } from '../serialize';
 import { startPaidRender } from '../render';
 import { keepRenderedStyle, normalizeColor, storedStyle, styleValue } from '../style';
@@ -174,6 +174,11 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
   if (typeof criteriaText === 'string' && criteriaText.length > PRICING.selection_criteria_max_chars) {
     // DRF's max_length message.
     throw badRequest({ selection_criteria: [`Asegúrese de que este campo no tenga más de ${PRICING.selection_criteria_max_chars} caracteres.`] });
+  }
+
+  // «Zoom guiado» with AI_GUIDED_ZOOM_ENABLED off: DRF's 400 on the field that brought it.
+  for (const field of ['render_layout', 'layout']) {
+    if (get(field) === 'guided_zoom' && !MOCK_SETTINGS.guidedZoomEnabled) throw badRequest({ [field]: [GUIDED_ZOOM_DISABLED] });
   }
 
   // A kit of another workspace (or one that is gone): DRF's 400 on the field, as in the PATCH. Empty is no kit.
@@ -507,6 +512,8 @@ export const projectsHandlers = [
     require('project.review');
     const project = own(db, params.id, workspace.id);
     const { brand_kit: brandKitId, ...sent } = body;
+    // Validated like the project's PATCH, before anything is reserved.
+    if (sent.render_layout === 'guided_zoom' && !MOCK_SETTINGS.guidedZoomEnabled) throw badRequest({ render_layout: [GUIDED_ZOOM_DISABLED] });
     // Colors are stored in capitals and compared that way: #ff2d55 for #FF2D55 is no change.
     const style = storedStyle(sent);
     const kit = brandKitId === undefined ? undefined : kitOf(db, brandKitId, workspace.id);

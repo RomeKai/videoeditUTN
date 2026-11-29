@@ -560,7 +560,7 @@ Valores de la fórmula de precios y los topes de subida, para estimar en el nave
 |---|---|
 | Id | `billing.pricing` |
 | Backend | ✅ existe · `back/apps/payments/views.py · PricingView + services/estimate.py · pricing_values` |
-| Nota | Público, sin token. Los valores de PricingEngine (apps/payments/services/pricing_engine.py), los topes de subida de apps/videos/serializers.py y los settings `AI_SINGLE_EDIT_MAX_DURATION_SECONDS`, `AI_UPLOAD_MAX_DURATION_SECONDS`, `AI_PROMPT_MAX_CHARS` y `TOKEN_PRICE_USD`. Los decimales llegan como texto (`"0.5"`). |
+| Nota | Público, sin token. Los valores de PricingEngine (apps/payments/services/pricing_engine.py), los topes de subida de apps/videos/serializers.py y los settings `AI_SINGLE_EDIT_MAX_DURATION_SECONDS`, `AI_UPLOAD_MAX_DURATION_SECONDS`, `AI_PROMPT_MAX_CHARS`, `TOKEN_PRICE_USD` y `AI_GUIDED_ZOOM_ENABLED` (`guided_zoom_enabled`: si se puede elegir el layout «Zoom guiado (IA)»). Los decimales llegan como texto (`"0.5"`). |
 | Sesión | Pública |
 | Respuesta 200 | Pricing |
 | Pantallas | C1, A6, G3, G4, D2, D1 (diálogo) |
@@ -1657,6 +1657,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `upload_extensions` | string[] |
 | `selection_criteria_max_chars` | number |
 | `prompt_max_chars` | number |
+| `guided_zoom_enabled` (opcional) | boolean |
 
 **PurchaseStatus:** "pending" \| "approved" \| "rejected"
 
@@ -2063,7 +2064,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 
 **IntelligenceLevel:** "fast" \| "smart"
 
-**Layout:** "fill" \| "fit" \| "blurred" \| "split" \| "pip" \| "versus" \| "active" \| "reaction" \| "cinematic" \| "podcast" \| "trending"
+**Layout:** "fill" \| "fit" \| "blurred" \| "split" \| "pip" \| "versus" \| "active" \| "reaction" \| "cinematic" \| "podcast" \| "trending" \| "guided_zoom"
 
 **LinkProbe**
 

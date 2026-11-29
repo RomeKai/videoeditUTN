@@ -1,7 +1,7 @@
 import * as contract from '../../contracts/billing';
 import { newId, workspaceDateTime, workspaceDay, type MockDb, type MockPurchase, type MockTransaction } from '../db';
 import { badRequest, conflict, dec, MockHttpError, notFound, paginate, route } from '../http';
-import { mockReviewEta, priceOf, PRICING, TOKEN_PACKAGES } from '../seed';
+import { MOCK_SETTINGS, mockReviewEta, priceOf, PRICING, TOKEN_PACKAGES } from '../seed';
 import { movedAt, planOf, serializeSubscription, serializeTransaction, serializeWallet } from '../serialize';
 import { SIM, tick, walletOf } from '../sim';
 
@@ -111,6 +111,7 @@ export const billingHandlers = [
   route(contract.getPricing, () => ({
     data: {
       ...PRICING,
+      guided_zoom_enabled: MOCK_SETTINGS.guidedZoomEnabled,
       base_cost_per_second_720p: dec(PRICING.base_cost_per_second_720p, 1),
       link_flat_cost: dec(PRICING.link_flat_cost, 1),
       upload_extensions: [...PRICING.upload_extensions],

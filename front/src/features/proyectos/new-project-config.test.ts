@@ -3,6 +3,8 @@ import {
   DEFAULT_CONFIG,
   MANUAL_CAMERA_DEFAULT,
   PRESETS,
+  allowedLayout,
+  availableLayouts,
   buildCreateBody,
   buildPromptBody,
   configFromProject,
@@ -186,5 +188,38 @@ describe('opciones de los layouts nuevos', () => {
       expect(manualCameraActive(config({ render_layout, manual_camera: true, manual_camera_zoom: 1.2 }))).toBe(true);
     }
     expect(manualCameraActive(config({ render_layout: 'trending', manual_camera: true, manual_camera_zoom: 1.2 }))).toBe(false);
+  });
+});
+
+describe('Zoom guiado (IA)', () => {
+  it('se ofrece al final de los layouts solo si el backend lo tiene habilitado', () => {
+    expect(availableLayouts(false)).not.toContain('guided_zoom');
+    expect(availableLayouts(false)).toHaveLength(11);
+    expect(availableLayouts(true).at(-1)).toBe('guided_zoom');
+    expect(availableLayouts(true).slice(0, -1)).toEqual(availableLayouts(false));
+  });
+
+  it('nunca es el layout por defecto ni el de un punto de partida', () => {
+    expect(DEFAULT_CONFIG.render_layout).toBe('fill');
+    expect(PRESETS.map((preset) => preset.values.render_layout)).not.toContain('guided_zoom');
+  });
+
+  it('apagado, un proyecto copiado que lo tenía vuelve al layout por defecto', () => {
+    expect(allowedLayout('guided_zoom', false)).toBe('fill');
+    expect(allowedLayout('guided_zoom', true)).toBe('guided_zoom');
+    expect(allowedLayout('blurred', false)).toBe('blurred');
+  });
+
+  it('una configuración guardada en el navegador no lo trae de vuelta', () => {
+    expect(sanitizeConfig({ ...DEFAULT_CONFIG, render_layout: 'guided_zoom' })?.render_layout).toBe('fill');
+    expect(sanitizeConfig({ ...DEFAULT_CONFIG, render_layout: 'blurred' })?.render_layout).toBe('blurred');
+  });
+
+  it('viaja como cualquier layout, sin opciones propias', () => {
+    const body = buildCreateBody(file, config({ render_layout: 'guided_zoom' }));
+    expect(body.render_layout).toBe('guided_zoom');
+    expect(body).not.toHaveProperty('trending_color');
+    expect(body).not.toHaveProperty('pip_corner');
+    expect(body).not.toHaveProperty('manual_camera_x');
   });
 });

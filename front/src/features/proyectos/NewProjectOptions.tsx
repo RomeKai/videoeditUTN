@@ -16,6 +16,7 @@ import { LayoutDiagram } from './LayoutDiagram';
 import styles from './NewProject.module.css';
 import {
   LAYOUT_HINTS,
+  availableLayouts,
   MANUAL_CAMERA_DEFAULT,
   MAX_CLIPS,
   PIP_CORNERS,
@@ -380,7 +381,6 @@ const STYLES: Array<{ value: Exclude<EditingStyle, 'custom'>; description: strin
   { value: 'vlog', description: 'Ritmo relajado, subtítulos en caja y transiciones suaves.' },
   { value: 'hormozi', description: 'Subtítulos enormes en el centro, una idea por pantalla.' },
 ];
-const LAYOUTS: Layout[] = ['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending'];
 const POSITIONS: Array<{ value: Position; label: string }> = [
   { value: 'left', label: LABELS.position.left },
   { value: 'center', label: LABELS.position.center },
@@ -566,6 +566,8 @@ export interface CustomizeProps {
   plans: Plan[];
   seoCost: number;
   seoMarked: boolean;
+  /** `Pricing.guided_zoom_enabled`: whether the layout «Zoom guiado (IA)» is offered. */
+  guidedZoomEnabled?: boolean;
 }
 
 export function intelligenceSummary(config: ProjectConfig, seoCost: number): string {
@@ -580,7 +582,7 @@ export function intelligenceSummary(config: ProjectConfig, seoCost: number): str
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-export function CustomizeSection({ config, set, presetName, modified, open, onOpen, brandKits, kit, plan, plans, seoCost, seoMarked }: CustomizeProps) {
+export function CustomizeSection({ config, set, presetName, modified, open, onOpen, brandKits, kit, plan, plans, seoCost, seoMarked, guidedZoomEnabled = false }: CustomizeProps) {
   const toggle = (panel: CustomizePanel) => onOpen(open === panel ? null : panel);
   const kitId = useId();
   const single = config.project_type === 'single_edit';
@@ -640,7 +642,7 @@ export function CustomizeSection({ config, set, presetName, modified, open, onOp
                 columns={7}
                 className={styles.layoutCards}
               >
-                {LAYOUTS.map((layout) => (
+                {availableLayouts(guidedZoomEnabled).map((layout) => (
                   <RadioCard key={layout} value={layout} title={LABELS.render_layout[layout]} media={<LayoutDiagram layout={layout} ratio={config.aspect_ratio} />} />
                 ))}
               </RadioGroup>

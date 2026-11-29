@@ -57,6 +57,11 @@ export const Pricing = z.object({
   selection_criteria_max_chars: z.number().int().positive(),
   /** prompt_max_chars() */
   prompt_max_chars: z.number().int().positive(),
+  /**
+   * Setting AI_GUIDED_ZOOM_ENABLED: whether the layout `guided_zoom` («Zoom guiado (IA)») can be chosen. False or
+   * missing (an older backend): the web app does not offer it and the API refuses it.
+   */
+  guided_zoom_enabled: z.boolean().optional(),
 });
 export type Pricing = z.infer<typeof Pricing>;
 
@@ -282,7 +287,7 @@ export const getPricing = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/payments/views.py · PricingView + services/estimate.py · pricing_values',
-    note: 'Público, sin token. Los valores de PricingEngine (apps/payments/services/pricing_engine.py), los topes de subida de apps/videos/serializers.py y los settings `AI_SINGLE_EDIT_MAX_DURATION_SECONDS`, `AI_UPLOAD_MAX_DURATION_SECONDS`, `AI_PROMPT_MAX_CHARS` y `TOKEN_PRICE_USD`. Los decimales llegan como texto (`"0.5"`).',
+    note: 'Público, sin token. Los valores de PricingEngine (apps/payments/services/pricing_engine.py), los topes de subida de apps/videos/serializers.py y los settings `AI_SINGLE_EDIT_MAX_DURATION_SECONDS`, `AI_UPLOAD_MAX_DURATION_SECONDS`, `AI_PROMPT_MAX_CHARS`, `TOKEN_PRICE_USD` y `AI_GUIDED_ZOOM_ENABLED` (`guided_zoom_enabled`: si se puede elegir el layout «Zoom guiado (IA)»). Los decimales llegan como texto (`"0.5"`).',
   },
   screens: ['C1', 'A6', 'G3', 'G4', 'D2', 'D1 (diálogo)'],
 });

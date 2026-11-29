@@ -55,6 +55,9 @@ export interface ProjectConfig {
 export const MANUAL_CAMERA_DEFAULT = { x: 0.5, y: 0.2, zoom: 1 } as const;
 export const MAX_CLIPS = { min: 1, max: 20, default: 8 } as const;
 export const WORDS_PER_LINE = { min: 1, max: 8 } as const;
+/** Always offered. A stored form never brings back `guided_zoom`: it depends on a backend setting. */
+export const BASE_LAYOUTS = ['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending'] as const satisfies readonly Layout[];
+
 export const TRENDING_TEXT_MAX = 60;
 export const PIP_CORNERS: readonly PipCorner[] = ['bottom-right', 'bottom-left', 'top-right', 'top-left'];
 
@@ -276,6 +279,19 @@ export function manualCameraActive(config: ProjectConfig): boolean {
   );
 }
 
+/** Layouts the backend takes only with a setting on: offered when `Pricing` says so. */
+export const GUIDED_ZOOM_LAYOUT: Layout = 'guided_zoom';
+
+/** The layouts of the picker, in order. «Zoom guiado (IA)» only when the backend has it on. */
+export function availableLayouts(guidedZoomEnabled: boolean): Layout[] {
+  return [...BASE_LAYOUTS, ...(guidedZoomEnabled ? [GUIDED_ZOOM_LAYOUT] : [])];
+}
+
+/** `layout`, or the default one when it cannot be chosen (a copied project had «Zoom guiado» and it is off now). */
+export function allowedLayout(layout: Layout, guidedZoomEnabled: boolean): Layout {
+  return layout === GUIDED_ZOOM_LAYOUT && !guidedZoomEnabled ? DEFAULT_CONFIG.render_layout : layout;
+}
+
 export const LAYOUT_HINTS: Record<Layout, string> = {
   fill: 'Llenar: el video ocupa todo el cuadro y se recorta a los costados.',
   fit: 'Ajustar: el video entra completo, con bandas arriba y abajo.',
@@ -288,6 +304,7 @@ export const LAYOUT_HINTS: Record<Layout, string> = {
   cinematic: 'Cinemático: una franja 2.35:1 con bandas negras, como en el cine.',
   podcast: 'Podcast: dos personas, una en cada mitad, y cada una seguida por separado.',
   trending: 'Trending: el video con un borde de gradiente que gira y un texto arriba.',
+  guided_zoom: 'Zoom guiado (IA): para charlas con diapositivas, código o diagramas. El encuadre va al texto en pantalla que se nombra.',
 };
 
 /** Configuration of an existing project, for "Crear de nuevo" and "Duplicar configuración". */
@@ -356,7 +373,7 @@ export function sanitizeConfig(raw: unknown): ProjectConfig | null {
     selection_criteria: '',
     intelligence_level: isOneOf(['fast', 'smart'] as const, value.intelligence_level) ? value.intelligence_level : base.intelligence_level,
     editing_style: isOneOf(['dynamic', 'minimalist', 'vlog', 'hormozi'] as const, value.editing_style) ? value.editing_style : base.editing_style,
-    render_layout: isOneOf(['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending'] as const, value.render_layout) ? value.render_layout : base.render_layout,
+    render_layout: isOneOf(BASE_LAYOUTS, value.render_layout) ? value.render_layout : base.render_layout,
     gameplay_position: isOneOf(positions, value.gameplay_position) ? value.gameplay_position : base.gameplay_position,
     camera_selection_position: isOneOf(positions, value.camera_selection_position) ? value.camera_selection_position : base.camera_selection_position,
     manual_camera: bool('manual_camera'),
