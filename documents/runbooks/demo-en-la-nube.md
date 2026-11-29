@@ -108,7 +108,9 @@ Son dos archivos, y ninguno se sube al repo (están en `.gitignore`):
 
 ### `back/.env`
 
-Pegá esto entero. Pide las tres keys de IA una por una: pegá cada una y Enter (no se ven mientras las escribís, y no quedan en el historial).
+Son dos bloques, y van **de a uno**. Pegá el primero entero: la terminal se tiene que frenar y mostrar `GEMINI_API_KEY:`. Pegá cada key y Enter; no se ven mientras las escribís y no quedan en el historial. Si la terminal no se frena ahí, o aparece un error de `sed`, volvé a pegar el primer bloque: empieza de cero.
+
+Van separados porque hay terminales (la consola vieja de Windows, la consola web de AWS) que, al pegar varias líneas, le pasan a `read` las líneas que siguen como si fueran la key.
 
 ```bash
 cd ~/videoeditUTN
@@ -121,9 +123,18 @@ set_env AI_DEFAULT_LLM_MODEL gemini/gemini-3.5-flash-lite
 set_env USE_R2 False
 set_env MAINTENANCE_MODE False
 for k in GEMINI_API_KEY GROQ_API_KEY OPENAI_API_KEY; do read -rsp "$k: " v; echo; set_env "$k" "$v"; done
+```
+
+Después, el segundo: deja el archivo solo para tu usuario y comprueba que las tres keys quedaron, sin mostrarlas.
+
+```bash
+cd ~/videoeditUTN
 chmod 600 back/.env
+for k in GEMINI_API_KEY GROQ_API_KEY OPENAI_API_KEY; do grep -qE "^$k=(your-|gsk-your|sk-your|$)" back/.env && echo "$k: FALTA" || echo "$k: ok"; done
 grep -E '^(AI_CORE_V2_ENABLED|TRANSCRIPTION_BACKEND|AI_DEFAULT_LLM_MODEL|USE_R2|MAINTENANCE_MODE)=' back/.env
 ```
+
+Las tres tienen que decir `ok`. Si alguna dice `FALTA`, volvé a pegar el primer bloque.
 
 Qué queda y por qué:
 
@@ -138,14 +149,20 @@ Qué queda y por qué:
 
 ### `.env` de la raíz
 
-Cambiá `DOMINIO` y `EMAIL` por los tuyos y pegá todo. Pide la contraseña que vas a usar para entrar a la web (se la vas a pasar a quien mire la demo): escribila y Enter.
+También son dos bloques, de a uno. En el primero, cambiá `DOMINIO` y `EMAIL` por los tuyos y pegalo: se frena y pide la contraseña que vas a usar para entrar a la web (se la vas a pasar a quien mire la demo). Escribila y Enter.
 
 ```bash
 cd ~/videoeditUTN
 DOMINIO=onecreator-demo.duckdns.org
 EMAIL=vos@ejemplo.com
 read -rsp 'Contraseña para entrar a la web: ' CLAVE; echo
-HASH=$(printf '%s' "$CLAVE" | docker run --rm -i caddy:2.11.8 caddy hash-password)
+```
+
+Después, el segundo. `--bcrypt-cost 10` hace que cada intento con una contraseña mala cueste milisegundos y no un segundo de CPU: con el valor por defecto, unos pocos intentos por segundo desde internet ocupan los 2 vCPU.
+
+```bash
+cd ~/videoeditUTN
+HASH=$(printf '%s' "$CLAVE" | docker run --rm -i caddy:2.11.8 caddy hash-password --bcrypt-cost 10)
 cat > .env <<EOF
 CLOUD_DOMAIN=$DOMINIO
 DEMO_PUBLIC_URL=https://$DOMINIO
