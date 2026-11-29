@@ -52,7 +52,12 @@ export function DropdownMenu({ trigger, items, ariaLabel, align = 'end', side = 
 
   useDismiss(open, [triggerRef, menuRef], (reason) => close(reason === 'escape'));
   // Top layer: the menu of a clip card opens from inside the thumbnail, which clips its content.
-  useAnchoredTopLayer(open, triggerRef, menuRef, { side, align });
+  // Its row scrolled away: the menu closes instead of floating over something else. The focus goes back to
+  // the trigger without scrolling to it.
+  useAnchoredTopLayer(open, triggerRef, menuRef, { side, align }, () => {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  });
 
   const itemNodes = () =>
     Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([aria-disabled="true"])') ?? []);

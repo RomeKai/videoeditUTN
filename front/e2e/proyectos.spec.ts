@@ -171,6 +171,25 @@ test.describe('B2 · Proyectos', () => {
     await expect(page.getByRole('alertdialog')).toBeVisible();
   });
 
+  test('lista: si la fila se va de la vista con el menú «…» abierto, el menú se cierra y no queda flotando sobre la barra', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 500 });
+    await pickScenario(page, 'estudio-norte');
+    await page.goto('/proyectos');
+    await settle(page);
+    const trigger = page.getByRole('button', { name: /^Más acciones de / }).nth(1);
+    await trigger.click();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.mouse.move(640, 300);
+    await page.mouse.wheel(0, 450);
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(page.getByRole('menuitem', { name: 'Borrar' })).toHaveCount(0);
+    // The focus went back to the trigger without bringing the row back.
+    await expect(trigger).toBeFocused();
+    expect(await trigger.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThan(110);
+    // «Nuevo proyecto» is not covered: it answers the pointer.
+    await page.getByRole('link', { name: 'Nuevo proyecto' }).first().click({ trial: true });
+  });
+
   test('todos los estados de la sección 3 tienen su etiqueta', async ({ page }) => {
     await pickScenario(page, 'todos-los-estados');
     await page.goto('/proyectos');

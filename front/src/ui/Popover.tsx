@@ -65,7 +65,10 @@ export function Popover({
   });
 
   // Top layer: a scroll area or a clipped box around the trigger does not cut the panel.
-  useAnchoredTopLayer(open, triggerRef, panelRef, { side, align });
+  useAnchoredTopLayer(open, triggerRef, panelRef, { side, align }, () => {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  });
 
   useEffect(() => {
     if (!open) return;

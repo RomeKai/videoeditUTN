@@ -83,6 +83,10 @@ test.describe('Proyecto', () => {
     const card = page.getByRole('listitem').last();
     await card.hover();
     await card.getByRole('button', { name: /^Más acciones de «/ }).click();
+    // With the menu open, the tooltips of the same tray do not cover it.
+    await card.getByRole('link', { name: /^Editar «/ }).hover();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await expect(page.getByRole('tooltip')).toBeHidden();
     // Outside click closes it…
     await page.getByRole('heading', { level: 1 }).click();
     await expect(page.getByRole('menu')).toHaveCount(0);

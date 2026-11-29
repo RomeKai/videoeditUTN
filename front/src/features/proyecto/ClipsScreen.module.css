@@ -118,6 +118,10 @@ button.onDark:hover {
   opacity: 1;
   pointer-events: auto;
 }
+/* With the «…» menu open, the tooltips of the tray would be drawn over it (both are in the top layer). */
+.tray:has([aria-expanded='true']) [role='tooltip'] {
+  display: none;
+}
 .hoverVideo {
   position: absolute;
   inset: 0;

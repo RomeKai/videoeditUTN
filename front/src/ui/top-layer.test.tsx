@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -158,6 +158,68 @@ describe('tooltips y menús en la capa superior (no los recorta un overflow: hid
     expect(panel.style.top).toBe('');
     await user.click(screen.getByRole('button', { name: 'Opciones' }));
     expect(screen.getByRole('menu')).toHaveAttribute('popover', 'manual');
+  });
+
+  describe('cuando el disparador sale de la vista', () => {
+    const real = HTMLElement.prototype.getBoundingClientRect;
+    let anchorTop = 200;
+    beforeEach(() => {
+      anchorTop = 200;
+      // The trigger (and the wrapper a tooltip measures) is a 28 px box at `anchorTop`; everything else has no layout (jsdom).
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        const on = this.dataset.anchor !== undefined || (this.firstElementChild as HTMLElement | null)?.dataset.anchor !== undefined;
+        const box = on ? { top: anchorTop, left: 300, width: 28, height: 28 } : { top: 0, left: 0, width: 0, height: 0 };
+        return { ...box, x: box.left, y: box.top, right: box.left + box.width, bottom: box.top + box.height, toJSON: () => ({}) } as DOMRect;
+      };
+    });
+    afterEach(() => {
+      HTMLElement.prototype.getBoundingClientRect = real;
+    });
+    const scrollAway = () => {
+      anchorTop = -48;
+      fireEvent.scroll(window);
+    };
+
+    it('el menú se cierra en vez de quedar pegado al borde de la ventana, y el foco vuelve al botón', async () => {
+      const user = userEvent.setup();
+      render(<DropdownMenu ariaLabel="Más acciones" items={[{ key: 'delete', label: 'Borrar' }]} trigger={(props) => <button type="button" data-anchor="" {...props}>Más</button>} />);
+      await user.click(screen.getByRole('button', { name: 'Más' }));
+      expect(screen.getByRole('menu').style.top).toBe('234px');
+      scrollAway();
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Más' })).toHaveFocus();
+    });
+
+    it('un popover también se cierra', async () => {
+      const user = userEvent.setup();
+      render(
+        <Popover ariaLabel="Detalle" trigger={(props) => <button type="button" data-anchor="" {...props}>Ver</button>}>
+          <button type="button">Adentro</button>
+        </Popover>,
+      );
+      await user.click(screen.getByRole('button', { name: 'Ver' }));
+      scrollAway();
+      expect(screen.queryByRole('dialog', { name: 'Detalle' })).not.toBeInTheDocument();
+    });
+
+    it('el tooltip se oculta y vuelve cuando el botón vuelve a verse', async () => {
+      render(
+        <Tooltip content="Editar">
+          <button type="button" data-anchor="">
+            Lápiz
+          </button>
+        </Tooltip>,
+      );
+      act(() => screen.getByRole('button', { name: 'Lápiz' }).focus());
+      const tip = screen.getByRole('tooltip');
+      expect(tip.style.visibility).toBe('');
+      scrollAway();
+      expect(tip.style.visibility).toBe('hidden');
+      anchorTop = 120;
+      fireEvent.scroll(window);
+      expect(tip.style.visibility).toBe('');
+      expect(tip.style.top).toMatch(/px$/);
+    });
   });
 
   it('sin la API de popover todo sigue como antes: posición por CSS', async () => {
