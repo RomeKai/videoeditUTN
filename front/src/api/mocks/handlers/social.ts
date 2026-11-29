@@ -43,6 +43,15 @@ const SEO_FAILURE = /^(seo_|moderation_)|^(content_blocked|generated_content_blo
 /** services/scheduled_posts.TEXT_MISSING: the 400 of a post that would go out empty after its AI text failed. */
 const TEXT_MISSING = 'No pudimos generar el texto con IA y esta publicación no tiene texto: escribilo o regeneralo.';
 
+/** caption_to_publish and hashtags_to_publish: the user's part, or else the AI's, unless the user emptied it over the AI's. */
+function captionToPublish(post: MockPost): string {
+  return (post.caption || post._cleared?.caption) ? post.caption : (post.generated_caption ?? '');
+}
+
+function hashtagsToPublish(post: MockPost): string[] {
+  return (post.hashtags.length > 0 || post._cleared?.hashtags) ? post.hashtags : (post.generated_hashtags ?? []);
+}
+
 /**
  * services/scheduled_posts._check_has_text: a post that goes out after its AI text failed (`seo_status:
  * "failed"`) with no caption and no hashtags is a 400 `post_text_missing`, unless the request allows it
@@ -326,8 +335,8 @@ export const socialHandlers = [
     require('post.publish');
     const post = ownPost(db, params.id, workspace.id);
     refuse('edit', post.status);
-    const caption = body.caption ?? (post.caption || post.generated_caption || '');
-    const hashtags = body.hashtags !== undefined ? cleanHashtags(body.hashtags) : post.hashtags.length > 0 ? post.hashtags : (post.generated_hashtags ?? []);
+    const caption = body.caption ?? captionToPublish(post);
+    const hashtags = body.hashtags !== undefined ? cleanHashtags(body.hashtags) : hashtagsToPublish(post);
     checkText(db, workspace.id, post.platform, caption, hashtags);
     const stamp = new Date(now).toISOString();
     if (body.publish_at !== undefined) {
@@ -360,8 +369,21 @@ export const socialHandlers = [
       // Emptying the text of a post that goes out, after its AI text failed.
       checkHasText(post, caption, hashtags, body.allow_empty_text);
     }
-    if (body.caption !== undefined) post.caption = body.caption;
-    if (body.hashtags !== undefined) post.hashtags = hashtags;
+    // Emptied over the AI text the screen showed (`replaces_ai_text`): the user removed it, and it goes out empty
+    // (rehearsal 8). Emptied without it, or before any AI text, it stays the AI's (and the AI still fills it).
+    // Without it an empty part keeps the meaning it had: one already removed stays removed (a tab with the previous
+    // web app sends both parts, empty as it showed them).
+    const replaces = Boolean(body.replaces_ai_text);
+    if (body.caption !== undefined) {
+      const cleared = (replaces || Boolean(post._cleared?.caption)) && !body.caption && Boolean(post.generated_caption);
+      post._cleared = { ...post._cleared, caption: cleared };
+      post.caption = body.caption || (cleared ? '' : (post.generated_caption ?? ''));
+    }
+    if (body.hashtags !== undefined) {
+      const cleared = (replaces || Boolean(post._cleared?.hashtags)) && hashtags.length === 0 && Boolean(post.generated_hashtags?.length);
+      post._cleared = { ...post._cleared, hashtags: cleared };
+      post.hashtags = hashtags.length > 0 || cleared ? hashtags : (post.generated_hashtags ?? []);
+    }
     if ((body.caption !== undefined || body.hashtags !== undefined) && post._sim) {
       // The user's text wins over a "Regenerar" asked for before it (`text_edited_at`): the request stays on
       // (and keeps counting), and the AI text that arrives does not replace this one.
@@ -403,7 +425,8 @@ export const socialHandlers = [
     }
     const project = db.projects.find((item) => item.id === post.clip.project_id);
     const plan = planOf(db, workspace.id);
-    const noText = !(post.caption || post.generated_caption) && post.hashtags.length === 0 && !post.generated_hashtags?.length;
+    // A text the user emptied over the AI's did come: going out without it was their choice (review of #214).
+    const noText = !captionToPublish(post) && hashtagsToPublish(post).length === 0 && !post._cleared?.caption && !post._cleared?.hashtags;
     if (post.status === 'FAILED' && noText && project?.metadata.use_seo && (!plan || plan.has_seo_optimization) && post.seo_status !== 'pending') {
       // retry_post: a post of a project with the AI text that would go out with no text (its AI text never came).
       // Back to a draft that says so: the user writes it, regenerates it or confirms (`allow_empty_text`).

@@ -1,0 +1,55 @@
+# Caddy de la demo en la nube (docker-compose.cloud.yml, documents/runbooks/demo-en-la-nube.md).
+# No es la configuración de producción.
+#
+# Termina el HTTPS y le pasa todo al nginx de la demo (proxy:80, docker/demo/nginx.conf), que
+# reparte entre Django, /media y la web. Saca solo el certificado del dominio (Let's Encrypt, o
+# ZeroSSL si aquel falla) por los puertos 80 y 443, y lo renueva. Con CLOUD_DOMAIN=localhost
+# usa su propia CA (sirve para probar en una máquina, con el aviso de certificado del navegador).
+#
+# Las variables {$...} salen del entorno del contenedor (docker-compose.cloud.yml las toma del
+# .env de la raíz del repo).
+{
+	# Con un email, Caddy puede pasar de Let's Encrypt a ZeroSSL si el primero falla.
+	email {$ACME_EMAIL}
+
+	servers {
+		# Sin HTTP/3: el security group y el compose abren 443 por TCP, no por UDP.
+		protocols h1 h2
+	}
+}
+
+{$CLOUD_DOMAIN} {
+	# La demo corre con DEBUG, y el usuario y la contraseña de su cuenta están en el repo, que es
+	# público. Por eso la web pide un usuario y una contraseña (HTTP basic) antes de todo, menos:
+	#   /api/*                 la web manda `Authorization: Bearer <jwt>` en cada pedido, y esa
+	#                          cabecera tapa la del usuario y contraseña: Caddy respondería 401.
+	#                          En su lugar pide la cookie que deja el usuario y contraseña (abajo).
+	#   /media/*               los videos y miniaturas; un proveedor de redes baja los clips de acá.
+	#   /static/*, /admin/*    el admin de Django, con su propio login.
+	#   /mockServiceWorker.js  el service worker de los mocks: el navegador lo vuelve a pedir solo,
+	#                          sin la página; es un archivo público de MSW.
+	@protegido not path /api/* /media/* /static/* /admin/* /mockServiceWorker.js
+	route @protegido {
+		basic_auth {
+			{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
+		}
+		# Solo después de pasar el usuario y la contraseña: un navegador que entró a la web lleva
+		# esta cookie en cada pedido a la API. Se renueva en cada página que abre.
+		header Set-Cookie "oc_demo_pase={$BASIC_AUTH_COOKIE_TOKEN}; Path=/; Max-Age=604800; Secure; HttpOnly; SameSite=Lax"
+	}
+
+	# La API sin esa cookie: 401, sin pedir usuario y contraseña. Así nadie usa la cuenta de la
+	# demo, ni crea una cuenta, sin haber pasado por la web (las keys de IA son las tuyas).
+	@api_sin_pase {
+		path /api/*
+		not header Cookie *oc_demo_pase={$BASIC_AUTH_COOKIE_TOKEN}*
+	}
+	respond @api_sin_pase "Entrá primero a la web, con el usuario y la contraseña de la demo." 401
+
+	# Caddy no pone tope al cuerpo del pedido ni corta por tiempo la subida ni la respuesta: los
+	# topes y los 300 s los pone el nginx de la demo (2049m en las subidas de video), igual que
+	# en la demo local. Tampoco guarda el cuerpo antes de pasarlo: la subida va directo.
+	# Al nginx le llega X-Forwarded-Proto: https y la IP del cliente en X-Forwarded-For (Caddy
+	# reemplaza las que mande el cliente).
+	reverse_proxy proxy:80
+}

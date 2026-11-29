@@ -985,12 +985,163 @@ class RerenderTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
                 delay.assert_not_called()
         self.assertFalse(Transaction.objects.filter(wallet=self.wallet, status=RESERVED).exists())
 
+    def test_a_brand_kit_alone_is_never_rendered_nor_charged(self):
+        # No render, layout or subtitle reads the kit yet: that render would give the same video.
+        project, clip = self.whole_video()
+        kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
+        movements = Transaction.objects.filter(wallet=self.wallet).count()
+
+        for body in (
+            {"brand_kit": str(kit.pk)},
+            {"brand_kit": None},
+            # The style as it is, with the kit: still nothing the render reads changes.
+            {"brand_kit": str(kit.pk), "editing_style": project.editing_style, "add_subtitles": project.add_subtitles},
+        ):
+            with self.subTest(body=body):
+                response, delay = self.post(project_url(project, "rerender"), body)
+
+                self.assertEqual(response.status_code, 400, response.content[:300])
+                self.assertEqual(response.data["code"], "brand_kit_not_rendered")
+                delay.assert_not_called()
+        self.assertEqual(Transaction.objects.filter(wallet=self.wallet).count(), movements)
+        self.assertEqual(self.balances(), (Decimal("100.00"), Decimal("0")))
+        project.refresh_from_db()
+        clip.refresh_from_db()
+        self.assertIsNone(project.brand_kit_id)  # refused whole: the PATCH of the project saves it
+        self.assertEqual((project.status, project.pipeline_stage, clip.status), (
+            VideoProject.Status.COMPLETED, PipelineStage.COMPLETED, DONE,
+        ))
+        self.assertNotIn(CLIP_RENDER.reservation_key, project.metadata)
+
+    def test_with_a_new_style_the_brand_kit_is_saved_and_the_price_does_not_change(self):
+        kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
+        plain, plain_clips = self.finished(statuses=(DONE, DONE))
+        with_kit, kit_clips = self.finished(statuses=(DONE, DONE))
+
+        plain_response, _delay = self.post(project_url(plain, "rerender"), {"render_layout": "blurred"})
+        kit_response, delay = self.post(project_url(with_kit, "rerender"), {
+            "render_layout": "blurred", "brand_kit": str(kit.pk),
+        })
+
+        self.assertEqual((plain_response.status_code, kit_response.status_code), (202, 202), kit_response.content[:300])
+        self.assertEqual(kit_response.data["final_cost"], plain_response.data["final_cost"])
+        self.assertEqual(kit_response.data["final_cost"], Decimal("10.00"))  # its 20 s, kit or not
+        self.assertEqual(sorted(call.args[0] for call in delay.call_args_list), sorted(str(c.pk) for c in kit_clips))
+        with_kit.refresh_from_db()
+        plain.refresh_from_db()
+        self.assertEqual((with_kit.brand_kit, with_kit.render_layout), (kit, "blurred"))
+        self.assertIsNone(plain.brand_kit_id)
+
+        for clip in (*plain_clips, *kit_clips):
+            self.render_with(clip)
+
+        charged = [self.clip_render(project) for project in (plain, with_kit)]
+        self.assertEqual([(txn.status, txn.amount) for txn in charged], [(CHARGED, Decimal("10.00"))] * 2)
+        self.assertEqual(self.balances(), (Decimal("80.00"), Decimal("0")))
+
+    def test_the_options_of_the_layout_are_part_of_the_style(self):
+        project, _clips = self.finished(statuses=(DONE, DONE))
+
+        response, delay = self.post(project_url(project, "rerender"), {
+            "render_layout": "trending", "trending_text": "  Lo que nadie te cuenta ", "trending_color": "#00ff80",
+            "pip_corner": "top-left",
+        })
+
+        self.assertEqual(response.status_code, 202, response.content[:300])
+        project.refresh_from_db()
+        self.assertEqual(project.render_layout, "trending")
+        # What the render passes to the layout (VideoProject.layout_options).
+        self.assertEqual(project.layout_options(), {
+            "pip_corner": "top-left", "trending_color": "#00ff80", "trending_text": "Lo que nadie te cuenta",
+        })
+
+    def test_invalid_options_of_the_layout_are_a_400_on_the_field_and_reserve_nothing(self):
+        project, _clips = self.finished(statuses=(DONE,))
+
+        for body, field in (
+            ({"trending_color": "rojo"}, "trending_color"),
+            ({"trending_color": "#FFF"}, "trending_color"),
+            ({"pip_corner": "center"}, "pip_corner"),
+            ({"trending_text": "x" * 61}, "trending_text"),
+        ):
+            with self.subTest(body=body):
+                response, delay = self.post(project_url(project, "rerender"), body)
+
+                self.assertEqual(response.status_code, 400, response.content[:300])
+                self.assertIn(field, response.data)
+                delay.assert_not_called()
+        self.assertFalse(Transaction.objects.filter(wallet=self.wallet, status=RESERVED).exists())
+        project.refresh_from_db()
+        self.assertEqual(project.layout_options(), {
+            "pip_corner": "bottom-right", "trending_color": "#FF2D55", "trending_text": "",
+        })
+
     def test_a_project_without_clips_has_nothing_to_render(self):
         project, _clip = self.whole_video(clip_status=None, stage=PipelineStage.FAILED, creation=REFUNDED)
 
         response, _delay = self.post(project_url(project, "rerender"))
 
         self.assertEqual((response.status_code, response.data["code"]), (409, "no_clips"))
+
+
+class ProjectBrandKitTests(ClipActionsHarness, APITestCase):
+    """The brand kit of a project changes with its PATCH, for free: no render reads it yet."""
+
+    def patch_project(self, project, body, client=None):
+        return (client or self.client).patch(reverse("project-detail", args=[project.pk]), body, format="json")
+
+    def test_it_changes_for_free_also_while_the_project_renders(self):
+        project, _clips = self.finished(statuses=(DONE,))
+        kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
+        movements = Transaction.objects.filter(wallet=self.wallet).count()
+        rendering, _delay = self.post(project_url(project, "rerender"), {"render_layout": "blurred"})
+        self.assertEqual(rendering.status_code, 202, rendering.content[:300])
+        reserved = self.balances()
+
+        response = self.patch_project(project, {"brand_kit": str(kit.pk)})
+
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertEqual((response.data["brand_kit"], response.data["brand_kit_name"]), (kit.pk, "Marca"))
+        project.refresh_from_db()
+        self.assertEqual((project.brand_kit, project.status), (kit, VideoProject.Status.RENDERING))
+        # Only the reservation of the rerender: the kit moved nothing.
+        self.assertEqual(Transaction.objects.filter(wallet=self.wallet).count(), movements + 1)
+        self.assertEqual(self.balances(), reserved)
+        # What the render reads still waits for it.
+        refused = self.patch_project(project, {"brand_kit": None, "render_layout": "fill"})
+        self.assertEqual(refused.status_code, 409, refused.content[:300])
+        project.refresh_from_db()
+        self.assertEqual((project.brand_kit, project.render_layout), (kit, "blurred"))
+
+        cleared = self.patch_project(project, {"brand_kit": None})
+        self.assertEqual(cleared.status_code, 200, cleared.content[:300])
+        project.refresh_from_db()
+        self.assertIsNone(project.brand_kit_id)
+
+    def test_only_a_kit_of_its_own_workspace(self):
+        project, _clips = self.finished(statuses=(DONE,))
+        stranger = User.objects.create_user(username="ajeno", email="ajeno@test.com", password="pw")
+        foreign_kit = BrandKit.objects.create(
+            workspace=Workspace.objects.create(name="Ajeno", owner=stranger), user=stranger, name="Ajeno",
+        )
+        VideoProject.objects.filter(pk=project.pk).update(status=VideoProject.Status.RENDERING)
+
+        response = self.patch_project(project, {"brand_kit": str(foreign_kit.pk)})
+
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn("brand_kit", response.data)
+        project.refresh_from_db()
+        self.assertIsNone(project.brand_kit_id)
+
+    def test_a_viewer_cannot_change_it(self):
+        project, _clips = self.finished(statuses=(DONE,))
+        kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
+
+        response = self.patch_project(project, {"brand_kit": str(kit.pk)}, client=self.member(WorkspaceMember.Role.VIEWER, "lector"))
+
+        self.assertEqual(response.status_code, 403, response.content[:300])
+        project.refresh_from_db()
+        self.assertIsNone(project.brand_kit_id)
 
 
 # --- Lost messages and the sweeps ----------------------------------------------
@@ -1335,6 +1486,40 @@ class ProjectDeleteTests(ClipActionsHarness, APITestCase):
         self.assertEqual(self.delete(project).status_code, 204)
         self.assertFalse(VideoProject.objects.filter(pk=project.pk).exists())
 
+    def test_it_waits_for_a_post_being_uploaded_as_deleting_its_clip_does(self):
+        project, (clip, _failed) = self.finished()
+        post = ScheduledPost.objects.create(
+            video_clip=clip, platform=ScheduledPost.Platform.TIKTOK, publish_at=timezone.now(),
+            status=ScheduledPost.Status.PROCESSING,
+        )
+
+        with patch(DELETE_OBJECT):
+            of_the_clip = self.client.delete(clip_url(clip))
+        of_the_project = self.delete(project)
+
+        self.assertEqual((of_the_clip.status_code, of_the_clip.data["code"]), (409, "post_processing"))
+        self.assertEqual((of_the_project.status_code, of_the_project.data["code"]), (409, "post_processing"))
+        self.assertEqual(of_the_project.data["error"], (
+            "Una publicación de un clip de este proyecto se está subiendo: esperá a que termine para borrarlo."
+        ))
+        self.assertTrue(ScheduledPost.objects.filter(pk=post.pk).exists())
+        self.assertTrue(VideoProject.objects.filter(pk=project.pk).exists())
+
+        # Published (or failed, or cancelled once stuck): the project and its posts go.
+        ScheduledPost.objects.filter(pk=post.pk).update(status=ScheduledPost.Status.PUBLISHED)
+        self.assertEqual(self.delete(project).status_code, 204)
+        self.assertFalse(ScheduledPost.objects.filter(pk=post.pk).exists())
+
+    def test_a_post_scheduled_or_queued_goes_with_the_project(self):
+        project, (clip, _failed) = self.finished()
+        for status in (ScheduledPost.Status.SCHEDULED, ScheduledPost.Status.QUEUED):
+            ScheduledPost.objects.create(
+                video_clip=clip, platform=ScheduledPost.Platform.TIKTOK, publish_at=timezone.now(), status=status,
+            )
+
+        self.assertEqual(self.delete(project).status_code, 204)
+        self.assertFalse(ScheduledPost.objects.filter(video_clip_id=clip.pk).exists())
+
 
 class StuckProjectDeleteTests(ClipActionsHarness, APITestCase):
     """
@@ -1419,6 +1604,32 @@ class StuckProjectDeleteTests(ClipActionsHarness, APITestCase):
         self.assertEqual((response.status_code, response.data["code"]), (409, "project_processing"))
         approval.refresh_from_db()
         self.assertEqual(approval.status, RESERVED)  # its delivered clip is charged by its settle
+
+    def test_a_stuck_render_is_kept_while_a_post_of_a_clip_is_being_uploaded(self):
+        project, (clip, failed) = self.finished()
+        ScheduledPost.objects.create(
+            video_clip=clip, platform=ScheduledPost.Platform.TIKTOK, publish_at=timezone.now(),
+            status=ScheduledPost.Status.PROCESSING,
+        )
+        # The render of the failed clip, lost: stuck, and it delivered nothing.
+        render = reserve_funds(self.wallet.id, Decimal("5.00"))
+        past = self.long_ago()
+        VideoClip.objects.filter(pk=failed.pk).update(status=DRAFT)
+        VideoProject.objects.filter(pk=project.pk).update(
+            status=VideoProject.Status.RENDERING, pipeline_stage=PipelineStage.RENDER_DISPATCHED, created_at=past,
+            metadata={
+                **project.metadata, "clip_render_reservation_id": str(render.id),
+                "clip_render_clip_ids": [str(failed.pk)], "clip_render_seconds": 10.0,
+            },
+        )
+        Transaction.objects.filter(pk=render.pk).update(created_at=past)
+
+        response = self.delete(project)
+
+        self.assertEqual((response.status_code, response.data["code"]), (409, "post_processing"))
+        render.refresh_from_db()
+        self.assertEqual(render.status, RESERVED)
+        self.assertTrue(VideoProject.objects.filter(pk=project.pk).exists())
 
 
 class RerenderedDraftRestoreTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):

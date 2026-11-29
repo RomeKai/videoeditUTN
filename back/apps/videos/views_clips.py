@@ -10,7 +10,8 @@ front/src/api/contracts/clips.ts and projects.ts):
   too: its share of the render was returned when it failed (ClipRetryView).
 - ``POST /api/v1/projects/{id}/rerender/``: renders every clip again with a
   new style, the whole video of a single_edit included (D5). Paid
-  (ProjectRerenderView).
+  (ProjectRerenderView). The brand kit alone is not a style: no render reads
+  it yet, so it is a 400 and the project's PATCH saves it for free.
 - ``POST /api/v1/projects/{id}/redispatch/``: resumes a failed pipeline from
   its last finished stage (D1). Owner and admin (ProjectRedispatchView).
 
@@ -63,12 +64,25 @@ PROJECT_PROCESSING = "El proyecto se está procesando: esperá a que termine."
 CLIP_RENDERING = "El clip ya se está renderizando."
 RENDER_UNSETTLED = "El render anterior de este proyecto todavía se está liquidando. Probá de nuevo en unos minutos."
 INSUFFICIENT_FUNDS = "Saldo insuficiente para reservar los tokens."
+POST_UPLOADING = "Una publicación de un clip de este proyecto se está subiendo: esperá a que termine para borrarlo."
 
-# The fields of RerenderRequest (front/src/api/contracts/projects.ts): the
-# style. The resolution was priced at creation and never changes.
+# The fields of RerenderRequest (front/src/api/contracts/projects.ts) that the
+# render reads: the style, with the options of its layout
+# (VideoProject.layout_options). The resolution was priced at creation and
+# never changes.
 RERENDER_FIELDS = (
-    'editing_style', 'render_layout', 'aspect_ratio', 'brand_kit', 'add_subtitles', 'subtitle_color',
-    'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment', 'use_facetracking', 'remove_silences',
+    'editing_style', 'render_layout', 'pip_corner', 'trending_color', 'trending_text', 'aspect_ratio',
+    'add_subtitles', 'subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment',
+    'use_facetracking', 'remove_silences',
+)
+# Saved with the style, never a reason to render: no render, layout or
+# subtitle reads the project's brand kit yet (documents/ia/06). A rerender that
+# changes nothing the render reads but sends one is refused before anything is
+# reserved (BRAND_KIT_NOT_RENDERED); the project's PATCH changes it for free.
+RERENDER_SAVED_FIELDS = ('brand_kit',)
+BRAND_KIT_NOT_RENDERED = (
+    "El brand kit todavía no se aplica a los clips: cambiarlo no necesita un render ni cuesta tokens. "
+    "Guardalo en el proyecto."
 )
 # A project whose content moderation blocked is re-run by an override in the
 # admin (documents/ia/03), never from here: moderating it again blocks it
@@ -182,17 +196,22 @@ def _render_refusal(project, clips):
     return None
 
 
-def _posts_refusal(clips):
+def _posts_refusal(clips, before='renderizarlo de nuevo'):
     """
     The 409 of a clip with a file that a post may still publish (scheduled,
     queued or uploading): its render would replace that file and delete the
-    old one under the post. The post is cancelled or published first.
+    old one under the post. The post is cancelled or published first. The
+    trim of such a clip does not change either (ClipDetailView.patch): its
+    file would no longer be its cut (scheduled_posts.render_outdated), and the
+    post confirmed with it would fail at its time with no way out, since the
+    render that fixes it is this same 409. ``before``: what the person wants
+    to do, for the sentence.
     """
     with_file = [clip.pk for clip in clips if clip.s3_object_key or clip.status in _DELIVERED]
     if with_file and ScheduledPost.objects.filter(video_clip_id__in=with_file, status__in=_PENDING_POSTS).exists():
         return _error(409, (
             "Este clip tiene publicaciones programadas o en curso: cancelalas o esperá a que se publiquen "
-            "antes de renderizarlo de nuevo."
+            f"antes de {before}."
         ), 'posts_pending')
     return None
 
@@ -202,6 +221,11 @@ def project_delete_decision(project):
     What VideoProjectViewSet.destroy may do, read under the project's row lock,
     as ``(refusal, refund_ids)``:
 
+    - A post of one of its clips is being uploaded (PROCESSING): 409
+      ``post_processing``, as ClipDetailView.delete for that clip. Its worker
+      reads the clip and the post while it sends; a stuck one is cancelled
+      first (cancel_post). The posts are locked, as the publishing task locks
+      its post, so one that starts uploading meanwhile is seen.
     - Nothing open (no creation or render reservation RESERVED, and it neither
       renders nor processes): ``(None, [])``, deleted.
     - Ended (completed, partial or failed) with a reservation still RESERVED:
@@ -217,6 +241,12 @@ def project_delete_decision(project):
     """
     from .tasks.ingestion import PAID_CLIP_RENDERS
 
+    posts = list(
+        ScheduledPost.objects.select_for_update(of=('self',)).filter(video_clip__project=project)
+        .order_by('pk').values_list('status', flat=True)
+    )
+    if ScheduledPost.Status.PROCESSING in posts:
+        return _error(409, POST_UPLOADING, 'post_processing'), []
     metadata = project.metadata or {}
     keys = ['reservation_id', *(paid.reservation_key for paid in PAID_CLIP_RENDERS)]
     linked = {key: str(metadata[key]) for key in keys if metadata.get(key)}
@@ -539,6 +569,11 @@ class ClipDetailView(_WorkspaceScoped):
     VideoProjectSerializer.update. 400 for an end at or before the start, past
     the end of the video or longer than a render allows. A new trim deletes
     the clip's previews (rows now, files after the commit): they show the old one.
+    Its file stays the old cut (``rendered_start_time``/``rendered_end_time``), so
+    the clip is not published until it is rendered again (scheduled_posts.render_outdated).
+    So the trim does not change either while a post of the clip is scheduled,
+    queued or uploading (409 ``posts_pending``, as its render): that post goes
+    out with the file it was confirmed with.
 
     ``DELETE``: the clip with its scheduled posts, layers and previews, and its
     files after the commit. 409 while the project renders or processes (a
@@ -559,7 +594,8 @@ class ClipDetailView(_WorkspaceScoped):
         400: OpenApiResponse(description='Por campo: recorte inválido, fuera del video o más largo que un render.'),
         409: OpenApiResponse(description=(
             'El recorte no cambia mientras el proyecto renderiza (`project_rendering`) o se procesa '
-            '(`project_processing`).'
+            '(`project_processing`), ni mientras el clip tiene publicaciones programadas, en cola o '
+            'subiéndose (`posts_pending`).'
         )),
     })
     def patch(self, request, clip_id):
@@ -583,6 +619,11 @@ class ClipDetailView(_WorkspaceScoped):
                     clip.title = data['title'].strip() or clip.title
                     fields.append('title')
                 if moved:
+                    if clip.s3_object_key and clip.rendered_start_time is None:
+                        # A file rendered before VideoClip.rendered_* was recorded: it is the cut of the
+                        # trim it had until now. Kept, or this trim would pass for the render's.
+                        clip.rendered_start_time, clip.rendered_end_time = clip.start_time, clip.end_time
+                        fields += ['rendered_start_time', 'rendered_end_time']
                     clip.start_time, clip.end_time = start, end
                     fields += ['start_time', 'end_time']
                     previews = ClipPreview.objects.select_for_update().filter(clip_id=clip.pk)
@@ -612,6 +653,10 @@ class ClipDetailView(_WorkspaceScoped):
         if project.status in _PROCESSING:
             # An auto-render may have priced these bounds already.
             raise _Refused(_error(409, PROJECT_PROCESSING, 'project_processing'))
+        # A post confirmed with this file goes out with it: its trim stays the file's (_posts_refusal).
+        refusal = _posts_refusal([clip], before='cambiar su recorte')
+        if refusal is not None:
+            raise _Refused(refusal)
         if end <= start:
             raise _Refused(Response({"end_time": ["El fin tiene que ser mayor que el inicio."]}, status=400))
         duration = _source_duration(project)
@@ -753,6 +798,13 @@ class ProjectRerenderView(_WorkspaceScoped):
     style is validated like the project's PATCH and saved in the same
     transaction as the reservation. 202 ``{message, final_cost,
     transaction_id}``; 402, 403 and 409 as ``clips/{id}/render/``.
+
+    The brand kit (RERENDER_SAVED_FIELDS) is saved with the style and never
+    changes the price: ``render_cost`` reads the seconds and the resolution.
+    Sent with nothing the render reads changing, it is a 400 ``{error, code:
+    brand_kit_not_rendered}`` before anything is reserved: that render would
+    give the same video. An empty body is still a render of the same style (a
+    whole video that failed, for one).
     """
 
     workspace_actions = {'POST': 'project.review'}
@@ -762,12 +814,16 @@ class ProjectRerenderView(_WorkspaceScoped):
 
         project = self.get_project(request, pk)
         raw = request.data if isinstance(request.data, dict) else {}
-        style_data = {key: raw[key] for key in RERENDER_FIELDS if key in raw}
+        accepted = (*RERENDER_FIELDS, *RERENDER_SAVED_FIELDS)
+        style_data = {key: raw[key] for key in accepted if key in raw}
         validator = VideoProjectSerializer(
             project, data=style_data, partial=True, context={'workspace': project.workspace, 'request': request},
         )
         validator.is_valid(raise_exception=True)
-        style = {key: value for key, value in validator.validated_data.items() if key in RERENDER_FIELDS}
+        style = {key: value for key, value in validator.validated_data.items() if key in accepted}
+        rendered_changes = [key for key in RERENDER_FIELDS if key in style and getattr(project, key) != style[key]]
+        if any(key in style for key in RERENDER_SAVED_FIELDS) and not rendered_changes:
+            return _error(400, BRAND_KIT_NOT_RENDERED, 'brand_kit_not_rendered')
 
         def pick(locked):
             from .tasks.ingestion import _paid_clip_renders, _pays_for

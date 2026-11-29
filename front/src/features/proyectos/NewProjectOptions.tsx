@@ -6,6 +6,7 @@ import type { Plan, Pricing } from '@/api/contracts/billing';
 import type { BrandKit } from '@/api/contracts/brandkits';
 import type { RenderResolution } from '@/api/contracts/common';
 import type { AspectRatio, EditingStyle, Layout, PipCorner, Position, ProjectType, SubtitlePosition, SubtitleSize } from '@/api/contracts/projects';
+import { BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
 import { formatMinutes, formatNumber, formatTokens, normalizeHex } from '@/lib/format';
 import { estimateCost, firstPlanWith, planAllowsResolution } from '@/lib/pricing';
 import { LABELS } from '@/lib/project-status';
@@ -665,9 +666,10 @@ export function CustomizeSection({ config, set, presetName, modified, open, onOp
                 value={kit?.id ?? ''}
                 onChange={(event) => set({ brand_kit: event.target.value || null })}
                 options={[...brandKits.map((item) => ({ value: item.id, label: item.is_default ? `${item.name} (por defecto)` : item.name })), { value: '', label: 'Sin brand kit' }]}
+                aria-describedby={`${kitId}-hint`}
               />
             </div>
-            <span className={styles.hint}>
+            <span className={styles.hint} id={`${kitId}-hint`}>
               {brandKits.length === 0 ? (
                 <>
                   Todavía no tenés un brand kit.{' '}
@@ -677,7 +679,8 @@ export function CustomizeSection({ config, set, presetName, modified, open, onOp
                 </>
               ) : (
                 <>
-                  {kit ? 'Colores, tipografía y logo de tu marca. ' : 'Los clips salen sin colores ni logo de marca. '}
+                  {/* Stored with the project, never priced: no render reads the kit yet. */}
+                  {BRAND_KIT_NOT_APPLIED} Elegirlo no cambia el costo.{' '}
                   <Link className="lnk" href="/brand-kits">
                     Ver brand kits
                   </Link>

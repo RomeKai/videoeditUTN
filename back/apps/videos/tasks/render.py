@@ -96,8 +96,9 @@ def finalize_project_render(project_id):
     render_dispatched another way.
 
     The call that closes it tells the workspace (the bell and its email): the
-    render of the project, how it ended; the render of one clip (its editor,
-    a retry), only when it gave nothing and was returned.
+    render of the project, how it ended (one that gave nothing and was
+    returned whole says so, never that it finished); the render of one clip
+    (its editor, a retry), only when it gave nothing and was returned.
     """
     from apps.videos.tasks.ingestion import (
         RENDER_SCOPE_CLIP, _restore_rerendered_clips, _settle_clip_render_reservations,
@@ -118,7 +119,7 @@ def finalize_project_render(project_id):
             # when it gave nothing (notifications.notify_clip_render_finished).
             notify_clip_render_finished(project_id, outcome['reservation'])
         else:
-            notify_render_finished(project_id, since=refunds_since)
+            notify_render_finished(project_id, since=refunds_since, outcome=outcome)
     return stage
 
 
@@ -1055,6 +1056,8 @@ def _render_final_edit(project_id, lock, attempt):
                             title="VIDEO FINAL EDITADO",
                             start_time=0,
                             end_time=edited_clip.duration,
+                            rendered_start_time=0,
+                            rendered_end_time=edited_clip.duration,
                             s3_object_key=final_s3_key,
                             status=VideoClip.Status.COMPLETED
                         )

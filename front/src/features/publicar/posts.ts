@@ -239,6 +239,16 @@ export function failureMessage(post: Pick<ScheduledPost, 'platform' | 'error_mes
 export const mayBeOut = (post: Pick<ScheduledPost, 'status' | 'error_code'>): boolean =>
   post.status === 'FAILED' && (post.error_code === 'outcome_unknown' || post.error_code === 'duplicate_content');
 
+/**
+ * A retry that may publish the clip twice: «Reintentar» sends it again under a new key, and this post may be out
+ * already (an uncertain failure, or one stuck «Publicando»). Every «Reintentar» asks before, with the network to check.
+ */
+export const retryMayDuplicate = (post: Pick<ScheduledPost, 'status' | 'error_code' | 'updated_at' | 'error_log'>, now: number = Date.now()): boolean =>
+  mayBeOut(post) || isStuck(post, now);
+
+/** The state word of a failure that may be out: the list and the calendars never call it just «Error». */
+export const UNCONFIRMED_LABEL = 'Sin confirmar';
+
 /** What the account column says when the network has no account connected and the post already went out on one. */
 export const ACCOUNT_GONE = 'Cuenta desconectada';
 export const NO_ACCOUNT = 'Sin cuenta';

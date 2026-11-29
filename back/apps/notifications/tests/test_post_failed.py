@@ -434,6 +434,8 @@ class BurstTests(PostHarness):
 
     def test_after_the_window_a_failure_is_told_on_its_own_again(self):
         posts = self.posts(5)
+        # The publisher fails what it sends (_fail_post only moves QUEUED or PROCESSING).
+        ScheduledPost.objects.filter(pk__in=[post.pk for post in posts]).update(status=Status.QUEUED)
         for post in posts[:4]:
             self.committed(lambda: _fail_post(post.pk, error_log='provider_rejected'))
         Notification.objects.update(created_at=timezone.now() - timedelta(minutes=11))
@@ -454,6 +456,7 @@ class BurstTests(PostHarness):
                 user=self.otto, workspace=elsewhere, kind='post_failed', title='x', post=self.make_post(clip=other.video_clip),
             )
 
+        ScheduledPost.objects.filter(pk=other.pk).update(status=Status.QUEUED)
         self.committed(lambda: _fail_post(other.pk, error_log='provider_rejected'))
 
         self.assertEqual([title for _, title, _ in sent(self.workspace)['ana']],

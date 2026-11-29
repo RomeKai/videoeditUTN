@@ -66,12 +66,14 @@ class ScheduledPostAdmin(admin.ModelAdmin):
         """
         Explicit regeneration (ADR-013): replaces the caption and hashtags. Only
         for projects that asked for SEO on a plan that includes it; posts already
-        publishing or published are skipped. A failed regeneration keeps the
-        previous caption.
+        queued, publishing or published are skipped, as the API does: their text
+        is final (tasks/social._SEO_FROZEN_STATUSES). A failed regeneration keeps
+        the previous caption.
         """
         from .signals import queue_post_seo, seo_requested
+        from .tasks.social import _SEO_FROZEN_STATUSES
 
-        skipped = (ScheduledPost.Status.PROCESSING, ScheduledPost.Status.PUBLISHED)
+        skipped = _SEO_FROZEN_STATUSES
         candidates = queryset.exclude(status__in=skipped).select_related(
             'video_clip__project__workspace__subscription_plan',
         )

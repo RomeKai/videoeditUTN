@@ -24,6 +24,8 @@ never the provider's message (it can quote the caption) nor a profile key.
 ACCOUNT_NOT_CONNECTED = 'account_not_connected'
 # The clip lasts more than the network accepts (scheduled_posts.MAX_DURATION_SECONDS): never sent.
 CLIP_TOO_LONG = 'clip_too_long'
+# The clip's trim was saved after its render: the file is the old cut (scheduled_posts.render_outdated). Never sent.
+CLIP_RENDER_OUTDATED = 'clip_render_outdated'
 # The network asks to connect the account again (its authorization expired or was revoked).
 ACCOUNT_EXPIRED = 'account_expired'
 # The provider's monthly post quota, or the network's daily cap, is used up.

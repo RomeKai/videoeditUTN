@@ -6,6 +6,7 @@ import type { BrandKit } from '@/api/contracts/brandkits';
 import { ApiError } from '@/api/errors';
 import { useBrandKit, useBrandKits, useCreateBrandKit, useDeleteBrandKit, useUpdateBrandKit } from '@/api/hooks';
 import { ConfirmDialog, UnsavedChangesDialog } from '@/dialogs';
+import { BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
 import { errorMessage } from '@/lib/error-messages';
 import { formatBytes, formatDuration } from '@/lib/format';
 import { useLeaveGuard } from '@/shell/leaveGuard';
@@ -475,12 +476,15 @@ function EditorForm({ kit }: { kit: BrandKit | null }) {
               <span className={styles.rowLabel} id={defaultLabelId}>
                 Usar por defecto
               </span>
-              <span className={styles.rowHint}>Se aplica a los proyectos nuevos. Solo puede haber uno.</span>
+              <span className={styles.rowHint}>Viene elegido en los proyectos nuevos. Solo puede haber uno.</span>
             </span>
             <Switch checked={draft.is_default} onChange={(value) => set('is_default', value)} ariaLabel="Usar por defecto" disabled={locked} />
           </div>
         </div>
 
+        <Banner tone="info" live="off" className={styles.crumbs}>
+          {BRAND_KIT_NOT_APPLIED} La vista previa es solo una muestra.
+        </Banner>
         {locked ? (
           <Banner tone="info" icon="lock" title="Solo lectura" className={styles.crumbs}>
             Tu rol puede ver los brand kits, no editarlos. Pedile acceso a un admin.
@@ -696,7 +700,7 @@ function EditorForm({ kit }: { kit: BrandKit | null }) {
                 </p>
                 {plan?.has_watermark ? (
                   <Banner tone="neutral" icon="lock" className={styles.pvNote}>
-                    Tu plan agrega la marca de agua de OneCreator a cada clip, además de tu logo.{' '}
+                    Tu plan agrega la marca de agua de OneCreator a cada clip.{' '}
                     <Link className="lnk" href="/uso/planes">
                       Ver planes
                     </Link>

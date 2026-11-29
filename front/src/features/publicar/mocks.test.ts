@@ -112,6 +112,45 @@ describe('contrato de publicar: borradores y texto con IA', () => {
     expect(second.generated_caption).not.toBe(first.generated_caption);
   });
 
+  it('los hashtags de la IA que se quitaron no vuelven: sale lo que se ve, como el backend (ensayo 8)', async () => {
+    const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'YOUTUBE_SHORTS', draft: true } });
+    advance(3000);
+    expect((await apiCall(social.getPost, { params: { id: draft.id } })).hashtags.length).toBeGreaterThan(0);
+
+    // E1 and E2 say they showed the AI text (`replaces_ai_text`): without it, empty would still be the AI's.
+    const asIs = await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: 'Solo mi texto', hashtags: [] } });
+    expect(asIs.hashtags).toEqual(asIs.generated_hashtags);
+    const mine = await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: 'Solo mi texto', hashtags: [], replaces_ai_text: true } });
+    expect([mine.caption, mine.hashtags]).toEqual(['Solo mi texto', []]);
+
+    // A text saved after asking for another one stays as it was, without hashtags, when the new one arrives.
+    await apiCall(social.regeneratePostSeo, { params: { id: draft.id } });
+    await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: 'Solo mi texto', hashtags: [], replaces_ai_text: true } });
+    advance(3000);
+    const kept = await apiCall(social.getPost, { params: { id: draft.id } });
+    expect([kept.seo_status, kept.caption, kept.hashtags]).toEqual(['ready', 'Solo mi texto', []]);
+
+    // A «Regenerar» after it replaces the text, hashtags included.
+    await apiCall(social.regeneratePostSeo, { params: { id: draft.id } });
+    advance(3000);
+    const back = await apiCall(social.getPost, { params: { id: draft.id } });
+    expect([back.caption, back.hashtags]).toEqual([back.generated_caption, back.generated_hashtags]);
+    expect(back.hashtags.length).toBeGreaterThan(0);
+  });
+
+  it('una pestaña con la web anterior (sin `replaces_ai_text`) no trae de vuelta lo que se quitó (re-revisión de #214)', async () => {
+    const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'INSTAGRAM_REELS', draft: true } });
+    advance(3000);
+    await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: 'Mio', hashtags: [], replaces_ai_text: true } });
+    // Its form sends both parts, empty as it showed them, with no flag.
+    const fixed = await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: 'Mío', hashtags: [] } });
+    expect([fixed.caption, fixed.hashtags]).toEqual(['Mío', []]);
+
+    await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: '', hashtags: ['mio'], replaces_ai_text: true } });
+    const tagged = await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: '', hashtags: ['mio', 'otro'] } });
+    expect([tagged.caption, tagged.hashtags]).toEqual(['', ['mio', 'otro']]);
+  });
+
   it('no regenera lo que ya salió', async () => {
     const published = loadDb().posts.find((post) => post.status === 'PUBLISHED');
     expect((await fail(apiCall(social.regeneratePostSeo, { params: { id: published?.id ?? '' } }))).status).toBe(409);
@@ -196,6 +235,25 @@ describe('contrato de publicar: como el backend', () => {
     // With a text of its own, or with the person's word, it goes.
     const sent = await apiCall(social.updatePost, { params: { id: draft.id }, body: { publish_at: null, allow_empty_text: true } });
     expect([sent.status, sent.caption]).toEqual(['SCHEDULED', '']);
+  });
+
+  it('reintentar una que la persona dejó sin texto sobre el de la IA la manda así, sin volver a borrador (revisión de #214)', async () => {
+    const draft = await apiCall(social.createPost, { body: { video_clip: CLIPS.third, platform: 'INSTAGRAM_REELS', draft: true } });
+    advance(3000);
+    const sent = await apiCall(social.updatePost, { params: { id: draft.id }, body: { caption: '', hashtags: [], replaces_ai_text: true, publish_at: null } });
+    expect([sent.caption, sent.hashtags]).toEqual(['', []]);
+    const db = loadDb();
+    const project = db.projects.find((item) => item.id === sent.clip.project_id);
+    const post = db.posts.find((item) => item.id === draft.id);
+    if (!project || !post) throw new Error('falta la publicación');
+    project.metadata.use_seo = true;
+    Object.assign(post, { status: 'FAILED', error_log: 'provider_rejected', error_code: 'provider_rejected' });
+    delete post._sim;
+    saveDb(db);
+
+    const retried = await apiCall(social.retryPost, { params: { id: draft.id } });
+
+    expect([retried.status, retried.seo_status, retried.caption, retried.hashtags]).toEqual(['SCHEDULED', 'ready', '', []]);
   });
 
   it('reintentar una fallida sin texto de un proyecto con SEO la vuelve a borrador que pregunta (segunda revisión de #192)', async () => {

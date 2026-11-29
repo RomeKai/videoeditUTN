@@ -12,6 +12,7 @@ import { Badge, Banner, Button, Field, Input, NETWORKS, NetworkChip, Num, Skelet
 import { PostThumb, StatusBadge } from './PostBits';
 import type { PostActions } from './PostList';
 import { forgetDraft } from './draftRegistry';
+import { hasAiText } from './publish';
 import styles from './Publicaciones.module.css';
 import {
   NETWORK_NOUN,
@@ -45,6 +46,8 @@ function EditForm({ post, account, onDone }: { post: ScheduledPost; account?: So
   const billing = useBillingDialogs();
   const update = useUpdatePost();
   const scheduled = post.status === 'SCHEDULED';
+  // What the form opened with: the post can change under it (its AI text lands while it is open).
+  const [opened] = useState(() => ({ caption: post.caption, hashtags: post.hashtags, overAi: hasAiText(post) }));
   const [caption, setCaption] = useState(post.caption);
   const [tags, setTags] = useState(formatHashtags(post.hashtags));
   const [day, setDay] = useState(dayKey(new Date(post.publish_at)));
@@ -69,8 +72,18 @@ function EditForm({ post, account, onDone }: { post: ScheduledPost; account?: So
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     const moved = at && at.getTime() !== new Date(post.publish_at).getTime();
+    // Only what the person changed: a text that landed while the form was open is never replaced by the
+    // empty one it opened with (review of #214: moving only the time sent the post out without text).
+    const captionChanged = caption !== opened.caption;
+    const tagsChanged = hashtags.join(' ') !== opened.hashtags.join(' ');
+    const text = {
+      ...(captionChanged ? { caption } : {}),
+      ...(tagsChanged ? { hashtags } : {}),
+      // Written over the AI text the form showed: an empty part removes it instead of falling back to it.
+      ...((captionChanged || tagsChanged) && opened.overAi ? { replaces_ai_text: true } : {}),
+    };
     update.mutate(
-      { id: post.id, caption, hashtags, ...(moved && at ? { publish_at: at.toISOString() } : {}) },
+      { id: post.id, ...text, ...(moved && at ? { publish_at: at.toISOString() } : {}) },
       {
         onSuccess: (saved) => {
           // Edited by hand: if it was a helper draft a panel left behind, it is the person's now and nobody discards it.
@@ -190,7 +203,7 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
         <div className={styles.dclip}>
           <PostThumb clip={post.clip} duration={post.clip.duration_seconds} className={styles.dthumb} />
           <div className={styles.dmeta}>
-            <StatusBadge status={post.status} />
+            <StatusBadge status={post.status} unconfirmed={mayBeOut(post)} />
             <h3 className="t-h3">{post.clip.title}</h3>
             <Link className={`t-small muted ${styles.ulink}`} href={`/proyectos/${post.clip.project_id}/clips`}>
               {post.clip.project_title}
@@ -293,7 +306,7 @@ export function PostDetail({ post, siblings = [], accounts, actions, mode, onMod
                 {siblings.map((sibling) => (
                   <button key={sibling.id} type="button" className={styles.sibling} onClick={() => actions.open(sibling)}>
                     <NetworkChip platform={sibling.platform} size="sm" />
-                    <StatusBadge status={sibling.status} size="sm" />
+                    <StatusBadge status={sibling.status} size="sm" unconfirmed={mayBeOut(sibling)} />
                   </button>
                 ))}
               </div>

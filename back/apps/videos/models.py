@@ -258,7 +258,14 @@ class VideoClip(models.Model):
     
     start_time = models.FloatField()
     end_time = models.FloatField()
-    
+    # The trim of the file in s3_object_key: written with it when a render saves it
+    # (RenderEngine.render_clip), so it always describes that file. A trim saved without
+    # rendering («Guardar» in the editor, views_clips.ClipDetailView) leaves it as it was,
+    # and the clip does not go out until it is rendered again (scheduled_posts.render_outdated).
+    # None: a file rendered before these columns, whose trim is taken as the saved one.
+    rendered_start_time = models.FloatField(null=True, blank=True, editable=False)
+    rendered_end_time = models.FloatField(null=True, blank=True, editable=False)
+
     virality_score = models.IntegerField(default=0)
     ai_reasoning = models.TextField(blank=True)
     
@@ -347,6 +354,13 @@ class ScheduledPost(models.Model):
     # shows in its place until the user writes their own text.
     caption = models.TextField(blank=True, default='')
     hashtags = models.JSONField(default=list, blank=True)
+    # The user emptied that part over the AI's (a PATCH with `caption: ""` or `hashtags: []` while
+    # the post had the AI's): it goes out empty, as the API showed it, never with the AI's
+    # (rehearsal 8). An empty part saved before any AI text keeps meaning "the AI's". Set by
+    # services/scheduled_posts.update_post; a «Regenerar» that replaces the user's text clears it.
+    # db_default: a worker of the previous release inserts posts without the columns during a deploy.
+    caption_cleared = models.BooleanField(default=False, db_default=False, editable=False)
+    hashtags_cleared = models.BooleanField(default=False, db_default=False, editable=False)
     # Link to the post once published; null while the network still processes it (TikTok).
     post_url = models.URLField(max_length=500, null=True, blank=True)
     # The post's id at the publishing provider (Ayrshare's post id), once it accepted it.
@@ -361,14 +375,19 @@ class ScheduledPost(models.Model):
     # by a clear one): an attempt with it may have published. While set, the worker never changes the
     # key, and a refusal or running out of retries is an unknown outcome, never "try again".
     publish_key_unclear = models.BooleanField(default=False, db_default=False, editable=False)
+    # Retries stick to the same route. A lost response must never lead to
+    # another upload through a different provider.
+    publish_route = models.CharField(max_length=12, default='', db_default='', editable=False)
     # TikTok direct-post options (privacy_level, allow_comment, ...); null for other platforms.
     tiktok = models.JSONField(null=True, blank=True)
     # When the API asked for the AI text (a post created with SEO, or "Regenerar"),
     # until process_video_seo stores it or fails: the API shows `seo_status:
     # "pending"` meanwhile, over the previous text (services/scheduled_posts.py).
     seo_requested_at = models.DateTimeField(null=True, blank=True, editable=False)
-    # When the user last saved `caption` or `hashtags` through the API. A "Regenerar"
-    # replaces that text only if it was asked for after it (process_video_seo).
+    # When the user last saved `caption` or `hashtags` through the API (a PATCH, or created with
+    # them and an AI text request: the request's own time). A "Regenerar" replaces that text only
+    # if it was asked for after it (process_video_seo), and the post waits for it meanwhile
+    # (services/scheduled_posts.waits_for_ai_text).
     text_edited_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -391,11 +410,16 @@ class ScheduledPost(models.Model):
 
     # What goes out. The one rule the API (ScheduledPostSerializer) and the publisher
     # (upload_to_social_network) share: the user's text, or else the AI's, each part on its own.
+    # A part the user emptied over the AI's (`*_cleared`) is theirs: it goes out empty.
     def caption_to_publish(self):
-        return self.caption or self.generated_caption or ''
+        if self.caption or self.caption_cleared:
+            return self.caption
+        return self.generated_caption or ''
 
     def hashtags_to_publish(self):
-        return self.hashtags or self.generated_hashtags or []
+        if self.hashtags or self.hashtags_cleared:
+            return self.hashtags
+        return self.generated_hashtags or []
 
 
 class PostIdempotencyKey(models.Model):

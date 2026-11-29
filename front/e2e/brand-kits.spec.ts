@@ -355,7 +355,7 @@ test.describe('F1 · Brand kits y F2 · Editar brand kit', () => {
     const problems = watch(page);
     await page.goto('/brand-kits');
     await settle(page);
-    await expect(page.getByRole('heading', { name: 'Creá tu brand kit para que todos tus clips salgan con tu marca' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Creá tu brand kit con los colores, las fuentes y el logo de tu marca' })).toBeVisible();
     await follow(page.getByRole('link', { name: 'Nuevo brand kit' }), page.getByRole('heading', { level: 1, name: 'Nuevo brand kit' }));
     await expect(page).toHaveURL(/\/brand-kits\/nuevo$/);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

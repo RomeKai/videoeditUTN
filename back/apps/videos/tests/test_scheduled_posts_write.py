@@ -875,9 +875,10 @@ class DispatchNowTests(PostsWriteHarness):
         self.assertEqual(response.json()["seo_status"], "pending")
         self.seo_delay.assert_called_once()
         self.dispatch.assert_not_called()
-        # Its own caption does not need the AI's (the hashtags may still come from it).
+        # Its own caption goes now as the answer shows it: no AI text is asked (review of #212: its hashtags
+        # could land before the dispatcher queued it, unseen).
         response = self.committed(lambda: self.create(video_clip=str(clip.pk), platform=Platform.YOUTUBE_SHORTS, caption="Mío"))
-        self.assertEqual(self.seo_delay.call_count, 2)
+        self.assertEqual((response.json()["seo_status"], self.seo_delay.call_count), ("none", 1))
         self.dispatch.assert_called_once_with(retry=False)
 
     def test_a_batch_runs_the_dispatcher_only_for_the_posts_that_do_not_wait(self):
@@ -917,7 +918,15 @@ class DispatchNowTests(PostsWriteHarness):
     def test_the_dispatcher_leaves_a_post_waiting_for_its_ai_text(self):
         now = timezone.now()
         waiting = self.make_post(publish_at=now, seo_requested_at=now)
-        own = self.make_post(platform=Platform.YOUTUBE_SHORTS, publish_at=now, seo_requested_at=now, caption="Mío")
+        # A caption saved with the request (create_posts) or after it: the AI only adds the hashtags.
+        own = self.make_post(
+            platform=Platform.YOUTUBE_SHORTS, publish_at=now, seo_requested_at=now, caption="Mío", text_edited_at=now,
+        )
+        # A «Regenerar» over the user's caption replaces it: it waits for the new text.
+        regenerating = self.make_post(
+            platform=Platform.INSTAGRAM_REELS, clip=self.make_clip(self.home, "Tercero")[1], publish_at=now,
+            seo_requested_at=now, caption="Mío", text_edited_at=now - timedelta(minutes=5),
+        )
         lost = self.make_post(
             platform=Platform.TIKTOK, tiktok=TIKTOK, publish_at=now,
             seo_requested_at=now - service.seo_request_window() - timedelta(minutes=1),
@@ -928,7 +937,7 @@ class DispatchNowTests(PostsWriteHarness):
         self.assertEqual(dispatch_scheduled_posts_batch(), "Queued 2 posts.")
 
         statuses = dict(ScheduledPost.objects.values_list("pk", "status"))
-        self.assertEqual(statuses[waiting.pk], Status.SCHEDULED)
+        self.assertEqual({statuses[post.pk] for post in (waiting, regenerating)}, {Status.SCHEDULED})
         self.assertEqual({statuses[post.pk] for post in (own, plain)}, {Status.QUEUED})
         # Review of #192: the one whose request outlived its window never goes out empty: its text failed.
         lost.refresh_from_db()

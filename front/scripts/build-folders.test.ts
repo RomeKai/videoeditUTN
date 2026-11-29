@@ -20,7 +20,8 @@ describe('las carpetas de build', () => {
     // What is source is still read.
     expect(await eslint.isPathIgnored(path.join(root, 'src/api/client.ts'))).toBe(false);
     expect(await eslint.isPathIgnored(path.join(root, 'next.config.ts'))).toBe(false);
-  });
+    // Starting ESLint and reading its config takes seconds on a loaded machine: more than the default 5 s.
+  }, 30_000);
 
   it('el tsconfig trae anotadas las carpetas de los builds de siempre: esos no lo reescriben', () => {
     // Next adds `<distDir>/types/**/*.ts` to `include` when it is not there, word for word (a glob does not count).

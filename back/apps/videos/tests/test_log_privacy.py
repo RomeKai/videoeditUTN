@@ -321,8 +321,11 @@ class SocialTaskLogTests(LogPrivacyAssertions, CapturedTaskFailures, TestCase):
 
         from apps.videos.tests.fakes import FakeRedis
 
-        # Asked for, as queue_post_seo leaves every post whose message runs (without it the run stops first).
-        ScheduledPost.objects.filter(pk=self.post.pk).update(seo_requested_at=timezone.now())
+        # Asked for, as queue_post_seo leaves every post whose message runs (without it the run stops first),
+        # on a post whose text can still change (a QUEUED one's is final, _SEO_FROZEN_STATUSES).
+        ScheduledPost.objects.filter(pk=self.post.pk).update(
+            seo_requested_at=timezone.now(), status=ScheduledPost.Status.SCHEDULED,
+        )
         with patch(
             "apps.core.security.AI_Security_Shield.check_content_safety",
             side_effect=UnsafeContentError(f"{SECRET} {TEXT_MARKER}"),

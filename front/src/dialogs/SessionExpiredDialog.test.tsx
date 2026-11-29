@@ -1,8 +1,11 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http } from 'msw';
+import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { apiCall } from '@/api/client';
 import { API_URL } from '@/api/config';
+import { getNotificationPreferences } from '@/api/contracts/users';
+import { SessionExpiredError } from '@/api/errors';
 import { server } from '@/api/mocks/server';
 import { AUTH_STORAGE_KEY, clearSession, getSessionEmail, getTokens, isSessionExpired, noteRefreshRejected, notifySessionExpired, rememberSessionEmail, SESSION_EMAIL_STORAGE_KEY, setTokens, tokenUser, WORKSPACE_STORAGE_KEY } from '@/api/session';
 import { mockTokens } from '@/api/mocks/state';
@@ -72,6 +75,45 @@ describe('D9 · Sesión vencida', () => {
 });
 
 describe('D9 y las otras pestañas', () => {
+  it('un 401 que llega tarde, después de cerrar la sesión, no abre el diálogo arriba del login', async () => {
+    // A poll in flight while «cerrar sesión en todos los dispositivos» is answered: its 401 arrives once the tab signed out.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get(`${API_URL}/api/v1/me/notification-preferences/`, async () => {
+        await held;
+        return HttpResponse.json({ detail: 'La sesión se cerró en todos los dispositivos. Iniciá sesión de nuevo.', code: 'session_revoked' }, { status: 401 });
+      }),
+    );
+    renderScenario(APP);
+    expect(await screen.findByText('adentro')).toBeInTheDocument();
+    const inFlight = apiCall(getNotificationPreferences).catch((error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    act(() => clearSession());
+    release();
+    // The request still fails as a dead session, but there is no session left to expire.
+    expect(await inFlight).toBeInstanceOf(SessionExpiredError);
+    expect(isSessionExpired()).toBe(false);
+    await waitFor(() => expect(screen.queryByText('adentro')).not.toBeInTheDocument());
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('con la sesión guardada, ese mismo 401 sí abre el diálogo', async () => {
+    server.use(
+      http.get(`${API_URL}/api/v1/me/notification-preferences/`, () =>
+        HttpResponse.json({ detail: 'La sesión se cerró en todos los dispositivos. Iniciá sesión de nuevo.', code: 'session_revoked' }, { status: 401 }),
+      ),
+      http.post(`${API_URL}/api/token/refresh/`, () => HttpResponse.json({ detail: 'La sesión se cerró en todos los dispositivos. Iniciá sesión de nuevo.', code: 'session_revoked' }, { status: 401 })),
+    );
+    renderScenario(APP);
+    expect(await screen.findByText('adentro')).toBeInTheDocument();
+    expect(await apiCall(getNotificationPreferences).catch((error: unknown) => error)).toBeInstanceOf(SessionExpiredError);
+    expect(await screen.findByRole('dialog', { name: 'Cerraste la sesión en todos tus dispositivos' })).toBeInTheDocument();
+  });
+
   it('si la sesión desaparece del navegador (otra pestaña la cerró), el diálogo se cierra: no queda arriba del login', async () => {
     renderScenario(APP);
     expect(await screen.findByText('adentro')).toBeInTheDocument();

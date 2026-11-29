@@ -16,6 +16,10 @@ from .services.ai.selection_criteria import (
 # to the browser, which checks a file before sending it.
 UPLOAD_EXTENSIONS = ('.mp4', '.mov', '.avi')
 
+# The video of a project: set at creation only (VideoProjectSerializer.to_internal_value).
+SOURCE_FIELDS = ('source_file', 'video_url')
+SOURCE_LOCKED = "El video de un proyecto no se puede cambiar. Creá un proyecto nuevo."
+
 # What a raw boolean of the creation request may be to mean true (the same
 # strings DRF's BooleanField takes, 'on' included).
 _RAW_TRUE = {'true', '1', 't', 'y', 'yes', 'on'}
@@ -212,8 +216,12 @@ class VideoClipSerializer(serializers.ModelSerializer):
     class Meta:
         model = VideoClip
         # The render claim is internal bookkeeping of render_clip_task; the
-        # thumbnail's storage key is sent as thumbnail_url.
-        exclude = ('render_claim_token', 'render_unfinished_starts', 'thumbnail_object_key')
+        # thumbnail's storage key is sent as thumbnail_url. The rendered trim is
+        # publishing's (scheduled_posts.render_outdated), not in the contract yet.
+        exclude = (
+            'render_claim_token', 'render_unfinished_starts', 'thumbnail_object_key',
+            'rendered_start_time', 'rendered_end_time',
+        )
         read_only_fields = ('id', 'project', 'status', 's3_object_key', 'virality_score', 'ai_reasoning')
 
     # Both URLs are signed locally from the row: no query and no network call per clip.
@@ -281,6 +289,12 @@ class ProjectRenderingError(APIException):
     status_code = 409
     default_detail = "El proyecto se está renderizando: esperá a que termine para cambiarlo."
     default_code = 'project_rendering'
+
+
+# What a PATCH may change while the project renders: what no render reads. The
+# title, and the brand kit: no render, layout or subtitle reads it yet
+# (documents/ia/06). The day a render reads the kit, it leaves this set.
+CHANGES_WHILE_RENDERING = frozenset({'title', 'brand_kit'})
 
 
 class VideoProjectSerializer(serializers.ModelSerializer):
@@ -398,29 +412,26 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             )
         return data
 
+    def to_internal_value(self, data):
+        # Not a mapping: DRF's own 400 below.
+        sent = [name for name in SOURCE_FIELDS if name in data] if hasattr(data, 'keys') else []
+        if self.instance is not None and sent:
+            # The video was priced at creation (the view's reservation, within
+            # the plan's duration limit) and the pipeline processes the one
+            # saved. Refused before the fields are read: a new file is never
+            # measured nor stored.
+            raise serializers.ValidationError({name: [SOURCE_LOCKED] for name in sent})
+        return super().to_internal_value(data)
+
     def validate(self, data):
-        # En caso de creación (POST) o si se están enviando estos campos específicamente en un PATCH
-        if not self.instance or 'source_file' in data or 'video_url' in data:
+        if not self.instance:
+            # An update never gets here with either (to_internal_value).
             file = data.get('source_file')
             url = data.get('video_url')
-            
-            # Si es creación, exigimos uno de los dos
-            if not self.instance:
-                if not file and not url:
-                    raise serializers.ValidationError("Debes proporcionar un 'source_file' o una 'video_url'.")
-            
-            # En cualquier caso, no permitimos ambos
+            if not file and not url:
+                raise serializers.ValidationError("Debes proporcionar un 'source_file' o una 'video_url'.")
             if file and url:
                 raise serializers.ValidationError("No puedes enviar archivo y URL al mismo tiempo.")
-        if (
-            self.instance is not None
-            and self.instance.project_type == VideoProject.Type.SINGLE_EDIT
-            and ('source_file' in data or 'video_url' in data)
-        ):
-            # The whole video was priced at creation and is rendered as is.
-            raise serializers.ValidationError({
-                'source_file': "El video de un proyecto de video completo no se puede cambiar. Creá un proyecto nuevo.",
-            })
         if (
             not self.instance
             and data.get('project_type') == VideoProject.Type.SINGLE_EDIT
@@ -518,17 +529,12 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             # whole put the project back to awaiting_approval and dropped the
             # link to the render reservation the approval had just made.
             locked = VideoProject.objects.select_for_update().get(pk=instance.pk)
-            if locked.status == VideoProject.Status.RENDERING and set(validated_data) - {'title'}:
+            if locked.status == VideoProject.Status.RENDERING and set(validated_data) - CHANGES_WHILE_RENDERING:
                 # What the render reads must not change under it.
                 raise ProjectRenderingError()
             for attr, value in validated_data.items():
                 setattr(locked, attr, value)
             fields = list(validated_data)
-            source_media = getattr(self, '_source_media', None)
-            if source_media is not None and 'source_file' in validated_data:
-                # A replaced file: never keep what was measured for the previous one.
-                locked.metadata = {**(locked.metadata or {}), 'source_media': source_media.as_metadata()}
-                fields.append('metadata')
             if fields:
                 locked.save(update_fields=fields)
         return locked

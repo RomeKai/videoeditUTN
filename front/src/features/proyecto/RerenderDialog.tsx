@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import type { EditingStyle, Project, SubtitleSize } from '@/api/contracts/projects';
 import { usePricing, useRerenderProject, useWallet } from '@/api/hooks';
 import { ConfirmCostDialog, useBillingDialogs } from '@/dialogs';
+import { BRAND_KIT_RERENDER_NOTE } from '@/lib/brand-kit';
 import { errorMessage } from '@/lib/error-messages';
 import { estimateCost } from '@/lib/pricing';
 import { LABELS } from '@/lib/project-status';
@@ -136,6 +137,8 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
           </Field>
         ) : null}
         {!changed ? <p className="t-small muted">Todavía no cambiaste nada: saldría el mismo video.</p> : null}
+        {/* The kit is not part of this paid render: no render reads it yet, and the project changes it for free. */}
+        <p className="t-small muted">{BRAND_KIT_RERENDER_NOTE}</p>
       </div>
     </Dialog>
   );

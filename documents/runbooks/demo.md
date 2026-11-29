@@ -7,7 +7,7 @@
 
 No es producción: usa `runserver`, `DEBUG=True`, una cuenta de contraseña conocida y archivos en disco que se sirven sin sesión. Corre en la máquina desde la que se presenta, y **solo se llega desde esa máquina**: el proxy (8080) y la API (8001) se publican en `127.0.0.1`, nada en la red.
 
-**Es HTTP en `localhost` y nada más.** No la pongas detrás de HTTPS ni de un túnel: los links de los videos locales saldrían con `http://` y el navegador los bloquearía por contenido mixto.
+**Es HTTP en `localhost` y nada más.** No la pongas así detrás de HTTPS ni de un túnel: los links de los videos locales saldrían con `http://` y el navegador los bloquearía por contenido mixto. Para que entren otras personas, en una máquina de AWS con HTTPS y contraseña, está [la demo en la nube](demo-en-la-nube.md): la misma demo, con un archivo de compose más.
 
 ## 1. Requisitos
 
@@ -47,7 +47,7 @@ Las migraciones no hay que correrlas a mano: `web` las aplica cada vez que arran
 - workspace «Demo OneCreator» en el plan Pro, con 4.860 tokens y el brand kit «Kit de la demo». Pro queda como cortesía, igual que un plan puesto en el admin: sin período pagado, así nunca vence ni baja solo a Gratis;
 - con `--with-projects`, dos proyectos **de ejemplo**, marcados `[DEMO]`: uno listo para revisar y otro con clips listos. Son datos de prueba: un patrón de colores generado con ffmpeg y un texto escrito a mano. La IA no los analizó, y así lo dicen el título y el «Por qué» de cada clip. Cada uno trae los tiempos de sus etapas (números de ejemplo): por eso el proyecto muestra Inicio y Duración, y Nuevo proyecto ya da un tiempo estimado sin haber procesado un video real. El estimado lee los proyectos de los últimos 30 días: pasado ese plazo, `--reset-projects` los crea de nuevo.
 
-Se puede correr las veces que haga falta: no duplica nada, repone el plan (sin el período ni la bajada que haya dejado un ensayo), el saldo y la contraseña, y no toca ninguna otra cuenta. `--reset-projects` borra los dos proyectos de ejemplo y los crea de nuevo (por ejemplo, después de aprobar el de revisión en un ensayo). Sin `DEBUG=True` no corre, salvo con `--force`.
+Se puede correr las veces que haga falta: no duplica nada, repone el plan (sin el período ni la bajada que haya dejado un ensayo), el saldo y la contraseña, rechaza los pagos que un ensayo dejó sin pagar (un cambio de plan o una compra de tokens) y no toca ninguna otra cuenta. Pagar después una pestaña vieja de `/dev/checkout` ya no cambia nada. `--reset-projects` borra los dos proyectos de ejemplo y los crea de nuevo (por ejemplo, después de aprobar el de revisión en un ensayo). Sin `DEBUG=True` no corre, salvo con `--force`.
 
 Para apagar: `demo down` (los datos quedan). `demo down -v` borra la base.
 
@@ -80,7 +80,7 @@ La web corre en modo híbrido. **Hoy** la demo manda al backend real el usuario,
 | Publicar y Publicaciones | panel «Publicar», `/publicaciones` | Mock. El backend ya las tiene, pero la demo no tiene cuenta de Ayrshare (ver arriba). Publicaciones muestra el clip real: título, proyecto, duración y miniatura |
 | Ajustes del workspace, Miembros y el selector de workspace | `/ajustes`, `/ajustes/miembros`, barra superior | **Backend**: renombrar, transferir y borrar el workspace, crear otro y cambiar entre ellos, la lista de miembros, cambiar un rol, quitar a alguien, **Invitar** y **Reenviar**. El invitado aparece como «Invitación pendiente» y ocupa un lugar del plan |
 | Aceptar una invitación | `/invitacion#token=…` | **Backend**. El email sale por consola: buscá el link `/invitacion#token=…` en `demo logs worker`, copialo entero (el token va después de `#`) y abrilo en otro navegador o en una ventana privada (sin la sesión del usuario de la demo). Con un email sin cuenta, la crea ahí mismo y entra al workspace. El link sirve una vez y «Reenviar» lo cambia por otro. El plan Gratis tiene 2 lugares: para invitar a más de una persona, el workspace tiene que estar en un plan más grande |
-| Notificaciones (la campana) | barra superior | **Backend**: avisa cuando un proyecto queda listo para revisar, cuando termina el render, cuando un proyecto falla (con lo devuelto), cuando el saldo queda bajo (al dueño y a los admins) y cuando un pago se aprueba o se rechaza. Se actualiza sola cada minuto y al volver a la pestaña. Los emails de esos avisos (menos los de pagos) salen por consola: miralos con `demo logs worker`. Cada persona los apaga por tipo en Perfil › Notificaciones. No avisa de publicaciones fallidas |
+| Notificaciones (la campana) | barra superior | **Backend**: avisa cuando un proyecto queda listo para revisar, cuando termina el render, cuando un proyecto falla (con lo devuelto), cuando el saldo queda bajo (al dueño y a los admins) y cuando un pago se aprueba o se rechaza. Se actualiza sola cada minuto y al volver a la pestaña. Los emails de esos avisos (menos los de pagos) salen por consola: miralos con `demo logs worker`. Cada persona los apaga por tipo en Perfil › Notificaciones. También avisa de una publicación fallida, en la campana y por email, pero en la demo nunca pasa: Publicar está en mocks |
 | Crear cuenta, verificar el email y recuperar contraseña | `/registro`, `/verificar`, `/recuperar` | **Backend**. Los emails salen por consola (settings `dev`): el link del registro en `demo logs web`, los de reenviar y recuperar en `demo logs worker`. Copialo de ahí al navegador donde creaste la cuenta: en otro, el link pide iniciar sesión y verifica después. Los links de verificar y de recuperar llevan el token después de `#`: copialos enteros. Sin verificar en la demo: probalo antes |
 
 Dos cosas para tener presentes:
@@ -95,7 +95,7 @@ Dos cosas para tener presentes:
 3. Mientras procesa, abrí el proyecto **listo para revisar** que dejaste preparado.
 4. **Revisión**: el video, la transcripción y los clips sugeridos. Elegí dos y tocá «Renderizar». Es el render de verdad.
 5. **Clips**: aparecen en «Listo» cuando terminan. Descargá uno y abrilo.
-6. **Brand kits**: abrí «Kit de la demo» y cambiá un color. Queda guardado en el backend.
+6. **Brand kits**: abrí «Kit de la demo» y cambiá un color. Queda guardado en el backend. **No prometas el logo ni los colores en los clips**: hoy el kit se guarda con el proyecto, pero ningún render lo aplica, y la pantalla lo dice («Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips.»). Los clips del paso 5 salen sin él. Si preguntan, cambiar el kit de un proyecto es gratis y no vuelve a renderizar nada; aplicarlo en el render es lo que sigue.
 7. **Publicar** un clip: en Clips, abrí «Publicar», elegí la red que dejaste conectada, revisá el texto y tocá «Publicar». Después andá a **Publicaciones** (barra superior): ahí está, con el título, el proyecto, la duración y la miniatura del clip real. Decilo: en esta demo la publicación es simulada. **No vuelvas a Clips para mostrarla**: Clips cuenta solo las publicaciones del backend, y ahí el clip sigue «Listo» con «Publicados 0 · Programados 0».
 8. **Comprar tokens**: en Uso → Comprar tokens elegí un paquete (por ejemplo 1.000 tokens) y tocá «Ir al pago». Se abre el checkout de prueba: tocá «Pagar». Vuelve a Uso con «Compra acreditada» y el saldo de la barra sube en esos tokens; en Movimientos aparece la compra. Decilo: el pago es simulado, nadie cobra. Con «Simular pago rechazado» se ve el aviso de pago rechazado y el saldo no cambia.
 9. **Planes**: pasar a otro plan pago también pasa por el checkout de prueba y, al aprobar, se aplica al momento. Pasar a Gratis queda para el fin del período (con Pro de cortesía no hay período, así que se aplica al momento: mejor no mostrarlo, o correr `seed_demo` después para volver a Pro).
@@ -107,8 +107,9 @@ La lista corta. El detalle de cada punto está abajo.
 
 - [ ] Keys de IA en `back/.env`: `OPENAI_API_KEY` y `GEMINI_API_KEY`, y `GROQ_API_KEY` si va V2. Con cuota.
 - [ ] `AI_CORE_V2_ENABLED` decidido y probado con el video de la demo.
+- [ ] **El modelo principal responde.** Si `gemini-3.8-flash` está saturado (503, o no contesta), poné `AI_DEFAULT_LLM_MODEL=gemini/gemini-3.5-flash-lite` en `back/.env` y recreá `web`, `worker` y `beat`. Con el principal colgado, cada paso con IA (elegir los clips, leer el prompt, el texto de una publicación) espera 60 s (`AI_LLM_TIMEOUT_SECONDS`) antes de pasar al de respaldo: en el ensayo 8 el principal contestó 1 llamada de 23.
 - [ ] `SECRET_KEY` cambiada, `USE_R2=False`, `MAINTENANCE_MODE=False`.
-- [ ] El video de prueba, en un archivo, en la máquina de la presentación.
+- [ ] El video de prueba, en un archivo, en la máquina de la presentación, **con habla en español**: la transcripción fuerza `language="es"`, y en el ensayo 8 partes de un audio en inglés volvieron traducidas, con subtítulos que no coinciden con lo que se oye.
 - [ ] `demo up -d --build`, y `demo ps` con `web` en «healthy». Las migraciones corren solas al arrancar `web`.
 - [ ] `demo exec web python manage.py seed_demo --with-projects --reset-projects`.
 - [ ] Un ensayo completo del [recorrido](#4-el-recorrido) el día anterior, en esa máquina y en ese Chrome.
@@ -170,7 +171,7 @@ Primero mirá qué dice la pantalla. Cada falla se ve distinta:
 | La web abre pero Redes y Publicar no andan | Se abrió con otra dirección: los mocks no arrancan fuera de `localhost` | Volvé a `http://localhost:8080` |
 | Un clic a otra pantalla **no hace nada** | La máquina está cargada | Tocá de nuevo |
 
-**El modo mantenimiento como salida de emergencia.** Si el backend queda en un estado que no querés mostrar, `MAINTENANCE_MODE=True` en `back/.env` y `demo up -d --force-recreate web` deja la web en «Estamos en mantenimiento» en vez de errores sueltos. `GET /api/v1/status/` lo informa y el resto de `/api/` responde 503 solo con `detail`. El admin de Django sigue andando. Con `MAINTENANCE_STARTS_AT` y `MAINTENANCE_ENDS_AT` (las dos, ISO 8601) la página muestra el horario estimado. Para salir, `False` y recrear `web` otra vez. Alcanza con `web`, que es el único que lee `MAINTENANCE_MODE`: no recrees `worker` si hay un render en curso, porque lo cortás. Ojo: como cambió `back/.env`, el próximo `demo up -d` va a recrear también `worker` y `beat`; si hay un render en curso, esperá a que termine. Mientras `web` se recrea, por unos segundos se ve el error de «Django no responde» de la tabla, no el mantenimiento. Probado en los ensayos sin Docker (apagar y prender el modo, y la web vuelve); que una pestaña que quedó abierta vuelva sola, sin «Reintentar», se arregló después del ensayo 6 y lo cubren los tests, no un ensayo. **Sin probar** con `demo` en Docker. Si al salir una pestaña queda en «Algo falló de nuestro lado», tocá «Reintentar».
+**El modo mantenimiento como salida de emergencia.** Si el backend queda en un estado que no querés mostrar, `MAINTENANCE_MODE=True` en `back/.env` y `demo up -d --force-recreate web` deja la web en «Estamos en mantenimiento» en vez de errores sueltos. `GET /api/v1/status/` lo informa y el resto de `/api/` responde 503 solo con `detail`. El admin de Django sigue andando. Con `MAINTENANCE_STARTS_AT` y `MAINTENANCE_ENDS_AT` (las dos, ISO 8601) la página muestra el horario estimado. Para salir, `False` y recrear `web` otra vez. Alcanza con `web`, que es el único que lee `MAINTENANCE_MODE`: no recrees `worker` si hay un render en curso, porque lo cortás. Ojo: como cambió `back/.env`, el próximo `demo up -d` va a recrear también `worker` y `beat`; si hay un render en curso, esperá a que termine. Mientras `web` se recrea, por unos segundos se ve el error de «Django no responde» de la tabla, no el mantenimiento. Probado en los ensayos sin Docker (apagar y prender el modo, y la web vuelve); que una pestaña que quedó abierta vuelva sola, sin «Reintentar», se arregló después del ensayo 6 y lo comprobó el ensayo 7 en el navegador. **Sin probar** con `demo` en Docker. Si al salir una pestaña queda en «Algo falló de nuestro lado», tocá «Reintentar».
 
 Solo el 503 del mantenimiento saca la app. Un 502 o un 503 con `error` o `code` (por ejemplo, un proveedor que no respondió) es el error de ese pedido: se muestra donde se hizo y el resto sigue andando. En la demo no debería aparecer, porque Redes y Publicar son mocks.
 
@@ -181,8 +182,8 @@ Otros riesgos:
 | **Links de YouTube o Vimeo.** Esos sitios bloquean las descargas desde IPs de datacenter, y a veces también desde otras | Usá siempre **subir archivo**. No muestres «pegar un link» |
 | **Publicar en redes** necesita una cuenta y una key de Ayrshare, un plan pago y el email verificado | Es mock. Decilo en voz alta. Nada sale a ninguna red |
 | **Pagos** | La demo usa el proveedor simulado para compras de tokens y cambios de plan. `/dev/checkout` hace de pasarela sin cobrar. Stripe se configura aparte para compras de tokens. [Runbook](stripe-checkout.md) |
-| **Un ensayo cambió el plan** | `seed_demo` vuelve a poner Pro de cortesía, sin período ni bajada programada. Los tokens comprados en el ensayo quedan |
-| **Un proveedor de IA tarda** | Probá las keys el mismo día, con el video de la demo |
+| **Un ensayo cambió el plan** | `seed_demo` vuelve a poner Pro de cortesía, sin período ni bajada programada, y rechaza el pago de plan o la compra que quedó sin pagar (así Planes no dice «Estás pasando al plan …»). Los tokens comprados en el ensayo quedan |
+| **Un proveedor de IA tarda** | Probá las keys el mismo día, con el video de la demo. Si cada paso tarda un minuto, el modelo principal está saturado: ver [la lista corta](#5-antes-de-la-presentación) |
 | **Cambiaste `back/.env`** | `demo up -d --force-recreate web worker beat`. Lo que cambia en `docker-compose.demo.yml` para `front` pide `--build`. El proxy encuentra solo a los contenedores recreados, en unos segundos |
 | **El puerto 8080 está ocupado** | `DEMO_PORT=9090 demo up -d --build`. La URL pública sale de `DEMO_PORT` y queda fija en el build de `front`: por eso el `--build`. Usá el mismo valor en cada comando `demo` (o ponelo en un `.env` en la raíz del repo) |
 
@@ -216,8 +217,11 @@ python manage.py runserver 8000
 celery -A backend worker -l info -Q celery,render -c 2
 celery -A backend beat -l info --schedule=/tmp/celerybeat-schedule
 
-# En front/: el modo queda fijo al construir
-NEXT_PUBLIC_API_MODE=hybrid API_MOCKS_IN_BUILD=true NEXT_PUBLIC_API_URL=http://localhost:8000 npm run build
+# En front/: el modo queda fijo al construir. NEXT_PUBLIC_API_REAL es la lista de la demo
+# (la de docker-compose.demo.yml): sin ella, Redes y Publicar van al backend y no a los mocks.
+NEXT_PUBLIC_API_MODE=hybrid API_MOCKS_IN_BUILD=true NEXT_PUBLIC_API_URL=http://localhost:8000 \
+  NEXT_PUBLIC_API_REAL='users,system,projects,clips,brandKits.list,brandKits.create,brandKits.detail,brandKits.update,brandKits.delete,brandKits.duplicate,billing.wallet,billing.usage,billing.transactions,billing.exportTransactions,billing.pricing,billing.estimate,billing.plans,billing.subscription,billing.changePlan,billing.cancelPending,billing.tokenPackages,billing.createPurchase,billing.purchase,billing.simulatePurchase,workspaces.list,workspaces.create,workspaces.detail,workspaces.update,workspaces.delete,workspaces.transfer,workspaces.members,workspaces.updateMember,workspaces.removeMember,workspaces.invite,workspaces.resendInvitation,workspaces.invitation,workspaces.acceptInvitation,notifications.list,notifications.markRead,notifications.markAllRead' \
+  npm run build
 npx next start
 ```
 
@@ -228,8 +232,8 @@ Verificado el 2026-11-28:
 - `docker compose -f docker-compose.yml -f docker-compose.demo.yml config` es válido con un `back/.env` copiado del ejemplo. Muestra solo dos puertos publicados, los dos en `127.0.0.1` (8080 y 8001), `FRONTEND_URL=http://localhost:8080` en `web`, `worker` y `beat`, y la web en modo híbrido con la lista de `DEMO_API_REAL`.
 - `seed_demo --help`: las opciones son `--with-projects`, `--reset-projects` (implica la anterior), `--password` y `--force`.
 - **Ensayos 5 y 6** (sin Docker: `runserver`, un worker y un beat contra Postgres y Redis locales, y la web construida en modo híbrido con la lista de la demo). El recorrido completo: login, aprobar la revisión, render real, descarga, editor y re-render, brand kits, Planes y checkout de prueba, compras, workspaces, invitaciones, la campana, conectar una red y publicar en mock. En el paso 7, Publicaciones muestra el clip real, con título, proyecto, duración y miniatura. Ningún 500 ni error de consola.
-- El modo mantenimiento, prendido y apagado: la web muestra la página de mantenimiento y vuelve. Que una pestaña abierta vuelva sola, sin «Reintentar», se arregló después del ensayo 6: lo cubren los tests, no un ensayo. Un 502 o un 503 con `code` no se muestra como mantenimiento.
-- Dos pestañas con la misma sesión: una sola renovación del token. Que «Tu sesión venció» se cierre cuando la otra pestaña inicia sesión con la misma cuenta se arregló después del ensayo 6: lo cubren los tests, no un ensayo.
+- El modo mantenimiento, prendido y apagado: la web muestra la página de mantenimiento y vuelve. Que una pestaña abierta vuelva sola, sin «Reintentar», se arregló después del ensayo 6 y el ensayo 7 (2026-11-29, en el navegador) lo comprobó. Un 502 o un 503 con `code` no se muestra como mantenimiento.
+- Dos pestañas con la misma sesión: una sola renovación del token. Que «Tu sesión venció» se cierre cuando la otra pestaña inicia sesión con la misma cuenta se arregló después del ensayo 6 y el ensayo 7 (2026-11-29, en el navegador) lo comprobó.
 - Las suites en `dev`: pytest, Vitest, `tsc`, ESLint, el build y Playwright, incluido el smoke híbrido contra un backend vivo.
 
 Verificado el 2026-11-26, y no repetido después:

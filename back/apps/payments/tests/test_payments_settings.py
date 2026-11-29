@@ -12,12 +12,14 @@ import pytest
 from django.core.checks import run_checks
 from django.test import override_settings
 
+from apps.core.testing import PRODUCTION_TEST_SECRET_KEY
 from apps.payments.services.payment_providers import get_payment_provider
 
 BACK = Path(__file__).resolve().parents[3]
 
 PRODUCTION = {
     "DJANGO_SETTINGS_MODULE": "backend.settings.prod",
+    "SECRET_KEY": PRODUCTION_TEST_SECRET_KEY,
     "NUM_PROXIES": "1",
     "FRONTEND_URL": "https://app.example.com",
     "DEFAULT_FROM_EMAIL": "OneCreator <no-reply@example.com>",
