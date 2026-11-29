@@ -4,6 +4,7 @@
 > **Ensayado:** 2026-11-29, en una sandbox y no en AWS: los tres archivos de compose con Caddy, HTTPS con la CA propia de Caddy (`localhost`), 2 CPU y 8 GB. Qué se probó y qué no está en [la última sección](#qué-se-verificó-y-qué-no).
 > **Qué levanta:** la [demo híbrida](demo.md) entera (Postgres, Valkey, Django, worker, beat, la web y el nginx) en una sola máquina de AWS, con **Caddy** adelante: HTTPS con un certificado de verdad y un usuario y una contraseña para entrar. Queda en **https://&lt;tu dominio&gt;**, y entra cualquiera que tenga el link y esa contraseña.
 > **Cuánto tarda:** una hora la primera vez, con la consola de AWS. El build de las imágenes tarda unos 10 minutos.
+> **La arquitectura y el porqué de cada pieza:** [Arquitectura cloud](../cloud/arquitectura-cloud.md).
 
 Es la misma demo de [demo.md](demo.md): lo que es real y lo que es mock, el recorrido y los consejos para presentar valen igual. Este runbook solo cambia **dónde corre**, con tres diferencias: Redes y Publicar pueden ser **reales** si le das al instalador una key de Ayrshare ([Redes y Publicar de verdad](#redes-y-publicar-de-verdad)), la cuenta puede quedar sin los datos de ejemplo ([Una cuenta sin ejemplos](#una-cuenta-sin-ejemplos)), y la web no muestra el botón del matraz. Por qué hace falta HTTPS: los mocks de la web son un service worker, y el navegador solo los arranca en `localhost` o con HTTPS.
 
