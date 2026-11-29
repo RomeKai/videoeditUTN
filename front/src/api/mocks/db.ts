@@ -115,6 +115,8 @@ export interface PaidRender {
   scope: 'clip' | 'project';
   /** What the user had of each clip: it comes back if the new render of that clip fails. */
   previous: Record<string, { status: 'completed' | 'published'; key: string | null }>;
+  /** «Detener render» (`render_stops` in the backend): the clips taken out of the queue, and who stopped it. */
+  stopped?: { clipIds: string[]; by: string };
 }
 
 export type MockProject = Omit<Project, 'clips' | 'transcript_data'> & {

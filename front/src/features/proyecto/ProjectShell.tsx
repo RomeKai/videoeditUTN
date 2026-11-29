@@ -35,6 +35,7 @@ import { buildProjectTabs, costLabel, currentTab, describeProjectStatus, headerS
 import { ProjectProvider, clipsChanging } from './project-context';
 import styles from './ProjectShell.module.css';
 import { ProjectTabs } from './ProjectTabs';
+import { StopRenderDialog } from './StopRenderDialog';
 import { recreateHref, useClipActions } from './useClipActions';
 
 const MENU_LABEL = 'Más acciones: renombrar, duplicar configuración, borrar';
@@ -90,7 +91,7 @@ function RenameDialog({ project, open, onClose }: { project: Project; open: bool
   );
 }
 
-function HeaderActions({ project, tab, onRename, onDelete }: { project: Project; tab: ProjectTabKey; onRename: () => void; onDelete: () => void }) {
+function HeaderActions({ project, tab, onRename, onDelete, onStopRender }: { project: Project; tab: ProjectTabKey; onRename: () => void; onDelete: () => void; onStopRender: () => void }) {
   const { gate, can } = usePermissions();
   const { downloadClip, downloadingIds } = useClipActions();
   const view = describeProjectStatus(project);
@@ -156,6 +157,12 @@ function HeaderActions({ project, tab, onRename, onDelete }: { project: Project;
   const nothingAllowed = items.every((item) => item.disabled);
   return (
     <>
+      {/* Only while it renders: what is still in the queue can be stopped (StopRenderDialog says what happens to the tokens). */}
+      {project.status === 'rendering' ? (
+        <Button variant="secondary" iconLeft="close" onClick={onStopRender} {...gate('project.review')}>
+          Detener render
+        </Button>
+      ) : null}
       {primary}
       {nothingAllowed ? (
         // Lector: the menu itself is shown disabled (artboard R2).
@@ -211,6 +218,7 @@ export function ProjectShell({ projectId, children }: { projectId: string; child
   const toast = useToast();
   const { can } = usePermissions();
   const [renaming, setRenaming] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const project = query.data ?? (deleting || deleted ? lastProject.current : undefined);
   const tab = currentTab(pathname, projectId);
 
@@ -296,11 +304,12 @@ export function ProjectShell({ projectId, children }: { projectId: string; child
           </>
         }
         meta={meta}
-        actions={<HeaderActions project={project} tab={tab} onRename={() => setRenaming(true)} onDelete={() => setDeleting(true)} />}
+        actions={<HeaderActions project={project} tab={tab} onRename={() => setRenaming(true)} onDelete={() => setDeleting(true)} onStopRender={() => setStopping(true)} />}
       />
       <ProjectTabs tabs={buildProjectTabs(project)} current={tab} />
       <ProjectProvider value={project}>{misplaced ? null : children}</ProjectProvider>
       <RenameDialog project={project} open={renaming} onClose={() => setRenaming(false)} />
+      <StopRenderDialog project={project} open={stopping} onClose={() => setStopping(false)} />
       <DeleteProjectDialog
         open={deleting}
         onClose={() => setDeleting(false)}
