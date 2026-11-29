@@ -1,6 +1,9 @@
 import { configure, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { apiCall } from '@/api/client';
+import { getProject } from '@/api/contracts/projects';
 import type { MockDb, MockProject } from '@/api/mocks/db';
 import { server } from '@/api/mocks/server';
 import { loadDb, saveDb } from '@/api/mocks/state';
@@ -9,6 +12,7 @@ import { formatTime } from '@/lib/format';
 import { ActivityScreen } from './ActivityScreen';
 import { ClipsScreen } from './ClipsScreen';
 import { ProjectShell } from './ProjectShell';
+import { RerenderDialog, rerenderSeconds } from './RerenderDialog';
 import { ResultScreen } from './ResultScreen';
 import { SummaryScreen } from './SummaryScreen';
 import { projectId, renderScreen, signIn } from './test-utils';
@@ -921,7 +925,7 @@ describe('D5 · Resultado del video completo', () => {
     const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte');
     await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
     const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
-    await user.selectOptions(within(style).getByLabelText('Estilo'), 'hormozi');
+    await user.selectOptions(within(style).getByLabelText('Estilo de edición'), 'hormozi');
     await waitFor(() => expect(within(style).getByRole('button', { name: 'Ver el costo' })).toBeEnabled());
     await user.click(within(style).getByRole('button', { name: 'Ver el costo' }));
     const cost = await screen.findByRole('dialog', { name: 'Volver a renderizar' });
@@ -1075,5 +1079,150 @@ describe('Brand kit del proyecto: se guarda, todavía no se aplica, y cambiarlo 
     const details = await screen.findByRole('region', { name: 'Detalles' });
     expect(within(details).getByText(BRAND_KIT_NOT_APPLIED)).toBeInTheDocument();
     expect(within(details).getByRole('button', { name: 'Cambiar el brand kit' })).toHaveAttribute('aria-disabled', 'true');
+  });
+});
+
+describe('Volver a renderizar: formato, layout, caras y subtítulos', () => {
+  /** The bodies of the rerenders the screen sends from now on. */
+  function recordRerenders() {
+    const bodies: unknown[] = [];
+    server.events.on('request:start', ({ request }) => {
+      if (request.method === 'POST' && /\/rerender\/$/.test(new URL(request.url).pathname)) void request.clone().json().then((body) => bodies.push(body));
+    });
+    return bodies;
+  }
+  async function openDialog(edit?: (project: MockProject) => void) {
+    const { user, id } = open('Tutorial de Notion', 'resultado', 'estudio-norte', 'lucia', (project) => {
+      Object.assign(project, { aspect_ratio: '9:16', editing_style: 'dynamic', render_layout: 'fill', add_subtitles: true, subtitle_size: 'medium', subtitle_position: 'bottom', subtitle_color: '#FFFFFF', subtitle_words_per_segment: 3, use_facetracking: true, remove_silences: false, pip_corner: 'bottom-right', trending_color: '#FF2D55', trending_text: '' });
+      edit?.(project);
+    });
+    await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
+    return { user, id, dialog };
+  }
+  const confirm = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) => {
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Ver el costo' })).toBeEnabled());
+    await user.click(within(dialog).getByRole('button', { name: 'Ver el costo' }));
+    const cost = await screen.findByRole('dialog', { name: 'Volver a renderizar' });
+    await user.click(within(cost).getByRole('button', { name: 'Renderizar' }));
+    expect(await screen.findByText('Render en marcha. Te avisamos cuando termine.')).toBeInTheDocument();
+    return cost;
+  };
+
+  it('ofrece el formato, el layout, las caras y el color y la posición de los subtítulos, con lo que tiene el proyecto', async () => {
+    const { dialog } = await openDialog();
+    const format = within(dialog).getByRole('group', { name: 'Formato de salida' });
+    expect(within(format).getByRole('button', { name: '9:16 Vertical' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(format).getByRole('button', { name: '1:1 Cuadrado' })).toHaveAttribute('aria-pressed', 'false');
+    expect(within(format).getByRole('button', { name: '16:9 Horizontal' })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Estilo de edición')).toHaveValue('dynamic');
+    expect(within(dialog).getByLabelText('Layout')).toHaveValue('fill');
+    expect(within(dialog).getByRole('switch', { name: /^Seguir caras/ })).toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: /^Quitar silencios/ })).not.toBeChecked();
+    expect(within(dialog).getByLabelText('Posición de los subtítulos')).toHaveValue('bottom');
+    expect(within(within(dialog).getByRole('group', { name: 'Color de los subtítulos' })).getByRole('button', { name: 'Blanco' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).getByText('Todavía no cambiaste nada: saldría el mismo video.')).toBeInTheDocument();
+    // Options of a layout only with that layout.
+    expect(within(dialog).queryByLabelText('Esquina de la cámara')).toBeNull();
+    expect(within(dialog).queryByLabelText('Texto arriba del video')).toBeNull();
+    expect(within(dialog).queryByRole('group', { name: 'Color del borde' })).toBeNull();
+  });
+
+  it('manda el formato, el layout con su esquina, las caras y los subtítulos elegidos; el proyecto queda con ellos', async () => {
+    const { user, id, dialog } = await openDialog();
+    const sent = recordRerenders();
+    await user.click(within(dialog).getByRole('button', { name: '16:9 Horizontal' }));
+    await user.selectOptions(within(dialog).getByLabelText('Layout'), 'pip');
+    expect(within(dialog).queryByText('Todavía no cambiaste nada: saldría el mismo video.')).toBeNull();
+    await user.selectOptions(await within(dialog).findByLabelText('Esquina de la cámara'), 'top-left');
+    await user.click(within(dialog).getByRole('switch', { name: /^Seguir caras/ }));
+    await user.click(within(dialog).getByRole('switch', { name: /^Quitar silencios/ }));
+    await user.selectOptions(within(dialog).getByLabelText('Posición de los subtítulos'), 'top');
+    await user.click(within(within(dialog).getByRole('group', { name: 'Color de los subtítulos' })).getByRole('button', { name: 'Amarillo' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Una palabra más' }));
+    const cost = await confirm(user, dialog);
+    expect(cost).toHaveTextContent('16:9');
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      aspect_ratio: '16:9',
+      editing_style: 'dynamic',
+      render_layout: 'pip',
+      pip_corner: 'top-left',
+      use_facetracking: false,
+      remove_silences: true,
+      add_subtitles: true,
+      subtitle_size: 'medium',
+      subtitle_position: 'top',
+      subtitle_color: '#FFFF00',
+      subtitle_words_per_segment: 4,
+    });
+    const saved = loadDb().projects.find((item) => item.id === id);
+    expect([saved?.aspect_ratio, saved?.render_layout, saved?.pip_corner, saved?.subtitle_position, saved?.subtitle_color, saved?.status]).toEqual(['16:9', 'pip', 'top-left', 'top', '#FFFF00', 'rendering']);
+  });
+
+  it('Trending pide el color del borde y el texto, y solo entonces viajan; «Quien habla» siempre sigue caras; sin subtítulos no va su aspecto', async () => {
+    const { user, dialog } = await openDialog((project) => Object.assign(project, { use_facetracking: false }));
+    const sent = recordRerenders();
+    await user.selectOptions(within(dialog).getByLabelText('Layout'), 'active');
+    const faces = within(dialog).getByRole('switch', { name: /^Seguir caras/ });
+    expect(faces).toBeChecked();
+    expect(faces).toBeDisabled();
+    await user.selectOptions(within(dialog).getByLabelText('Layout'), 'trending');
+    expect(within(dialog).getByRole('switch', { name: /^Seguir caras/ })).not.toBeChecked();
+    await user.click(within(await within(dialog).findByRole('group', { name: 'Color del borde' })).getByRole('button', { name: 'Violeta' }));
+    await user.type(within(dialog).getByLabelText(/Texto arriba del video/), '  Lo que nadie te cuenta ');
+    await user.click(within(dialog).getByRole('switch', { name: /^Subtítulos/ }));
+    expect(within(dialog).queryByLabelText('Posición de los subtítulos')).toBeNull();
+    expect(within(dialog).queryByRole('group', { name: 'Color de los subtítulos' })).toBeNull();
+    await confirm(user, dialog);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      aspect_ratio: '9:16',
+      editing_style: 'dynamic',
+      render_layout: 'trending',
+      trending_color: '#7C5CFF',
+      trending_text: 'Lo que nadie te cuenta',
+      use_facetracking: false,
+      remove_silences: false,
+      add_subtitles: false,
+    });
+  });
+
+  it('muestra el costo estimado antes de confirmar y lo recalcula cuando cambia lo que se renderiza', async () => {
+    signIn('estudio-norte');
+    const project = await apiCall(getProject, { params: { id: projectId('Vlog Mendoza') } });
+    function Case() {
+      const [seconds, setSeconds] = useState<number | undefined>(60);
+      return (
+        <>
+          <button type="button" onClick={() => setSeconds(120)}>
+            Dos minutos
+          </button>
+          <button type="button" onClick={() => setSeconds(undefined)}>
+            Los clips del proyecto
+          </button>
+          <RerenderDialog open onClose={() => {}} project={project} durationSeconds={seconds} />
+        </>
+      );
+    }
+    renderScreen(<Case />);
+    // A clips project: the dialog says it renders everything again.
+    const dialog = await screen.findByRole('dialog', { name: 'Renderizar todo de nuevo' });
+    const line = within(dialog).getByText('Costo estimado').closest('p') as HTMLElement;
+    expect(line).toHaveTextContent('no del formato ni del estilo');
+    const amount = () => Number((line.textContent ?? '').split('Depende')[0]?.replace(/[^\d,]/g, ' ').trim().split(/\s+/)[0]?.replace(',', '.'));
+    await waitFor(() => expect(amount()).toBeGreaterThan(0));
+    const oneMinute = amount();
+    // The format does not change the price (render_cost reads the seconds and the resolution)…
+    fireEvent.click(within(dialog).getByRole('button', { name: '16:9 Horizontal' }));
+    expect(amount()).toBe(oneMinute);
+    // …the seconds do.
+    fireEvent.click(screen.getByRole('button', { name: 'Dos minutos', hidden: true }));
+    await waitFor(() => expect(amount()).toBeCloseTo(oneMinute * 2, 1));
+    // Without a duration it is the sum of the clips a rerender renders.
+    fireEvent.click(screen.getByRole('button', { name: 'Los clips del proyecto', hidden: true }));
+    expect(rerenderSeconds(project)).toBeGreaterThan(120);
+    await waitFor(() => expect(amount()).toBeGreaterThan(oneMinute * 2));
   });
 });
