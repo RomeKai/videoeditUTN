@@ -551,7 +551,7 @@ Solo mira transacciones `RESERVED` con `created_at` de hace al menos `--min-age-
 - **Un clip que ya empezó se cobra.** No se corta: termina y entra en lo entregado. Si falla por su cuenta, su parte vuelve como en cualquier render.
 - **Cuándo vuelve la plata.** Si no queda nada renderizando, en el mismo pedido (`refunded`). Si quedan clips terminando, cuando termina el último (`refund_pending` es un estimado). Mientras tanto la reserva se ve `reserved` en el saldo.
 - **Renderizar después lo detenido se paga de nuevo.** El reintento de un clip o «renderizar todo de nuevo» reservan su render como siempre: lo detenido no se había cobrado.
-- **Video completo.** Su primer render lo paga la reserva de creación: detenido en cola, vuelve entera (también lo que pagaba el procesamiento), igual que cuando ese render falla.
+- **Video completo.** Su primer render no se puede detener (409 `whole_video_first_render`): lo paga la reserva de creación junto con el procesamiento, todo o nada, y detenerlo regalaría la transcripción, la moderación y los adicionales. Uno que se renderiza de nuevo sí se detiene: vuelve la reserva de ese render y queda el video anterior.
 
 Si el proceso muere entre la parada y el cierre no queda nada a medias: la parada, el cierre y la liquidación van en una transacción. Si la liquidación falla por un error de pago o de base, se loguea (`render.clip_settle_failed` y los demás `*settle_failed`), el proyecto queda cerrado con su reserva `RESERVED` y la liquida el próximo `finalize_project_render` o `settle_stale_reservations`, con la misma regla.
 
