@@ -1084,6 +1084,72 @@ class RerenderTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
         self.assertEqual((response.status_code, response.data["code"]), (409, "no_clips"))
 
 
+class RerenderScopeTests(CapturedTaskFailures, ClipActionsHarness, APITestCase):
+    """The project tells what a rerender would render (`rerender`): the web prices it before asking."""
+
+    def scope(self, project):
+        response = self.client.get(reverse("project-detail", args=[project.pk]))
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        return response.data["rerender"]
+
+    def assert_scope_is_what_it_reserves(self, project, clips, seconds, cost):
+        scope = self.scope(project)
+        self.assertEqual(scope, {"clip_ids": [str(clip.pk) for clip in clips], "seconds": seconds})
+        rerender, delay = self.post(project_url(project, "rerender"))
+        self.assertEqual(rerender.status_code, 202, rerender.content[:300])
+        self.assertEqual(rerender.data["final_cost"], Decimal(cost))
+        self.assertEqual(sorted(call.args[0] for call in delay.call_args_list), sorted(scope["clip_ids"]))
+        project.refresh_from_db()
+        self.assertEqual(project.metadata["clip_render_seconds"], scope["seconds"])
+
+    def test_delivered_and_failed_clips(self):
+        project, clips = self.finished(statuses=(DONE, FAILED))
+        self.assert_scope_is_what_it_reserves(project, clips, 20.0, "10.00")
+
+    def test_one_delivered_and_two_drafts_a_render_paid_for_and_never_delivered(self):
+        # The approval paid for the three and was settled with one delivered: the serializer says
+        # render_queued False for the other two (the project ended), and a rerender still takes them.
+        project, clips = self.finished(statuses=(DONE, DRAFT, DRAFT))
+        listed = self.client.get(reverse("project-detail", args=[project.pk])).data["clips"]
+        self.assertEqual([clip["render_queued"] for clip in listed], [False, False, False])
+        self.assert_scope_is_what_it_reserves(project, clips, 30.0, "15.00")
+
+    def test_only_paid_drafts(self):
+        project, clips = self.auto_render_not_paid()
+        self.assert_scope_is_what_it_reserves(project, clips, 30.0, "15.00")
+
+    def test_a_suggestion_nobody_paid_for_is_left_out(self):
+        project, (clip, _failed) = self.finished(statuses=(DONE, FAILED))
+        VideoClip.objects.create(project=project, title="Sugerido", start_time=90, end_time=100, status=DRAFT)
+        scope = self.scope(project)
+        self.assertEqual((len(scope["clip_ids"]), scope["seconds"]), (2, 20.0))
+        self.assertIn(str(clip.pk), scope["clip_ids"])
+
+    def test_a_whole_video_is_its_clip(self):
+        project, clip = self.whole_video()
+        self.assertEqual(self.scope(project), {"clip_ids": [str(clip.pk)], "seconds": 30.0})
+
+    def test_the_list_leaves_it_out(self):
+        self.finished()
+        response = self.client.get(reverse("project-list"))
+        self.assertNotIn("rerender", response.data["results"][0])
+
+    def test_pending_posts_refuse_it_with_the_sentence_of_the_whole_project(self):
+        project, (clip, _failed) = self.finished()
+        ScheduledPost.objects.create(
+            video_clip=clip, platform="TIKTOK", publish_at=timezone.now() + timedelta(hours=1),
+            status=ScheduledPost.Status.SCHEDULED,
+        )
+        rerender, _delay = self.post(project_url(project, "rerender"))
+        self.assertEqual((rerender.status_code, rerender.data["code"]), (409, "posts_pending"))
+        self.assertEqual(rerender.data["error"], (
+            "Hay clips con publicaciones programadas o en curso: cancelalas o esperá a que se publiquen "
+            "antes de renderizar todo de nuevo."
+        ))
+        render, _delay = self.post(clip_url(clip, "render"))
+        self.assertIn("Este clip tiene publicaciones", render.data["error"])
+
+
 class ProjectBrandKitTests(ClipActionsHarness, APITestCase):
     """The brand kit of a project changes with its PATCH, for free: no render reads it yet."""
 
