@@ -261,29 +261,26 @@ class TestReviewRegressions:
 
 @pytest.mark.django_db
 class TestReplaceSourceFile(TestCreateEndpoint):
-    def test_replacing_the_file_replaces_what_was_measured(self, api, synthetic_video_path, media_dir):
+    def test_the_file_is_never_replaced_nor_measured_again(self, api, synthetic_video_path, media_dir):
+        """A real video or a fake one: the same 400, before the new file is probed or stored."""
         response, _ = self.post(api, upload_of(synthetic_video_path))
         assert response.status_code == 201
+        project = VideoProject.objects.get(pk=response.data["id"])
         other = media_dir / "other.mp4"
         _ffmpeg(
             "-f", "lavfi", "-i", "testsrc=duration=3:size=426x240:rate=10",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", str(other),
         )
 
-        patched = api.patch(
-            reverse("project-detail", args=[response.data["id"]]),
-            {"source_file": upload_of(other)}, format="multipart",
-        )
+        for upload in (upload_of(other), SimpleUploadedFile("v.mp4", b"nope" * 100)):
+            with patch("apps.videos.services.media_validation.validate_upload") as probe:
+                patched = api.patch(
+                    reverse("project-detail", args=[project.pk]), {"source_file": upload}, format="multipart",
+                )
 
-        assert patched.status_code == 200, patched.content[:300]
-        media = VideoProject.objects.get(pk=response.data["id"]).metadata["source_media"]
-        assert (media["width"], media["height"]) == (426, 240)
-        assert media["duration_s"] == pytest.approx(3.0, abs=0.2)
-
-    def test_replacing_with_a_fake_video_is_rejected(self, api, synthetic_video_path):
-        response, _ = self.post(api, upload_of(synthetic_video_path))
-        patched = api.patch(
-            reverse("project-detail", args=[response.data["id"]]),
-            {"source_file": SimpleUploadedFile("v.mp4", b"nope" * 100)}, format="multipart",
-        )
-        assert patched.status_code == 400
+            assert patched.status_code == 400, patched.content[:300]
+            assert patched.data == {"source_file": ["El video de un proyecto no se puede cambiar. Creá un proyecto nuevo."]}
+            probe.assert_not_called()
+            after = VideoProject.objects.get(pk=project.pk)
+            assert after.source_file.name == project.source_file.name
+            assert after.metadata["source_media"] == project.metadata["source_media"]

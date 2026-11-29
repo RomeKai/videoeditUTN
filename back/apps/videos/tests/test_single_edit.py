@@ -512,16 +512,50 @@ class SingleEditCreationTests(TestCase):
         self.assertEqual(metadata["source_media"]["duration_s"], 100.0)
         self.assertEqual(metadata["priced_duration_s"], 100)
 
-    def test_replacing_the_file_of_a_clips_project_keeps_the_priced_duration(self):
-        response, _ = self.upload()
+    def test_the_video_of_a_clips_project_cannot_be_replaced_either(self):
+        """
+        Priced for its 10 s, within the plan's limit: a file of 2 h 46 min sent
+        with a PATCH or a PUT while it waits to be processed is refused, and
+        the pipeline reads the file that was priced.
+        """
+        plan = SubscriptionPlan.objects.create(name="Corto", max_video_duration_seconds=600)
+        Workspace.objects.filter(pk=self.user.workspaces.first().pk).update(subscription_plan=plan)
+        response, _ = self.upload(duration=10.0)
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        project = VideoProject.objects.get(pk=response.data["id"])
+        reserved = Transaction.objects.get(pk=project.metadata["reservation_id"]).amount
+        url = reverse("project-detail", args=[project.pk])
 
-        self.send("patch", reverse("project-detail", args=[response.data["id"]]), {
-            "source_file": SimpleUploadedFile("long.mp4", b"0" * 10, content_type="video/mp4"),
-        }, format="multipart", duration=5000.0)
+        for method in ("patch", "put"):
+            with self.subTest(method=method):
+                sent, _ = self.send(method, url, {
+                    "title": "Largo", "source_file": SimpleUploadedFile("long.mp4", b"1" * 10, content_type="video/mp4"),
+                }, format="multipart", duration=10000.0)
 
-        metadata = VideoProject.objects.get(pk=response.data["id"]).metadata
-        self.assertEqual(metadata["source_media"]["duration_s"], 5000.0)
-        self.assertEqual(metadata["priced_duration_s"], 100)
+                self.assertEqual(sent.status_code, 400, sent.content[:300])
+                self.assertEqual(sent.data, {
+                    "source_file": ["El video de un proyecto no se puede cambiar. Creá un proyecto nuevo."],
+                })
+                after = VideoProject.objects.get(pk=project.pk)
+                self.assertEqual((after.title, after.source_file.name), ("Video completo", project.source_file.name))
+                self.assertEqual(after.metadata["source_media"]["duration_s"], 10.0)
+                self.assertEqual(after.metadata["priced_duration_s"], 10)
+        self.assertEqual(Transaction.objects.get(pk=project.metadata["reservation_id"]).amount, reserved)
+        # Renaming is what the web app sends, and it still works.
+        renamed, _ = self.send("patch", url, {"title": "Corto"})
+        self.assertEqual(renamed.status_code, 200, renamed.content[:300])
+
+    def test_the_link_of_a_project_cannot_be_replaced_or_removed(self):
+        response, _ = self.link()
+        project = VideoProject.objects.get(pk=response.data["id"])
+
+        for value in ("https://www.youtube.com/watch?v=otro", "", None):
+            with self.subTest(value=value):
+                patched, _ = self.send("patch", reverse("project-detail", args=[project.pk]), {"video_url": value})
+
+                self.assertEqual(patched.status_code, 400, patched.content[:300])
+                self.assertIn("video_url", patched.data)
+                self.assertEqual(VideoProject.objects.get(pk=project.pk).video_url, project.video_url)
 
     def test_the_pipeline_fields_cannot_be_written(self):
         response, _ = self.upload(project_type=SINGLE_EDIT)

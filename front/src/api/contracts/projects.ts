@@ -681,7 +681,10 @@ export const updateProject = defineEndpoint({
   request: UpdateProjectRequest,
   response: Project,
   errors: [
-    { status: 400, when: 'Título vacío.' },
+    {
+      status: 400,
+      when: 'Título vacío. O el pedido trae `source_file` o `video_url`: el video de un proyecto no se cambia (se cobró al crear), con cualquier tipo de proyecto. 400 en ese campo: «El video de un proyecto no se puede cambiar. Creá un proyecto nuevo.»',
+    },
     { status: 403, when: 'El rol no puede editar (Lector).' },
     {
       status: 409,
@@ -691,7 +694,7 @@ export const updateProject = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update',
-    note: 'El PATCH acepta más campos del serializer; el frontend solo manda `title`, así que no debería ver el 409.',
+    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title`, así que no debería ver el 409 ni ese 400.',
   },
   screens: ['B2', 'D1'],
 });
