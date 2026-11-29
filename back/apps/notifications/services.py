@@ -385,6 +385,59 @@ def notify_render_finished(project_id, since=None, outcome=None):
     _after_commit('render_finished', build, project_id=project_id)
 
 
+def render_stopped_message(project, reservation, outcome):
+    """
+    (title, body) of the ``render_finished`` of a render someone stopped whose
+    clips that were already rendering left something: a clip ready («terminó
+    el render») or only one that failed («no se pudo renderizar»). The
+    body is the text of the project's activity for that render, word for
+    word (``project_activity.stopped_render_text``).
+    """
+    from apps.videos.services.project_activity import _is_whole_video, stopped_render_text
+
+    metadata = project.metadata if isinstance(project.metadata, dict) else {}
+    counts = {name: int(outcome.get(name) or 0) for name in ('clips', 'ready', 'failed', 'kept', 'stopped')}
+    fresh = counts['ready'] - counts['kept']
+    return (
+        # Only a clip that failed is left to tell: no render ended.
+        f"{project.title[:_TITLE_ROOM]}: {'terminó el render' if fresh > 0 else 'no se pudo renderizar'}",
+        stopped_render_text(reservation, counts, _is_whole_video(project, metadata)),
+    )
+
+
+def notify_render_stopped(project_id, outcome):
+    """
+    A render someone stopped closed (``outcome['stopped']`` clips never
+    rendered). Stopped whole, with nothing new delivered and nothing failed,
+    it tells nobody: no render ended, who stopped it read what came back in
+    the answer, and the activity of the project keeps the line. If the clips
+    that were already rendering left something, one ``render_finished`` that
+    says the render was stopped, what is ready and what came back: never
+    «parte del render falló» for clips nobody rendered. If all they left is
+    a clip that failed, it has the reason ``Notification.RENDER_FAILED``, like
+    any render that delivered nothing. Call it after the settle.
+    """
+    def build():
+        project = _project(project_id)
+        if project is None or project.status not in (VideoProject.Status.COMPLETED, VideoProject.Status.PARTIAL):
+            return
+        fresh = int(outcome.get('ready') or 0) - int(outcome.get('kept') or 0)
+        if fresh <= 0 and not outcome.get('failed'):
+            return
+        reservation = Transaction.objects.filter(pk=outcome.get('reservation')).exclude(
+            status=Transaction.Status.RESERVED,
+        ).first()
+        if reservation is None:
+            return
+        _to_workspace(
+            project, Kind.RENDER_FINISHED, *render_stopped_message(project, reservation, outcome),
+            # Nothing new delivered (the clip that was rendering failed): its email does not say a render ended.
+            reason='' if fresh > 0 else Notification.RENDER_FAILED,
+        )
+
+    _after_commit('render_stopped', build, project_id=project_id)
+
+
 def clip_render_failed_message(project, reservation):
     """
     (title, body) of the ``render_finished`` of one clip's render (its editor,

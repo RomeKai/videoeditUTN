@@ -46,6 +46,10 @@ There is no event log: the feed is read from what the backend already keeps.
   ``partial`` is told from the clips the project has now (what the feed did
   before), an older one that was charged only says that it ended, and an
   older one that was returned is not told.
+  A render someone stopped (``projects/{id}/render/stop/``; the outcome counts
+  its ``stopped`` clips) says so, with who stopped it as its actor: «Render
+  detenido: 3 clips sin renderizar. Te devolvimos 15 tokens.», plus what the
+  clips that were already rendering gave. Never that it failed or just ended.
 - ``project_failed``: ``pipeline_error_at``.
 - ``post_scheduled`` / ``post_published`` / ``post_failed``: the
   ScheduledPosts of its clips (``created_at``, then ``updated_at``).
@@ -329,7 +333,9 @@ def _reserved(txn):
 RENDER_OUTCOMES_KEY = 'render_outcomes'
 
 
-_NO_OUTCOME = {'scope': None, 'clips': 0, 'ready': 0, 'failed': 0, 'kept': 0}
+_NO_OUTCOME = {'scope': None, 'clips': 0, 'ready': 0, 'failed': 0, 'kept': 0, 'stopped': 0}
+# The renders someone stopped (tasks/ingestion.py RENDER_STOPS_KEY): who stopped each.
+RENDER_STOPS_KEY = 'render_stops'
 
 
 def _count(value):
@@ -344,9 +350,26 @@ def _render_outcomes(metadata):
         if isinstance(entry, dict) and isinstance(entry.get('reservation'), str):
             outcomes[entry['reservation']] = {
                 'scope': entry.get('scope'),
-                **{name: _count(entry.get(name)) for name in ('clips', 'ready', 'failed', 'kept')},
+                **{name: _count(entry.get(name)) for name in ('clips', 'ready', 'failed', 'kept', 'stopped')},
             }
     return outcomes
+
+
+def _stoppers(metadata):
+    """{reservation id: the user who stopped the render it paid} (one query, only when a render was stopped)."""
+    from django.contrib.auth import get_user_model
+
+    stops = metadata.get(RENDER_STOPS_KEY)
+    by = {
+        entry['reservation']: str(entry['by'])
+        for entry in (stops if isinstance(stops, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get('reservation'), str) and entry.get('by')
+    }
+    if not by:
+        return {}
+    wanted = {user_id for user_id in by.values() if _uuid(user_id) is not None}
+    users = {str(user.pk): user for user in get_user_model().objects.filter(pk__in=wanted)} if wanted else {}
+    return {reservation: users[user_id] for reservation, user_id in by.items() if user_id in users}
 
 
 def _clip_title(txn):
@@ -399,7 +422,33 @@ def _refunded_render_text(txn, key, metadata, clips, whole_video):
     return _refunded_text(txn, kept, len(paid), whole_video)
 
 
+def stopped_render_text(txn, outcome, whole_video):
+    """
+    What ``render_finished`` says of a render someone stopped (``outcome``
+    counts the clips the stop took out of the queue): how many were left
+    without rendering, what the clips that were already rendering gave, and
+    what came back (the whole reservation when nothing was delivered; the
+    share of what was not, otherwise). Never that it failed or simply ended.
+    The bell says the same words (notifications.render_stopped_message).
+    """
+    reserved = _reserved(txn)
+    returned = reserved if txn.status == Transaction.Status.FAILED else reserved - txn.amount
+    refund = f" Te devolvimos {_tokens(returned)}." if returned > 0 else ""
+    if whole_video:
+        return f"Render detenido: el video quedó sin renderizar.{refund}"
+    fresh = max(0, outcome['ready'] - outcome['kept'])
+    parts = [_plural(outcome['stopped'], 'clip sin renderizar', 'clips sin renderizar')]
+    if fresh:
+        parts.append(_plural(fresh, 'clip listo', 'clips listos'))
+    if outcome['failed']:
+        parts.append(f"{outcome['failed']} con error")
+    counted = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} y {parts[-1]}"
+    return f"Render detenido: {counted}.{refund}"
+
+
 def _outcome_refunded_text(txn, outcome, whole_video):
+    if outcome.get('stopped'):
+        return stopped_render_text(txn, outcome, whole_video)
     return _refunded_text(
         txn, outcome['kept'], outcome['clips'], whole_video,
         clip_failed=outcome['scope'] == 'clip' and outcome['failed'] > 0,
@@ -444,6 +493,8 @@ def _finished_text(txn, outcome, whole_video):
     """
     if txn.status == Transaction.Status.FAILED:
         return _outcome_refunded_text(txn, outcome or _NO_OUTCOME, whole_video)
+    if outcome is not None and outcome['stopped']:
+        return stopped_render_text(txn, outcome, whole_video)
     if whole_video:
         return "Terminó el render del video"
     title = _clip_title(txn)
@@ -558,6 +609,7 @@ def build_activity(project):
     # (RENDER_OUTCOMES_KEY); the last render of a project that ended, when it
     # closed before the outcomes were kept, from the clips the project has now.
     outcomes = _render_outcomes(metadata)
+    stoppers = _stoppers(metadata)
     ended = project.status in (VideoProject.Status.COMPLETED, VideoProject.Status.PARTIAL)
     last = max(renders, key=lambda txn: txn.settled_at or txn.created_at, default=None)
     for txn in renders:
@@ -571,7 +623,10 @@ def build_activity(project):
             continue
         else:
             text = _finished_text(txn, outcome, whole_video)
-        feed.add('render_finished', txn.settled_at or txn.created_at, text, source=str(txn.pk))
+        feed.add(
+            'render_finished', txn.settled_at or txn.created_at, text, source=str(txn.pk),
+            actor=stoppers.get(str(txn.pk)) if outcome is not None and outcome['stopped'] else None,
+        )
 
     if project.status == VideoProject.Status.FAILED:
         feed.add('project_failed', project.pipeline_error_at or project.created_at, "El proceso falló")

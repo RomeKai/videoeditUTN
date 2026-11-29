@@ -4,7 +4,7 @@ from .views import ClipPreviewView, PipelineMetricsView, VideoProjectViewSet, Br
 from .views_social import ScheduledPostViewSet
 from .views_social_accounts import SocialAccountConnectView, SocialAccountDetailView, SocialAccountListView
 from .views_clips import (
-    ClipDetailView, ClipRenderView, ClipRetryView, ProjectRedispatchView, ProjectRerenderView,
+    ClipDetailView, ClipRenderView, ClipRetryView, ProjectRedispatchView, ProjectRenderStopView, ProjectRerenderView,
 )
 from .views_project_data import ClipDownloadView, ProbeLinkView, ProjectActivityView, ProjectClipsDownloadView
 
@@ -19,6 +19,7 @@ urlpatterns = [
     path('clips/<uuid:clip_id>/render/', ClipRenderView.as_view(), name='clip-render'),
     path('clips/<uuid:clip_id>/retry/', ClipRetryView.as_view(), name='clip-retry'),
     path('projects/<uuid:pk>/rerender/', ProjectRerenderView.as_view(), name='project-rerender'),
+    path('projects/<uuid:pk>/render/stop/', ProjectRenderStopView.as_view(), name='project-render-stop'),
     path('projects/<uuid:pk>/redispatch/', ProjectRedispatchView.as_view(), name='project-redispatch'),
     path('ops/pipeline-metrics/', PipelineMetricsView.as_view(), name='ops-pipeline-metrics'),
     # Before the router: its project detail route would take "probe-link" as an id.
