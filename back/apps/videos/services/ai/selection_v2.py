@@ -643,6 +643,7 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
         segments: Optional[Sequence[Mapping[str, Any]]] = None,
         selection_criteria: Optional[str] = None,
         rules: Optional[ClipRules] = None,
+        language: Optional[str] = None,
     ) -> AIExecutionResult[ClipSelectionResult]:
         rules = (rules or ClipRules.from_settings()).refined()
         wanted = max(1, int(target_count))
@@ -654,7 +655,7 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
         first = super().select_clips(
             transcript=transcript, video_duration=video_duration, target_count=asked,
             editing_style=editing_style, segments=segments, selection_criteria=selection_criteria,
-            rules=rules,
+            rules=rules, language=language,
         )
         attempts: List[ProviderUsage] = list(first.attempts) or [first.usage]
         candidates: List[ViralClip] = list(first.data.clips)
@@ -668,6 +669,8 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
                 candidates, wanted, asked, first.usage.role, attempts,
                 transcript=transcript, video_duration=video_duration, editing_style=editing_style,
                 segments=segments, selection_criteria=selection_criteria, rules=rules,
+                # El pedido de más candidatos usa el mismo prompt: mismo idioma.
+                language=language,
             )
             topped_up = len(candidates) - before
             texts = [clip_text(segments, clip) for clip in candidates]

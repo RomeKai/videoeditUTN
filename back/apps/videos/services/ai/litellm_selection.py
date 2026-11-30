@@ -32,6 +32,11 @@ from apps.videos.services.ai.contracts import (
     ProviderUsage,
     ViralClip,
 )
+from apps.videos.services.ai.groq_transcription import (
+    _WHISPER_LANGUAGE_CODES,
+    configured_language,
+    language_code,
+)
 from apps.videos.services.ai.clip_validation import ClipRules, sanitize_clips
 from apps.videos.services.ai.errors import (
     AIAuthenticationError,
@@ -89,6 +94,65 @@ def _non_negative_int(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         return 0
     return max(0, value)
+
+
+# ----------------------------------------------------------------------
+# Idioma de los textos que escribe el selector
+# ----------------------------------------------------------------------
+
+# Si no se sabe el idioma del video, los textos van en castellano.
+DEFAULT_OUTPUT_LANGUAGE = "es"
+
+
+def selection_language(detected: Optional[str] = None) -> str:
+    """
+    El código ISO-639-1 del idioma en que el selector escribe título, motivo,
+    gancho y hashtags. Se busca en este orden:
+
+    1. el idioma detectado de la transcripción (``detected``);
+    2. ``AI_TRANSCRIPTION_LANGUAGE`` (el idioma fijado para transcribir);
+    3. castellano.
+
+    ``language_code`` solo devuelve códigos de una lista cerrada, así que un
+    valor raro nunca llega al prompt: cae al paso siguiente.
+    """
+    return language_code(detected) or configured_language() or DEFAULT_OUTPUT_LANGUAGE
+
+
+# El nombre en inglés de cada idioma conocido ("es" -> "Spanish"), para
+# nombrarlo en el prompt. Sale de la misma tabla que usa ``language_code``,
+# así las dos listas no se pueden desfasar.
+_LANGUAGE_NAMES = {code: name.capitalize() for name, code in _WHISPER_LANGUAGE_CODES.items()}
+
+
+def language_name(code: str) -> str:
+    """El nombre en inglés de un código de idioma. Uno desconocido vuelve tal cual."""
+    return _LANGUAGE_NAMES.get(code, code)
+
+
+# Los campos de texto libre que devuelve el selector.
+OUTPUT_TEXT_FIELDS = ("title", "reasoning", "hook_text", "hashtags")
+
+
+def output_language_rule(
+    detected: Optional[str] = None, fields: Sequence[str] = OUTPUT_TEXT_FIELDS
+) -> str:
+    """
+    La línea del prompt que fija el idioma de los textos, por ejemplo
+    "Spanish (es)". El prompt está en inglés y sin esta regla algunos modelos
+    contestaban en inglés sobre un video en castellano. Sin salto de línea final.
+
+    ``fields`` son los campos que pide ese prompt (el legacy solo pide
+    ``title`` y ``reasoning``).
+    """
+    code = selection_language(detected)
+    quoted = [f"'{name}'" for name in fields]
+    names = quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} and {quoted[-1]}"
+    return (
+        f"- Write {names} in the language of the "
+        f"video: {language_name(code)} ({code}). Never translate them into English or any "
+        "other language, even though these instructions are in English."
+    )
 
 
 class LiteLLMSelectionProvider:
@@ -154,6 +218,7 @@ class LiteLLMSelectionProvider:
         segments: Optional[Sequence[Mapping[str, Any]]] = None,
         selection_criteria: Optional[str] = None,
         rules: Optional[ClipRules] = None,
+        language: Optional[str] = None,
     ) -> AIExecutionResult[ClipSelectionResult]:
         """
         Analyzes a transcription and selects viral-worthy clips.
@@ -170,6 +235,9 @@ class LiteLLMSelectionProvider:
                 User data, isolated; never changes the rules (PTE-02).
             rules: Boundary rules of this project (its clip length, selection
                 v2). None reads the ``AI_CLIP_*`` settings, as before.
+            language: Idioma detectado de la transcripción ("es", "Spanish"...).
+                En ese idioma se escriben título, motivo, gancho y hashtags.
+                None cae a ``AI_TRANSCRIPTION_LANGUAGE`` y después a castellano.
 
         Returns:
             AIExecutionResult wrapping a validated ClipSelectionResult.
@@ -196,6 +264,7 @@ class LiteLLMSelectionProvider:
             timestamped=timestamped,
             selection_criteria=selection_criteria,
             rules=rules,
+            language=language,
         )
 
         # Every attempt made, in order: a billed primary whose output was unusable
@@ -515,10 +584,12 @@ class LiteLLMSelectionProvider:
         timestamped: Optional[TimestampedTranscript] = None,
         selection_criteria: Optional[str] = None,
         rules: Optional[ClipRules] = None,
+        language: Optional[str] = None,
     ) -> List[Dict[str, str]]:
         """
         Constructs the system and user messages for clip selection.
         ``rules`` None reads the ``AI_CLIP_*`` settings.
+        ``language`` es el idioma detectado del video (ver ``output_language_rule``).
         """
         # Deferred import: security.py imports the OpenAI SDK at module level and
         # must not slow down Celery worker boot or modules that never select clips.
@@ -597,7 +668,8 @@ class LiteLLMSelectionProvider:
             '"virality_score": <number 0-100>, "reasoning": <string>, '
             '"hook_text": <string or null>, "hashtags": [<string>]}]}\n'
             "- 'start' and 'end' are plain numbers in seconds. Never copy the "
-            "[START-END] notation into any field."
+            "[START-END] notation into any field.\n"
+            f"{output_language_rule(language)}"
             + (f"\n{reasoning_rule.rstrip()}" if reasoning_rule else "")
         )
 

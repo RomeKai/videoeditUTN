@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from apps.videos.services.ai.selection_criteria import (
     MAX_SELECTION_CRITERIA_CHARS,
@@ -20,6 +20,7 @@ GOLDEN = json.loads(
     (Path(__file__).parent / "golden" / "selection_prompts.json").read_text(encoding="utf-8")
 )
 # Same inputs the golden prompts were captured with (before PTE-02).
+# Se regeneraron una vez al agregar la regla de idioma: es la única línea que cambió.
 WORDS = [
     {"start": i * 0.5, "end": i * 0.5 + 0.4, "text": f"palabra{i}" + ("." if i % 9 == 8 else "")}
     for i in range(60)
@@ -75,6 +76,7 @@ class NormalizationTests(SimpleTestCase):
         self.assertEqual(len(normalize_selection_criteria("x" * 1000)), MAX_SELECTION_CRITERIA_CHARS)
 
 
+@override_settings(AI_TRANSCRIPTION_LANGUAGE="")  # el golden se tomó sin idioma fijado
 class V2PromptTests(SimpleTestCase):
     def test_without_a_criterion_the_prompt_is_identical_to_before(self):
         for grounded, key in ((True, "v2_grounded"), (False, "v2_ungrounded")):
@@ -118,6 +120,7 @@ class V2PromptTests(SimpleTestCase):
         self.assertEqual(build.call_args.kwargs["selection_criteria"], "humor")
 
 
+@override_settings(AI_TRANSCRIPTION_LANGUAGE="")  # el golden se tomó sin idioma fijado
 class LegacyPromptTests(SimpleTestCase):
     def test_without_a_criterion_the_legacy_prompt_is_identical_to_before(self):
         for criteria in (None, "  "):
