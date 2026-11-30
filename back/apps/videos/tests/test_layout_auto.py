@@ -33,7 +33,8 @@ from apps.videos.services.layout_auto.scenes import (
 )
 from apps.videos.services.layouts import LAYOUT_REGISTRY, get_layout_strategy
 
-from .test_api import PrivateVideoProjectAPITests
+# El módulo, no la clase: importada con su nombre, pytest la juntaría otra vez desde acá.
+from . import test_api as api_tests
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "layout_auto")
 FONT = os.path.join(settings.FONTS_DIR, "Montserrat-Bold.ttf")
@@ -184,8 +185,43 @@ class TestDetectScenes:
             return _sig(0.9 if t >= 1.13 else 0.1)
 
         cut = refine_cut(signature_at, 1.0, 1.25)
-        assert 1.13 <= cut <= 1.13 + 1 / 24
-        assert len(calls) <= 6
+        assert 1.13 <= cut <= 1.13 + 1e-4
+        assert len(calls) <= 16
+
+    def test_refine_cut_snaps_to_the_start_of_the_source_frame(self):
+        # 30 fps: el cuadro 122 empieza en 4,0667 s. La bisección sola queda apenas después.
+        def signature_at(t):
+            return _sig(0.9 if int(t * 30 + 1e-5) >= 122 else 0.1)
+
+        assert refine_cut(signature_at, 4.0, 4.25, fps=30) == 122 / 30
+        late = refine_cut(signature_at, 4.0, 4.25)
+        assert 122 / 30 < late <= 122 / 30 + 1e-4
+        # Una grilla que no empieza en 0 (el clip arranca entre dos cuadros): queda la bisección.
+        shifted = refine_cut(lambda t: _sig(0.9 if t >= 4.0801 else 0.1), 4.0, 4.25, fps=30)
+        assert 4.0801 <= shifted <= 4.0801 + 1e-4
+
+    @pytest.mark.parametrize("fps, cut_frame", [(30, 122), (25, 77), (24, 61), (60, 250)])
+    def test_no_output_frame_shows_a_scene_with_the_layout_of_the_other(self, fps, cut_frame):
+        """Revisión del PR #232: con el corte a 1/24 s, a 30 fps un cuadro salía con el layout equivocado."""
+        from moviepy import VideoClip
+
+        def is_new(t):  # como el lector de MoviePy: el cuadro de la fuente que toca en t
+            return int(t * fps + 1e-5) >= cut_frame
+
+        def make_frame(t):
+            frame = np.zeros((90, 160, 3), dtype=np.uint8)
+            frame[:] = 200 if is_new(t) else 30
+            return frame
+
+        clip = VideoClip(make_frame, duration=8).with_fps(fps)
+        scenes = detect_scenes(clip)
+        assert len(scenes) == 2
+        cut = scenes[0].end
+        assert cut == cut_frame / fps
+        for out_fps in (24, fps):
+            for n in range(int(8 * out_fps)):
+                t = n / out_fps
+                assert (t >= cut) == is_new(t), (out_fps, n)
 
 
 # --- clasificación ------------------------------------------------------------
@@ -333,6 +369,27 @@ class TestSummarize:
         assert info == SceneInfo(1, True, (pytest.approx(1080 / W),), (1050.0, 150.0, 60.0, 60.0))
         assert times == [11.0, 13.0, 15.0, 17.0, 19.0]
 
+    def test_a_detector_that_fails_is_logged_once_per_scene(self, caplog):
+        def boom(window, t):
+            raise ValueError("ruta/privada.mp4")
+
+        clip = SimpleNamespace(size=(W, H), get_frame=lambda t: slide())
+        with caplog.at_level("WARNING", logger="apps.videos.services.layout_auto.classify"):
+            info = classify.classify_scene(clip, 0.0, 5.0, SimpleNamespace(detector=object(), detect=boom))
+        assert info == SceneInfo(0, True)
+        lines = [record.getMessage() for record in caplog.records]
+        assert lines == ["layout.auto_detector_failed start=0.00 end=5.00 frames=5 error=ValueError"]
+
+    def test_a_time_limit_in_the_detector_is_never_swallowed(self):
+        from celery.exceptions import SoftTimeLimitExceeded
+
+        def out_of_time(window, t):
+            raise SoftTimeLimitExceeded()
+
+        clip = SimpleNamespace(size=(W, H), get_frame=lambda t: slide())
+        with pytest.raises(SoftTimeLimitExceeded):
+            classify.classify_scene(clip, 0.0, 5.0, SimpleNamespace(detector=object(), detect=out_of_time))
+
     def test_without_a_detector_there_are_no_faces(self):
         clip = SimpleNamespace(size=(W, H), get_frame=lambda t: slide())
         assert classify.classify_scene(clip, 0.0, 5.0, SimpleNamespace(detector=None)) == SceneInfo(0, True)
@@ -460,11 +517,103 @@ class TestCompose:
         assert tuple(result.size) == (180, 320)
         assert "texto privado" not in caplog.text and "RuntimeError" in caplog.text
 
+    def test_a_time_limit_in_the_analysis_stops_the_render(self, long_clip, monkeypatch):
+        from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
+
+        for limit in (SoftTimeLimitExceeded, TimeLimitExceeded):
+            auto = get_layout_strategy("auto", 180, 320, static=True)
+            monkeypatch.setattr(auto, "analyze", lambda clip, limit=limit: (_ for _ in ()).throw(limit()))
+            with pytest.raises(limit):
+                auto.apply(long_clip)
+
+    FAST_PLAN = [
+        PlannedScene(0.0, 2.0, BLURRED), PlannedScene(2.0, 4.0, SCREEN_FACE, (500.0, 40.0, 40.0, 40.0)),
+        PlannedScene(4.0, 6.0, VERSUS),
+    ]
+    TIMES = (0.0, 1.0, 1.99, 2.0, 3.0, 4.0, 5.5)
+
+    def test_moviepy_composes_no_frame_of_the_parts(self, long_clip):
+        """Revisión del PR #232: los tramos concatenados no recibían nada de la vía rápida del render."""
+        from unittest.mock import patch
+
+        from moviepy import CompositeVideoClip
+
+        result = self.compose(long_clip, self.FAST_PLAN)
+        assert result.mask is None
+        with patch.object(CompositeVideoClip, "frame_function", side_effect=AssertionError("MoviePy composed a frame")):
+            for t in self.TIMES:
+                assert result.get_frame(t).shape == (320, 180, 3)
+
+    def test_the_fast_parts_give_the_same_pixels(self, long_clip):
+        fast = [self.compose(long_clip, self.FAST_PLAN).get_frame(t) for t in self.TIMES]
+        with override_settings(RENDER_FAST_COMPOSITE=False):
+            stock = [self.compose(long_clip, self.FAST_PLAN).get_frame(t) for t in self.TIMES]
+        for a, b in zip(fast, stock):
+            assert np.array_equal(a, b)
+
     def test_the_analysis_finds_the_cut_of_the_clip(self, long_clip, monkeypatch):
         monkeypatch.setattr(auto_layout, "FaceTracker", lambda: SimpleNamespace(detector=None, close=lambda: None))
         auto = get_layout_strategy("auto", 180, 320)
         # Sin caras las dos escenas son blurred: quedan unidas en una.
         assert auto.analyze(long_clip) == [PlannedScene(0.0, 6.0, BLURRED)]
+
+
+def test_compose_clip_renders_auto_from_a_real_file(tmp_path, monkeypatch):
+    """De punta a punta por RenderEngine.compose_clip, con un archivo de verdad: 30 fps, corte en 4,0667 s."""
+    import subprocess
+
+    from apps.videos.models import VideoClip as ClipModel
+    from apps.videos.services.fast_composite import for_encoding
+    from apps.videos.services.render_engine import RenderEngine
+
+    source = tmp_path / "fuente.mp4"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=0x202020:s=320x180:r=30:d=4.0667",
+        "-f", "lavfi", "-i", "color=c=0xE0E0E0:s=320x180:r=30:d=3.9333",
+        "-f", "lavfi", "-i", "sine=frequency=330:duration=8",
+        "-filter_complex", "[0][1]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(source),
+    ], check=True)
+    # La clasificación de cada escena se fija acá: oscura con una persona (fill), clara sin caras (blurred).
+    monkeypatch.setattr(auto_layout, "FaceTracker", lambda: SimpleNamespace(detector=None, close=lambda: None))
+    monkeypatch.setattr(
+        auto_layout, "classify_scene",
+        lambda clip, start, end, tracker: SceneInfo(1, False, (0.5,)) if start == 0 else SceneInfo(0, True),
+    )
+    auto_plan = []
+    real_compose = auto_layout.AutoLayout.compose
+    monkeypatch.setattr(
+        auto_layout.AutoLayout, "compose",
+        lambda self, clip, plan: auto_plan.append(plan) or real_compose(self, clip, plan),
+    )
+    project = VideoProject(render_layout="auto", aspect_ratio="9:16", add_subtitles=False)
+    clip_row = ClipModel(start_time=0.0, end_time=8.0)
+
+    original, final = RenderEngine.compose_clip(project, clip_row, str(source), 180, 320, static=True)
+    try:
+        assert tuple(final.size) == (180, 320)
+        assert final.duration == pytest.approx(8.0, abs=0.05)
+        assert final.audio is not None and final.audio.duration == pytest.approx(final.duration, abs=0.05)
+        export = for_encoding(final)
+        # Cuadro por cuadro alrededor del corte: la escena oscura siempre con fill (llena el cuadro)
+        # y la clara siempre con blurred (su fondo oscurecido arriba). Ninguno mezclado.
+        seen = set()
+        for n in range(110, 135):
+            bright = original.get_frame(n / 30)[90, 160].mean() > 128
+            frame = export.get_frame(n / 30)
+            top, middle = int(frame[4, 90].mean()), int(frame[160, 90].mean())
+            seen.add(bool(bright))
+            if bright:
+                assert middle == pytest.approx(224, abs=6), n
+                assert top < 180, n
+            else:
+                assert (top, middle) == (pytest.approx(32, abs=6), pytest.approx(32, abs=6)), n
+        assert seen == {True, False}
+        assert auto_plan and auto_plan[0][0].end * 30 == pytest.approx(round(auto_plan[0][0].end * 30), abs=1e-6)
+    finally:
+        final.close()
+        original.close()
 
 
 def test_auto_is_registered_and_is_not_the_default():
@@ -486,7 +635,7 @@ def test_prompt_to_edit_cannot_choose_auto():
 # --- el interruptor -----------------------------------------------------------
 
 
-class AutoLayoutSwitchTests(PrivateVideoProjectAPITests):
+class AutoLayoutSwitchTests(api_tests.PrivateVideoProjectAPITests):
     def _patch(self, payload):
         return self.client.patch(reverse("project-detail", args=[self.project1.id]), payload, format="json")
 

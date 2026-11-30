@@ -34,8 +34,9 @@ SOFT_CUT_THRESHOLD = 0.18
 SOFT_WINDOW_SECONDS = 1.0
 # Largo mínimo de una escena.
 MIN_SCENE_SECONDS = 2.0
-# Un corte se afina hasta este margen (un cuadro a 24 fps).
-REFINE_TOLERANCE_SECONDS = 1.0 / 24
+# Un corte se afina hasta este margen, mucho menos que medio cuadro a cualquier fps, y después
+# se lleva al comienzo exacto del cuadro de la fuente (``refine_cut``).
+REFINE_TOLERANCE_SECONDS = 1e-4
 
 
 @dataclass(frozen=True)
@@ -107,10 +108,16 @@ def split_scenes(cut_times: Sequence[float], duration: float,
 
 
 def refine_cut(signature_at: Callable[[float], np.ndarray], before: float, after: float,
-               tolerance: float = REFINE_TOLERANCE_SECONDS) -> float:
+               tolerance: float = REFINE_TOLERANCE_SECONDS, fps: Optional[float] = None) -> float:
     """
-    El instante del corte entre dos muestras, por bisección: el primer cuadro
-    que ya se parece más a ``after`` que a ``before``.
+    El instante del corte entre dos muestras, por bisección: el comienzo del
+    primer cuadro que ya se parece más a ``after`` que a ``before``.
+
+    La bisección deja el corte a menos de ``tolerance`` después del cambio de
+    cuadro. Con ``fps`` (los de la fuente) se lo lleva al comienzo exacto de ese
+    cuadro, ``k / fps``: si no, un cuadro de salida que cae justo ahí mostraría
+    la escena nueva con el layout de la anterior. Si la grilla de la fuente no
+    empieza en 0 (un clip que arranca entre dos cuadros) queda el de la bisección.
     """
     sig_before, sig_after = signature_at(before), signature_at(after)
     low, high = before, after
@@ -121,6 +128,10 @@ def refine_cut(signature_at: Callable[[float], np.ndarray], before: float, after
             high = middle
         else:
             low = middle
+    if fps:
+        on_grid = round(high * fps) / fps
+        if low < on_grid <= high:
+            return on_grid
     return high
 
 
@@ -138,7 +149,10 @@ def detect_scenes(clip, sample_fps: float = SAMPLE_FPS, min_scene: float = MIN_S
     cut_times = []
     for index in steps:
         if frame_difference(sigs[index - 1], sigs[index]) >= HARD_CUT_THRESHOLD:
-            cut_times.append(refine_cut(lambda t: frame_signature(clip.get_frame(t)), times[index - 1], times[index]))
+            cut_times.append(refine_cut(
+                lambda t: frame_signature(clip.get_frame(t)), times[index - 1], times[index],
+                fps=getattr(clip, 'fps', None),
+            ))
         else:
             cut_times.append(times[index])
     return split_scenes(cut_times, duration, min_scene)

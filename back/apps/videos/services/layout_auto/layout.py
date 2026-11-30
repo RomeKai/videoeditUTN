@@ -19,6 +19,7 @@ import logging
 from moviepy import ColorClip, CompositeVideoClip, concatenate_videoclips
 
 from apps.videos.services.face_tracker import FaceTracker
+from apps.videos.services.fast_composite import for_encoding
 from apps.videos.services.layouts import LAYOUT_REGISTRY
 from apps.videos.services.layouts.blur_pip import BlurredLayout
 from apps.videos.services.layouts.camera import frame_box, place
@@ -27,6 +28,7 @@ from apps.videos.services.layouts.interface import BaseLayout
 from apps.videos.services.layouts.pro import VersusLayout
 from apps.videos.services.layouts.standard import FillLayout
 
+from . import reraise_time_limit
 from .choose import BLURRED, FILL, SCREEN_FACE, VERSUS, PlannedScene, plan_scenes
 from .classify import classify_scene
 from .scenes import detect_scenes
@@ -95,7 +97,8 @@ class ScreenFaceLayout(GamingLayout):
         cam_h = _even(target_h * SCREEN_FACE_CAMERA_SHARE)
         content_h = target_h - cam_h
 
-        content = BlurredLayout(target_w, content_h, static=True).apply(clip).without_audio()
+        # Acelerado antes de copiarlo: una copia de un composite ya no se puede acelerar desde afuera.
+        content = for_encoding(BlurredLayout(target_w, content_h, static=True).apply(clip)).without_audio()
         content = content.with_position(('center', 'top'))
         cam = self._camera(clip, target_w / cam_h)
         cam = cam.resized(new_size=(target_w, cam_h)).with_position(('center', 'bottom'))
@@ -149,6 +152,7 @@ class AutoLayout(BaseLayout):
         try:
             plan = self.analyze(clip)
         except Exception as exc:
+            reraise_time_limit(exc)
             logger.error("layout.auto_failed stage=analysis error=%s", type(exc).__name__)
             plan = [PlannedScene(0.0, float(clip.duration), BLURRED)]
         self.plan = plan
@@ -165,6 +169,10 @@ class AutoLayout(BaseLayout):
         parts = []
         for scene in plan:
             part = self.strategy_for(scene).apply(clip.subclipped(scene.start, scene.end))
+            # Como el clip entero antes de escribirse (fast_composite.for_encoding): cada tramo
+            # arma sus cuadros por la vía rápida y sin su máscara. Concatenados ya no son un
+            # composite que el render pueda acelerar desde afuera.
+            part = for_encoding(part)
             parts.append(part.without_audio().with_duration(scene.end - scene.start))
         final = concatenate_videoclips(parts, method="chain").with_duration(clip.duration)
         if clip.audio:

@@ -44,12 +44,17 @@ banderas detrás, ``flat`` 0,08 y ``edge`` 0,20.
 Sin modelo y sin proveedor: todo corre en el worker de render.
 """
 
+import logging
 from dataclasses import dataclass
 from statistics import median
 from typing import List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
+
+from . import reraise_time_limit
+
+logger = logging.getLogger(__name__)
 
 FRAMES_PER_SCENE = 5
 MIN_FACE_HEIGHT_RATIO = 0.04
@@ -238,15 +243,24 @@ def classify_scene(clip, start: float, end: float, tracker=None) -> SceneInfo:
     frame_w, frame_h = clip.size
     detector_ok = tracker is not None and getattr(tracker, 'detector', None) is not None
     faces_per_frame, screen_per_frame = [], []
+    failures = []
     for t in scene_sample_times(start, end):
         frame = clip.get_frame(t)
         boxes: List[Box] = []
         if detector_ok:
             try:
                 boxes = detect_faces(frame, tracker, t)
-            except Exception:
+            except Exception as exc:
+                reraise_time_limit(exc)
+                failures.append(type(exc).__name__)
                 boxes = []
         faces_per_frame.append(boxes)
         largest = max((box[3] for box in boxes), default=0.0) / frame_h
         screen_per_frame.append(screen_features(frame, boxes).is_screen(largest))
+    if failures:
+        # Una vez por escena: sin el detector la escena cuenta 0 caras (sale con blurred).
+        logger.warning(
+            "layout.auto_detector_failed start=%.2f end=%.2f frames=%d error=%s",
+            start, end, len(failures), failures[0],
+        )
     return summarize(faces_per_frame, screen_per_frame, frame_w)

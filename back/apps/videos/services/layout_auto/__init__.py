@@ -24,5 +24,13 @@ AUTO_LAYOUT = 'auto'
 AUTO_LAYOUT_DISABLED = "El diseño automático por escena no está habilitado."
 
 
+def reraise_time_limit(exc):
+    """Un render que se quedó sin tiempo tiene que parar: el límite de la tarea nunca se traga."""
+    from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
+
+    if isinstance(exc, (SoftTimeLimitExceeded, TimeLimitExceeded)):
+        raise exc
+
+
 def auto_layout_enabled() -> bool:
     return bool(getattr(settings, 'AI_AUTO_LAYOUT_ENABLED', False))
