@@ -331,9 +331,17 @@ class FFmpegManager:
             check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL,
             timeout=FFmpegManager.SILENCE_DETECT_TIMEOUT_SECONDS,
         )
+        return FFmpegManager.parse_silences(result.stderr or '')
+
+    @staticmethod
+    def parse_silences(stderr: str) -> List[Tuple[float, Optional[float]]]:
+        """
+        Las pausas que ``silencedetect`` dejó escritas en ``stderr``, entre las demás líneas
+        de ffmpeg. Un comienzo sin su fin es una pausa que llega hasta el final (fin None).
+        """
         silences: List[Tuple[float, Optional[float]]] = []
         start = None
-        for kind, value in _SILENCE_LINE.findall(result.stderr or ''):
+        for kind, value in _SILENCE_LINE.findall(stderr):
             if kind == 'start':
                 start = max(0.0, float(value))
             elif start is not None:
@@ -453,7 +461,9 @@ class FFmpegManager:
 
 
 # Las líneas que ``silencedetect`` escribe en stderr: «silence_start: 1.5» y «silence_end: 3.5 | ...».
-_SILENCE_LINE = re.compile(r'silence_(start|end):\s*(-?\d+(?:\.\d+)?)')
+# ffmpeg imprime el número con %.6g: uno muy chico sale con exponente («6.80272e-05»), y sin
+# leer el exponente una pausa que empieza en el segundo 0 se leería como una en el 6,8.
+_SILENCE_LINE = re.compile(r'silence_(start|end):\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)')
 
 
 def _reraise_time_limit(exc: BaseException) -> None:
