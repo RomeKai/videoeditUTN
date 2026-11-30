@@ -495,6 +495,25 @@ def _llm_demand(models, duration):
     return {model: {'tokens': tokens, 'requests': 1} for model in models}
 
 
+# Selection v2 makes up to three kinds of call instead of one: the candidates
+# and, when they are short, a top-up (both read the whole transcript), and the
+# rubric (the candidates' text only). Its reservation covers the two that
+# always happen plus the fixed part of the third; ``settle`` then applies the
+# real usage of every call made, as for the single call of before.
+SELECTION_V2_TRANSCRIPT_CALLS = 2
+SELECTION_V2_REQUESTS = 3
+
+
+def _selection_v2_demand(models, duration):
+    minutes = max(1.0, float(duration or 0) / 60.0)
+    fixed = settings.AI_CAPACITY_LLM_PROMPT_TOKENS + settings.AI_CAPACITY_LLM_OUTPUT_TOKENS
+    tokens = (
+        SELECTION_V2_TRANSCRIPT_CALLS * math.ceil(minutes * settings.AI_CAPACITY_LLM_TOKENS_PER_AUDIO_MINUTE)
+        + SELECTION_V2_REQUESTS * fixed
+    )
+    return {model: {'tokens': tokens, 'requests': SELECTION_V2_REQUESTS} for model in models}
+
+
 def _selection_models(v2_enabled):
     """Models the selection stage may call: the fallback is reserved too, then refunded if unused."""
     from apps.videos.services.ai.llm_credentials import resolve_api_key

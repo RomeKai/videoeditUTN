@@ -449,7 +449,7 @@ Los endpoints de `apps/payments` que muestran Uso (G1, G2) y la creación (C1). 
 | `GET /api/v1/wallet/usage/?month=AAAA-MM` | Dueño y Admin (`billing.manage`) | Cada día del mes (sin `month`, el actual) con lo cobrado en `projects`, `renders` y `seo` |
 | `GET /api/v1/transactions/` | Dueño y Admin | Movimientos paginados (25, hasta 100), filtros `kind`, `month` y `project`, y `totals` por tipo |
 | `GET /api/v1/transactions/export/` | Dueño y Admin | Los mismos movimientos en CSV, sin páginas |
-| `GET /api/v1/pricing/` | Público | Números de `PricingEngine` y topes de subida |
+| `GET /api/v1/pricing/` | Público | Números de `PricingEngine`, topes de subida y `clip_length_enabled` (`AI_SELECTION_V2_ENABLED`: si la web ofrece «Duración de los clips») |
 | `POST /api/v1/pricing/estimate/` | Todos (`wallet.view`): no escribe nada | Costo, descuento, saldo después y `eta_seconds` de una configuración |
 
 **Tipo de movimiento (`kind`).** Sale del tipo y el estado de la `Transaction` (`KINDS` en `services/movements.py`):
@@ -524,6 +524,7 @@ Columnas `fecha,concepto,proyecto,tipo,monto,estado,transaccion`: la fecha en IS
 | `too_large` / `too_small` | 400 con el límite en px de lado (`AI_UPLOAD_MAX_LONG_SIDE_PX` / `AI_UPLOAD_MIN_SHORT_SIDE_PX`) | `_describe` |
 | `aspect_ratio` con `1:Post` | Se acepta y se guarda `1:1` (`LEGACY_ASPECT_RATIOS`) | `validate_aspect_ratio` |
 | `selection_criteria` de más de 300 caracteres | 400 de DRF (`max_length=MAX_SELECTION_CRITERIA_CHARS`) | `VideoProjectSerializer` |
+| `clip_length` que no es `auto`, `short`, `medium` ni `long`, con `AI_SELECTION_V2_ENABLED` | 400 en el campo. Apagado, el campo se ignora | `VideoProjectSerializer` |
 | Número crudo que no es un número (`max_clips`, `subtitle_scale_factor`, cámara, `subtitle_words_per_segment`) | 400 en el campo. No se guarda ni se reserva nada | `_raw_number`, DRF |
 | Falla `serializer.save` (guardar el archivo, el INSERT o lo que sigue en `create`) | 500 `{"error": "No pudimos guardar el proyecto. Probá de nuevo en unos minutos."}`, sin el texto del error (puede traer rutas del storage y detalles de la base). Log `project.save_failed` con la clase. La transacción de `create` deshace el INSERT y `delete_upload` borra el archivo: no queda nada, y todavía no hay reserva | `create`, `VideoProjectSerializer.create` |
 | Duración o resolución fuera del plan, o adicional que el plan no incluye | 403 con el mensaje de `PlanLimitExceededError` / `FeatureNotAllowedError`. Se borran el proyecto y el archivo | `create`, `calculate_render_cost` |
@@ -550,6 +551,7 @@ Columnas `fecha,concepto,proyecto,tipo,monto,estado,transaccion`: la fecha en IS
   - `source_media`: `duration_s` (3 decimales), `width`, `height` y `mime` medidos por `validate_upload`. Solo con archivo.
   - `use_seo`: solo si vino en el pedido. Lo leen el precio y, más tarde, la generación de SEO ([05-seo-y-publicacion](05-seo-y-publicacion.md)).
   - `selection_criteria`: normalizado; solo si no queda vacío.
+  - `clip_length`: `auto`, `short`, `medium` o `long`; solo con `AI_SELECTION_V2_ENABLED` y si vino en el pedido. Con el setting apagado el campo no existe en el serializer y se ignora como cualquier campo desconocido. No cambia el precio de la creación ([03](03-transcripcion-moderacion-seleccion.md#duración-que-elige-la-persona)).
   - `max_clips` y `subtitle_size`: copiados del pedido.
   - `pte_prompt` y `pte_explicit`: solo desde `from_prompt` ([04-prompt-to-edit](04-prompt-to-edit.md)).
   - `reservation_id`: id de la `Transaction`, escrito en la transacción de la reserva, antes de encolar.

@@ -71,6 +71,7 @@ class EstimateRefused(Exception):
 def pricing_values():
     from apps.core.upload_limits import max_upload_bytes
     from apps.videos.serializers import UPLOAD_EXTENSIONS
+    from apps.videos.services.ai.clip_length import selection_v2_enabled
     from apps.videos.services.ai.prompt_parser import prompt_max_chars
     from apps.videos.services.ai.selection_criteria import MAX_SELECTION_CRITERIA_CHARS
     from apps.videos.services import guided_zoom
@@ -88,6 +89,9 @@ def pricing_values():
         'upload_extensions': list(UPLOAD_EXTENSIONS),
         'selection_criteria_max_chars': MAX_SELECTION_CRITERIA_CHARS,
         'prompt_max_chars': prompt_max_chars(),
+        # Selection v2 (AI_SELECTION_V2_ENABLED): the web app offers «Duración de
+        # los clips» only with it, and the creation reads `clip_length` only then.
+        'clip_length_enabled': selection_v2_enabled(),
         'guided_zoom_enabled': guided_zoom.is_enabled(),
     }
 

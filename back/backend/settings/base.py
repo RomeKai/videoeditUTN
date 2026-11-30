@@ -347,6 +347,15 @@ AI_CLIP_MIN_SECONDS = env.float('AI_CLIP_MIN_SECONDS', default=15.0)
 AI_CLIP_MAX_SECONDS = env.float('AI_CLIP_MAX_SECONDS', default=60.0)
 AI_CLIP_SNAP_TOLERANCE_SECONDS = env.float('AI_CLIP_SNAP_TOLERANCE_SECONDS', default=1.0)
 AI_CLIP_PAUSE_SECONDS = env.float('AI_CLIP_PAUSE_SECONDS', default=0.5)
+# Selection v2 (two passes, a rubric, cuts on a hook and on a complete thought, the clip length the
+# person chooses and a guaranteed count; services/ai/selection_v2.py). False (the default): the
+# selection, its prompts, its cost and the API are exactly the ones of before, and a stored
+# `clip_length` is not read. Needs AI_CORE_V2_ENABLED for the project. Compare both on real
+# projects with `manage.py compare_selection` before turning it on.
+AI_SELECTION_V2_ENABLED = env.bool('AI_SELECTION_V2_ENABLED', default=False)
+# Selection v2 only: how far a clip's start or end may move to a sentence boundary (start of a
+# sentence, or an end with punctuation or a pause).
+AI_CLIP_SENTENCE_SNAP_SECONDS = env.float('AI_CLIP_SENTENCE_SNAP_SECONDS', default=3.0)
 AI_DEFAULT_TRANSCRIPTION_MODEL = env('AI_DEFAULT_TRANSCRIPTION_MODEL', default='whisper-large-v3-turbo')
 # Timeout of each Groq transcription request, i.e. one audio chunk (up to 24 MB
 # of FLAC or a 600 s window). httpx applies it to each phase (connect, upload,

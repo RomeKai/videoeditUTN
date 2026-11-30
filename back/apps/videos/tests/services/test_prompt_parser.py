@@ -124,6 +124,7 @@ class ContractTests(SimpleTestCase):
         model_fields = {f.name for f in VideoProject._meta.get_fields()}
         metadata_keys = {
             "max_clips", "selection_criteria", "render_resolution", "use_seo", "use_ai_thumbnail",
+            "clip_length",
         }
         # ``not_applied`` is not a setting: what the request asks and no field covers.
         self.assertLessEqual(set(ProjectConfig.model_fields) - {"not_applied"}, model_fields | metadata_keys)
@@ -159,8 +160,11 @@ class CallPathTests(SimpleTestCase):
         self.assertEqual(call["timeout"], 20.0)
         self.assertEqual(call["num_retries"], 0)
         schema = call["response_format"]["response_schema"]
-        # ``not_applied`` is only asked for with AI_PTE_MODEL_NOT_APPLIED on.
-        self.assertEqual(set(schema["properties"]), set(ProjectConfig.model_fields) - {"not_applied"})
+        # ``not_applied`` is only asked for with AI_PTE_MODEL_NOT_APPLIED on, and
+        # ``clip_length`` with AI_SELECTION_V2_ENABLED.
+        self.assertEqual(
+            set(schema["properties"]), set(ProjectConfig.model_fields) - {"not_applied", "clip_length"},
+        )
         self.assertEqual([a.role for a in result.attempts], ["primary"])
         self.assertEqual(result.usage.prompt_tokens, 200)
 
