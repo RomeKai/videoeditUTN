@@ -349,6 +349,66 @@ class EncodeOptionsTests(SimpleTestCase):
         self.assertTrue(graph.endswith("[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]"))
 
 
+class ParseSilencesTests(SimpleTestCase):
+    """Lo que ``silencedetect`` deja en stderr, con un texto fijo: sin correr ffmpeg."""
+
+    def test_start_and_end_pairs_are_read_in_order(self):
+        stderr = (
+            "[silencedetect @ 0x55d0] silence_start: 1.5093\n"
+            "[silencedetect @ 0x55d0] silence_end: 3.50621 | silence_duration: 1.99692\n"
+            "[silencedetect @ 0x55d0] silence_start: 4.01696\n"
+            "[silencedetect @ 0x55d0] silence_end: 6.01406 | silence_duration: 1.9971\n"
+        )
+        self.assertEqual(FFmpegManager.parse_silences(stderr), [(1.5093, 3.50621), (4.01696, 6.01406)])
+
+    def test_a_number_with_an_exponent_is_read_whole(self):
+        # ffmpeg imprime con %.6g: una pausa que empieza a 68 microsegundos sale «6.80272e-05».
+        # Sin el exponente se leía como 6,8 s, después de su propio fin.
+        stderr = (
+            "[silencedetect @ 0x55d0] silence_start: 6.80272e-05\n"
+            "[silencedetect @ 0x55d0] silence_end: 3.00002 | silence_duration: 2.99995\n"
+            "[silencedetect @ 0x55d0] silence_start: 1.2E+01\n"
+            "[silencedetect @ 0x55d0] silence_end: 1.35e+01 | silence_duration: 1.5\n"
+        )
+        self.assertEqual(FFmpegManager.parse_silences(stderr), [(6.80272e-05, 3.00002), (12.0, 13.5)])
+        # Y los tramos salen bien: la pausa del comienzo se quita entera.
+        self.assertEqual(
+            [(round(a, 3), round(b, 3)) for a, b in FFmpegManager.keep_segments([(6.80272e-05, 3.00002)], 8.0)],
+            [(2.9, 8.0)],
+        )
+
+    def test_a_negative_start_counts_as_the_beginning(self):
+        stderr = (
+            "[silencedetect @ 0x55d0] silence_start: -0.0230385\n"
+            "[silencedetect @ 0x55d0] silence_end: 1.02168 | silence_duration: 1.04472\n"
+            "[silencedetect @ 0x55d0] silence_start: -2.5e-05\n"
+            "[silencedetect @ 0x55d0] silence_end: 2 | silence_duration: 2\n"
+        )
+        self.assertEqual(FFmpegManager.parse_silences(stderr), [(0.0, 1.02168), (0.0, 2.0)])
+
+    def test_a_start_without_its_end_runs_to_the_end_of_the_file(self):
+        stderr = (
+            "[silencedetect @ 0x55d0] silence_start: 1.5\n"
+            "[silencedetect @ 0x55d0] silence_end: 3.5 | silence_duration: 2\n"
+            "[silencedetect @ 0x55d0] silence_start: 9.00934\n"
+        )
+        self.assertEqual(FFmpegManager.parse_silences(stderr), [(1.5, 3.5), (9.00934, None)])
+
+    def test_the_other_lines_of_ffmpeg_are_ignored(self):
+        stderr = (
+            "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':\n"
+            "  Duration: 00:00:10.00, start: 0.000000, bitrate: 85 kb/s\n"
+            "  Stream #0:1[0x2](und): Audio: aac (LC), 44100 Hz, mono, fltp, 69 kb/s\n"
+            "[silencedetect @ 0x55d0] silence_start: 0\n"
+            "size=N/A time=00:00:00.99 bitrate=N/A speed=1.2e+03x\n"
+            "[silencedetect @ 0x55d0] silence_end: 1.02168 | silence_duration: 1.02168\n"
+            "[aac @ 0x7f] silence_end: no es un número\n"
+            "video:0kB audio:1723kB subtitle:0kB other streams:0kB global headers:0kB\n"
+        )
+        self.assertEqual(FFmpegManager.parse_silences(stderr), [(0.0, 1.02168)])
+        self.assertEqual(FFmpegManager.parse_silences(""), [])
+
+
 class KeepSegmentsTests(SimpleTestCase):
     def keep(self, silences, total=10.0, **options):
         return [
@@ -453,9 +513,10 @@ class RenderClipTests(TestCase):
             project=self.project, title="c", start_time=0, end_time=DURATION, status=VideoClip.Status.RENDERING,
         )
 
-    def render(self):
+    def render(self, thumbnail=None):
         """Renderiza el clip y devuelve lo que se midió del archivo que se subió."""
         seen = {}
+        thumbnail = thumbnail or MagicMock(return_value=None)
 
         def upload(local_file_path, **kwargs):
             seen.update(
@@ -476,7 +537,7 @@ class RenderClipTests(TestCase):
                 patch(f"{engine}.VideoFileClip") as video, \
                 patch(f"{engine}.get_layout_strategy", return_value=layout), \
                 patch(f"{engine}.project_needs_watermark", return_value=False), \
-                patch("apps.videos.services.clip_media.make_clip_thumbnail", return_value=None), \
+                patch("apps.videos.services.clip_media.make_clip_thumbnail", thumbnail), \
                 patch("apps.videos.services.storage_service.CloudflareR2Manager.upload_video", side_effect=upload):
             video.return_value.subclipped.return_value = MagicMock()
             self.assertTrue(RenderEngine.render_clip(self.clip.id))
@@ -516,3 +577,49 @@ class RenderClipTests(TestCase):
         for flash, beep, start in zip(seen["flashes"], seen["beeps"], STARTS):
             self.assertAlmostEqual(flash, start, delta=FRAME)
             self.assertAlmostEqual(beep, start, delta=FRAME)
+
+    def test_the_thumbnail_is_asked_with_the_duration_of_the_cut_file(self):
+        VideoProject.objects.filter(pk=self.project.pk).update(remove_silences=True)
+        thumbnail = MagicMock(return_value=None)
+
+        seen = self.render(thumbnail)
+
+        # El recorte dura 10 s; el archivo, 3 s. Con 10 s la miniatura se pedía donde ya no hay video
+        # en un clip que queda en menos de 1 s.
+        duration = thumbnail.call_args.args[3]
+        self.assertAlmostEqual(duration, seen["durations"]["video"], delta=2 * FRAME)
+        self.assertLess(duration, 3.2)
+
+    def test_a_clip_cut_to_less_than_a_second_still_gets_its_thumbnail(self):
+        from apps.videos.services import clip_media
+
+        # Un solo pitido de 0,5 s: sin sus pausas quedan 0,7 s de un recorte de 10 s.
+        self.footage = make_video(os.path.join(self.media, "un_pitido.mp4"), starts=(4.0,))
+        VideoProject.objects.filter(pk=self.project.pk).update(remove_silences=True)
+        made = {}
+
+        def thumbnail(clip_id, video_path, clip_key, duration):
+            image = os.path.join(self.media, "miniatura.jpg")
+            clip_media.extract_frame(video_path, image, duration)
+            made.update(duration=duration, size=os.path.getsize(image))
+            return "clips/key.jpg"
+
+        seen = self.render(thumbnail)
+
+        self.assertLess(seen["durations"]["video"], 1.0)
+        self.assertLess(made["duration"], 1.0)
+        self.assertGreater(made["size"], 0)
+        self.clip.refresh_from_db()
+        self.assertEqual(self.clip.thumbnail_object_key, "clips/key.jpg")
+
+    def test_without_remove_silences_the_thumbnail_uses_the_trim_without_probing_the_file(self):
+        thumbnail = MagicMock(return_value=None)
+
+        with patch.object(FFmpegManager, "get_media_duration") as probe:
+            self.render(thumbnail)
+
+        probe.assert_not_called()
+        self.assertEqual(thumbnail.call_args.args[3], DURATION)
+
+    def test_if_the_cut_file_cannot_be_probed_the_thumbnail_falls_back_to_the_trim(self):
+        self.assertEqual(RenderEngine._file_seconds(os.path.join(self.media, "no_existe.mp4"), 7.5), 7.5)
