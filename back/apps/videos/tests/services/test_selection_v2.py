@@ -33,6 +33,7 @@ from apps.videos.tests.services.selection_v2_fixture import (
     WORDS,
     FakeLiteLLM,
     capture_selection,
+    capture_selection_v2,
     clip,
     llm_response,
     selection_settings,
@@ -43,6 +44,10 @@ from apps.videos.tests.services.selection_v2_fixture import (
 
 GOLDEN = json.loads(
     (Path(__file__).parent / "golden" / "selection_flag_off.json").read_text(encoding="utf-8")
+)
+# Selection v2 on and the rubric's hook off (see ``selection_v2_fixture``).
+GOLDEN_HOOK_OFF = json.loads(
+    (Path(__file__).parent / "golden" / "selection_v2_hook_off.json").read_text(encoding="utf-8")
 )
 
 
@@ -108,6 +113,22 @@ class FlagOffTests(SimpleTestCase):
         self.assertEqual(captured["metadata"], {})
         self.assertIn("15-60 seconds", captured["calls"][0]["messages"][0]["content"])
         self.assertNotIn("HOOK", captured["calls"][0]["messages"][0]["content"])
+
+
+class HookOffTests(SimpleTestCase):
+    """Selection v2 with ``AI_SELECTION_HOOK_ENABLED`` off: the calls, the clips and the rubrics of before."""
+
+    def test_the_same_calls_clips_and_rubrics_as_before_the_hook(self):
+        self.assertEqual(capture_selection_v2(), GOLDEN_HOOK_OFF)
+        self.assertEqual(capture_selection_v2(AI_SELECTION_HOOK_ENABLED=False), GOLDEN_HOOK_OFF)
+
+    def test_two_calls_and_a_rubric_without_anything_of_the_hook(self):
+        captured = capture_selection_v2()
+        self.assertEqual(len(captured["calls"]), 2)
+        self.assertEqual(captured["attempts"], 2)
+        text = json.dumps(captured)
+        for word in ("opening", "BEFORE", "hook_moved_from", "hook_before"):
+            self.assertNotIn(word, text)
 
 
 class TwoPassTests(SimpleTestCase):

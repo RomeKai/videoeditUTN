@@ -4,7 +4,7 @@ already exist, side by side.
 
     python manage.py compare_selection <project_id> [<project_id> ...]
         [--clip-length auto|short|medium|long] [--max-clips N]
-        [--stored-as-old] [--stacked] [--words N]
+        [--stored-as-old] [--stacked] [--words N] [--hook]
 
 For each project it reads the stored transcript (``transcript_data``) and the
 project's own settings (duration, editing style, ``max_clips``, selection
@@ -22,6 +22,10 @@ first words. For selection v2 it also prints the rubric.
   never counted as what the project's pipeline spent.
 - ``--stored-as-old`` shows the clips the project already has as "before"
   instead of calling the old selection again (half the calls).
+- ``--hook`` runs selection v2 with the rubric's hook on, whatever
+  ``AI_SELECTION_HOOK_ENABLED`` says (without the option, the setting
+  decides), and says for each clip whether its start moved, from where to
+  where and why.
 
 The output goes to the terminal of whoever runs it and has titles and words
 of the video. Nothing of that is logged.
@@ -76,6 +80,13 @@ class Command(BaseCommand):
         )
         parser.add_argument("--stacked", action="store_true", help="Una tabla debajo de la otra (terminales angostas).")
         parser.add_argument("--words", type=int, default=8, help="Cuántas palabras del inicio de cada clip mostrar.")
+        parser.add_argument(
+            "--hook", action="store_true",
+            help=(
+                "Corre la selección v2 con el gancho de la rúbrica prendido, aunque AI_SELECTION_HOOK_ENABLED "
+                "esté apagado, y muestra qué inicios se movieron."
+            ),
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         if options["max_clips"] is not None and options["max_clips"] < 1:
@@ -143,7 +154,11 @@ class Command(BaseCommand):
             old_note = "clips guardados del proyecto (sin llamar al modelo)"
         else:
             old, old_note = self._run(project, "antes", two_pass=False, call=call, duration=duration)
-        new, new_note = self._run(project, "v2", two_pass=True, call={**call, "rules": rules}, duration=duration)
+        # ``--hook`` forces the rubric's hook on; without it the setting decides.
+        hook = True if options.get("hook") else None
+        new, new_note = self._run(
+            project, "v2", two_pass=True, call={**call, "rules": rules}, duration=duration, hook=hook,
+        )
 
         words = max(1, int(options["words"]))
         old_rows = [self._row(clip, segments, words) for clip in old["clips"]]
@@ -156,6 +171,7 @@ class Command(BaseCommand):
         self.stdout.write(f"Antes: {self._summary(project, old, old_note)}")
         self.stdout.write(f"V2:    {self._summary(project, new, new_note)}")
         self._rubrics(new)
+        self._hooks(new)
 
     def _stored(self, project) -> Dict[str, Any]:
         clips = [
@@ -166,9 +182,12 @@ class Command(BaseCommand):
             for clip in VideoClip.objects.filter(project_id=project.pk).order_by("start_time")
             if clip.end_time > clip.start_time
         ]
-        return {"clips": clips, "rubrics": [], "attempts": []}
+        return {"clips": clips, "rubrics": [], "attempts": [], "hook": None}
 
-    def _run(self, project, label: str, *, two_pass: bool, call: Dict[str, Any], duration: float):
+    def _run(
+        self, project, label: str, *, two_pass: bool, call: Dict[str, Any], duration: float,
+        hook: Optional[bool] = None,
+    ):
         """One selection: ``({clips, rubrics, attempts}, note)``. A failure is a note, not a crash."""
         from apps.videos.services.ai.capacity import CapacityUnavailable
         from apps.videos.services.ai.litellm_selection import LiteLLMSelectionProvider
@@ -184,7 +203,7 @@ class Command(BaseCommand):
         )
         from django.conf import settings
 
-        empty = {"clips": [], "rubrics": [], "attempts": []}
+        empty = {"clips": [], "rubrics": [], "attempts": [], "hook": None}
         gate, reservation, models = _capacity_gate(), None, _selection_models(True)
         if gate is not None:
             demand = _selection_v2_demand(models, duration) if two_pass else _llm_demand(models, duration)
@@ -192,7 +211,7 @@ class Command(BaseCommand):
                 reservation = gate.reserve(demand, stage="selection_eval")
             except CapacityUnavailable as exc:
                 return empty, f"sin capacidad ahora: probá en {exc.wait_seconds:.0f} s (no se llamó al modelo)"
-        provider = TwoPassSelectionProvider() if two_pass else LiteLLMSelectionProvider()
+        provider = TwoPassSelectionProvider(hook=hook) if two_pass else LiteLLMSelectionProvider()
         started = time.monotonic()
         try:
             result = provider.select_clips(**call)
@@ -209,7 +228,11 @@ class Command(BaseCommand):
             gate.settle(reservation, _llm_usage_by_model(models, attempts))
         self._record(project, attempts)
         rubrics = list(result.clip_rubrics or []) if two_pass else []
-        return {"clips": list(result.data.clips), "rubrics": rubrics, "attempts": attempts}, ""
+        # The counts of the rubric's hook: there only when the hook ran.
+        hook_stats = (result.selection_stats or {}).get("hook") if two_pass else None
+        return {
+            "clips": list(result.data.clips), "rubrics": rubrics, "attempts": attempts, "hook": hook_stats,
+        }, ""
 
     @staticmethod
     def _record(project, attempts) -> None:
@@ -293,3 +316,36 @@ class Command(BaseCommand):
                 reason = rubric["criteria"][name].get("reason")
                 if reason:
                     self.stdout.write(f"       {CRITERIA_LABELS[name]}: {reason}")
+
+    def _hooks(self, outcome: Dict[str, Any]) -> None:
+        """What the rubric's hook did: the totals of the run and, for each clip, whether its start moved."""
+        stats = outcome.get("hook")
+        if stats is None:
+            return
+        self.stdout.write(
+            "Gancho de la rúbrica (candidatos): "
+            f"{stats.get('moved', 0)} inicio(s) movido(s) · {stats.get('unchanged', 0)} ya abría(n) ahí · "
+            f"{stats.get('not_better', 0)} sin un gancho mejor · {stats.get('no_opening', 0)} sin frase · "
+            f"{stats.get('not_found', 0)} frase no encontrada · {stats.get('ambiguous', 0)} frase ambigua · "
+            f"{stats.get('out_of_window', 0)} frase fuera de la ventana · "
+            f"{stats.get('rejected_boundary', 0)} sin borde de oración · "
+            f"{stats.get('rejected_coverage', 0)} dejaba menos de la mitad del clip · "
+            f"{stats.get('rejected_duration', 0)} fuera de la duración · "
+            f"{stats.get('rejected_overlap', 0)} pisaba otro clip"
+        )
+        for number, (clip, rubric) in enumerate(zip(outcome["clips"], outcome["rubrics"]), start=1):
+            title = _cut(clip.title, TITLE_WIDTH)
+            moved_from = (rubric or {}).get("hook_moved_from")
+            if moved_from is None:
+                self.stdout.write(f"  {number}. {title}: inicio sin mover ({_clock(clip.start)})")
+                continue
+            before = rubric.get("hook_before") or {}
+            after = rubric["criteria"]["hook"]
+            self.stdout.write(
+                f"  {number}. {title}: inicio movido de {_clock(moved_from)} a {_clock(clip.start)} "
+                f"(gancho {before.get('score', '?')} → {after['score']})"
+            )
+            if before.get("reason"):
+                self.stdout.write(f"       antes: {before['reason']}")
+            if after.get("reason"):
+                self.stdout.write(f"       ahora: {after['reason']}")

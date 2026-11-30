@@ -9,6 +9,8 @@ Selection v2 in the product (``AI_SELECTION_V2_ENABLED``, off by default):
   is priced, and never more than the video the creation paid for;
 - ``manage.py compare_selection``: both selections side by side, writing
   nothing to the project and charging nothing.
+- the rubric's hook (``AI_SELECTION_HOOK_ENABLED``): the clip stored with the
+  start it moved to and a rubric that says so, and ``compare_selection --hook``.
 
 The model is always a fake: no test calls a provider.
 """
@@ -44,6 +46,8 @@ from apps.videos.tests.services.selection_v2_fixture import (
     FakeLiteLLM,
     llm_response,
     selection_settings,
+    sentence_end,
+    sentence_start,
 )
 from apps.videos.tests.services.test_selection_v2 import candidate, candidates_answer, rubric, rubric_item
 from apps.videos.tests.test_ingestion_pipeline import fund_wallet
@@ -702,3 +706,144 @@ class CompareCommandTests(SelectionProject, TestCase):
         self.assertEqual(len(fake.calls), 3)
         with self.assertRaises(CommandError):
             self.run_command("no-es-un-id", answers=())
+
+
+def hook_answers():
+    """Two candidates; the first one opens flat (hook 1) and the model quotes the sentence before it."""
+    quote = " ".join(word["text"] for word in WORDS[50:56])
+    return (
+        candidates_answer(candidate(6, score=90), candidate(20, score=80)),
+        rubric(
+            rubric_item(
+                1, (1, 3, 3, 2, 2),
+                opening={"quote": quote, "score": 3, "reason": "Abre con la pregunta que dispara todo"},
+            ),
+            rubric_item(2, (2, 2, 2, 2, 2)),
+        ),
+    )
+
+
+class HookStageTests(SelectionProject, TestCase):
+    @ON
+    def test_the_clip_is_stored_where_it_starts_now_with_a_rubric_that_says_so(self):
+        project = self.make_project(max_clips=2)
+
+        fake = self.select(project, *hook_answers(), AI_SELECTION_HOOK_ENABLED=True)
+
+        self.assertEqual(len(fake.calls), 2)
+        moved, kept = self.clips(project)
+        self.assertEqual((moved.title, moved.start_time, moved.end_time), ("C6", sentence_start(5), sentence_end(9)))
+        self.assertEqual(moved.selection_rubric["criteria"]["hook"], {
+            "score": 3, "reason": "Abre con la pregunta que dispara todo",
+        })
+        self.assertEqual(moved.selection_rubric["total"], 13)
+        self.assertEqual(moved.selection_rubric["hook_moved_from"], sentence_start(6))
+        self.assertEqual(moved.selection_rubric["hook_before"], {"score": 1, "reason": "Motivo de hook"})
+        self.assertEqual((kept.start_time, kept.selection_rubric["total"]), (sentence_start(20), 10))
+        self.assertNotIn("hook_moved_from", kept.selection_rubric)
+        # The quote is not stored anywhere, and the score of pass 1 stays.
+        project.refresh_from_db()
+        self.assertNotIn("palabra5x0", str(moved.selection_rubric) + str(project.ai_rationale_log))
+        self.assertEqual(moved.virality_score, 90)
+        # One usage row per call: the hook adds none.
+        self.assertEqual(AIUsageRecord.objects.filter(project=project, stage="selection").count(), 2)
+        # And the API serves the rubric as it was stored.
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        client.credentials(HTTP_X_WORKSPACE_ID=str(self.workspace.pk))
+        body = client.get(reverse("project-detail", args=[project.pk])).data
+        served = sorted(body["clips"], key=lambda item: item["start_time"])[0]
+        self.assertEqual(served["start_time"], sentence_start(5))
+        self.assertEqual(served["selection_rubric"]["hook_moved_from"], sentence_start(6))
+
+    @ON
+    def test_with_the_hook_off_the_same_answer_moves_nothing(self):
+        project = self.make_project(max_clips=2)
+
+        self.select(project, *hook_answers())
+
+        moved, _kept = self.clips(project)
+        self.assertEqual(moved.start_time, sentence_start(6))
+        self.assertEqual(moved.selection_rubric["criteria"]["hook"]["score"], 1)
+        self.assertNotIn("hook_moved_from", moved.selection_rubric)
+
+    @ON
+    def test_the_capacity_reserved_is_the_one_of_selection_v2(self):
+        demands = []
+        for hook in (False, True):
+            project = self.make_project(max_clips=2)
+            gate = MagicMock()
+            with patch(GATE, return_value=gate):
+                self.select(project, *hook_answers(), AI_SELECTION_HOOK_ENABLED=hook)
+            demands.append(gate.reserve.call_args.args[0])
+        self.assertEqual(demands[0], demands[1])
+
+    def test_without_selection_v2_the_setting_does_nothing(self):
+        project = self.make_project(max_clips=2)
+
+        fake = self.select(
+            project, candidates_answer(candidate(6, score=90), candidate(20, score=80)),
+            AI_SELECTION_HOOK_ENABLED=True,
+        )
+
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual([(c.start_time, c.selection_rubric) for c in self.clips(project)], [
+            (sentence_start(6), None), (sentence_start(20), None),
+        ])
+
+
+class CompareHookTests(SelectionProject, TestCase):
+    def run_command(self, *args, **settings):
+        fake = FakeLiteLLM(*hook_answers())
+        out = StringIO()
+        with patch.dict("sys.modules", {"litellm": fake}), selection_settings(**settings):
+            call_command("compare_selection", *args, "--stored-as-old", "--stacked", stdout=out, stderr=out)
+        return fake, out.getvalue()
+
+    def test_the_option_runs_the_hook_with_the_setting_off_and_says_what_moved(self):
+        project = self.make_project(max_clips=2)
+
+        fake, output = self.run_command(str(project.pk), "--hook")
+
+        self.assertEqual(len(fake.calls), 2)
+        self.assertIn("BEFORE 1:", fake.calls[1]["messages"][1]["content"])
+        self.assertIn("00:28.5 00:56.2  27.7  90 C6", output)
+        self.assertIn(
+            "Gancho de la rúbrica (candidatos): 1 inicio(s) movido(s) · 0 ya abría(n) ahí · 0 sin un gancho mejor · "
+            "1 sin frase · 0 frase no encontrada · 0 frase ambigua · 0 frase fuera de la ventana · "
+            "0 sin borde de oración · 0 dejaba menos de la mitad del clip · 0 fuera de la duración · "
+            "0 pisaba otro clip", output,
+        )
+        self.assertIn("1. C6: inicio movido de 00:34.2 a 00:28.5 (gancho 1 → 3)", output)
+        self.assertIn("antes: Motivo de hook", output)
+        self.assertIn("ahora: Abre con la pregunta que dispara todo", output)
+        self.assertIn("2. C20: inicio sin mover (01:54.0)", output)
+        # The rubric shown is the one of the clip as it is now.
+        self.assertIn("13/15 (gancho 3 · contexto 3 · cierre 3 · emoción 2 · compartible 2)", output)
+
+    def test_without_the_option_the_setting_decides(self):
+        project = self.make_project(max_clips=2)
+
+        fake, output = self.run_command(str(project.pk))
+
+        self.assertNotIn("BEFORE", fake.calls[1]["messages"][1]["content"])
+        self.assertNotIn("opening", str(fake.calls[1]["response_format"]))
+        self.assertIn("00:34.2 00:56.2  22.0  90 C6", output)
+        self.assertNotIn("Gancho de la rúbrica", output)
+        self.assertNotIn("inicio", output.replace("inicio  fin", ""))
+
+        _fake, output = self.run_command(str(project.pk), AI_SELECTION_HOOK_ENABLED=True)
+        self.assertIn("1. C6: inicio movido de 00:34.2 a 00:28.5 (gancho 1 → 3)", output)
+
+    def test_it_still_writes_nothing_to_the_project(self):
+        project = self.make_project(max_clips=2)
+        VideoClip.objects.create(project=project, title="Ya estaba", start_time=1.0, end_time=21.0)
+        before = (project.metadata, list(VideoClip.objects.filter(project=project).values()))
+
+        self.run_command(str(project.pk), "--hook")
+
+        project.refresh_from_db()
+        self.assertEqual((project.metadata, list(VideoClip.objects.filter(project=project).values())), before)
+        self.assertEqual(
+            set(AIUsageRecord.objects.filter(project=project).values_list("stage", flat=True)), {"selection_eval"},
+        )

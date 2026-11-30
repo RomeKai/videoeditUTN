@@ -46,7 +46,10 @@ const RUBRIC_CRITERIA: ReadonlyArray<{ key: keyof ClipRubric['criteria']; label:
 ];
 const RUBRIC_MAX_SCORE = 3;
 
-/** How the AI scored the clip: each criterion from 0 to 3 with its reason, and the total. */
+/**
+ * How the AI scored the clip: each criterion from 0 to 3 with its reason, and the total. When the selection moved
+ * the clip's start to its hook, a line says where it started before.
+ */
 function Rubric({ rubric }: { rubric: ClipRubric }) {
   return (
     <div className={styles.rubric}>
@@ -70,6 +73,9 @@ function Rubric({ rubric }: { rubric: ClipRubric }) {
           );
         })}
       </ul>
+      {rubric.hook_moved_from !== undefined ? (
+        <p className={styles.rubricNote}>Inicio movido al gancho (antes {formatTimecode(rubric.hook_moved_from)})</p>
+      ) : null}
     </div>
   );
 }

@@ -456,7 +456,7 @@ Otras respuestas:
     - Puntaje de viralidad (0–100) con una barra.
     - Inicio–fin y duración.
     - Por qué lo eligió la IA (`ai_reasoning`, desplegable).
-    - Si el clip trae `selection_rubric` (selección v2 del backend), el mismo desplegable suma "Puntaje por criterio": Gancho, Se entiende solo, Cierre, Emoción o novedad y Para compartir, cada uno de 0 a 3 con su motivo, y el total sobre 15. Sin rúbrica no cambia nada.
+    - Si el clip trae `selection_rubric` (selección v2 del backend), el mismo desplegable suma "Puntaje por criterio": Gancho, Se entiende solo, Cierre, Emoción o novedad y Para compartir, cada uno de 0 a 3 con su motivo, y el total sobre 15. Si la selección movió el inicio del clip a su gancho (`hook_moved_from` en la rúbrica), suma la línea "Inicio movido al gancho (antes 01:52)". Sin rúbrica no cambia nada.
     - Un tilde para incluirlo.
   - **Centro: reproductor** del video original (proxy). Muestra el clip seleccionado con su recorte en el formato elegido y una línea de tiempo con todos los clips marcados.
   - **Derecha: transcripción** sincronizada.

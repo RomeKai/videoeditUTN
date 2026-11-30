@@ -8,6 +8,12 @@ the model and everything that came back.
 of before selection v2 (origin/dev at 432b4f3): the proof that, with
 ``AI_SELECTION_V2_ENABLED`` off, the same prompts leave and the same clips
 come back.
+
+``golden/selection_v2_hook_off.json`` is ``capture_selection_v2()`` run on
+the code of before the rubric's hook (origin/dev at ee002ef): the proof that,
+with selection v2 on and ``AI_SELECTION_HOOK_ENABLED`` off, the same prompts
+and schemas leave, in the same number of calls, and the same clips and
+rubrics come back.
 """
 
 import json
@@ -138,6 +144,70 @@ def capture_selection(**engine_kwargs):
     return {
         "calls": [{name: value for name, value in call.items() if name != "api_key"} for call in fake.calls],
         "clips": [item.model_dump() for item in result.data.clips],
+        "usage": result.usage.model_dump(exclude={"duration_seconds"}),
+        "attempts": len(result.attempts),
+        "metadata": result.data.metadata,
+    }
+
+
+RUBRIC_NAMES = ("hook", "context", "payoff", "emotion", "shareability")
+
+
+def rubric_score(number, scores, topic=None, **extra):
+    """One candidate of a rubric answer, with a reason per criterion."""
+    item = {"id": number, **extra}
+    for name, score in zip(RUBRIC_NAMES, scores):
+        item[name] = {"score": score, "reason": f"Motivo de {name} del candidato {number}"}
+    if topic:
+        item["topic"] = topic
+    return item
+
+
+V2_CANDIDATES_ANSWER = {"clips": [
+    # Mid-sentence start and end: refined to sentence boundaries (rules 7 and 8).
+    clip(WORDS[61]["start"], WORDS[97]["end"], 90, "Suelto", "Engancha"),
+    clip(sentence_start(12), sentence_end(15), 85, "Segundo", "Cierra bien"),
+    clip(sentence_start(18), sentence_end(21), 80, "Tercero", "Tiene humor"),
+    clip(sentence_start(24), sentence_end(27), 75, "Cuarto", "Sorprende"),
+    clip(sentence_start(30), sentence_end(33), 70, "Quinto", "Flojo"),
+    clip(sentence_start(40), sentence_end(43), 65, "Sexto", "Repite"),
+]}
+V2_RUBRIC_ANSWER = {"scores": [
+    # A low hook with a good total, a weak one, one that matches the preference and a repeated topic.
+    rubric_score(1, (1, 3, 3, 2, 2), topic="precios"),
+    rubric_score(2, (3, 2, 2, 2, 2), topic="humor"),
+    rubric_score(3, (0, 1, 1, 1, 0), topic="relleno"),
+    rubric_score(4, (2, 2, 2, 1, 1), topic="viaje", matches_preference=True),
+    rubric_score(5, (2, 2, 3, 2, 2), topic="humor"),
+    rubric_score(6, (1, 1, 2, 2, 1), topic="cierre"),
+]}
+
+
+def capture_selection_v2(**settings):
+    """
+    ``capture_selection`` for selection v2: one selection of
+    ``SelectionEngine.select_viral_clips_detailed`` with
+    ``AI_SELECTION_V2_ENABLED`` on and a fake model that answers
+    ``V2_CANDIDATES_ANSWER`` and then ``V2_RUBRIC_ANSWER``. ``settings`` are
+    more settings of the run.
+    """
+    from apps.videos.services.selection_engine import SelectionEngine
+
+    fake = FakeLiteLLM(
+        llm_response(V2_CANDIDATES_ANSWER),
+        llm_response(V2_RUBRIC_ANSWER, prompt_tokens=400, completion_tokens=300),
+    )
+    with patch.dict("sys.modules", {"litellm": fake}), selection_settings(AI_SELECTION_V2_ENABLED=True, **settings):
+        result = SelectionEngine.select_viral_clips_detailed(
+            transcription_data={"full_text": "t", "segments": WORDS, "duration": VIDEO},
+            project_title="Mi proyecto", editing_style="vlog", duration=VIDEO,
+            max_clips=3, selection_criteria="momentos de humor", clip_length="short",
+        )
+    return {
+        "calls": [{name: value for name, value in call.items() if name != "api_key"} for call in fake.calls],
+        "clips": [item.model_dump() for item in result.data.clips],
+        "rubrics": result.clip_rubrics,
+        "stats": result.selection_stats,
         "usage": result.usage.model_dump(exclude={"duration_seconds"}),
         "attempts": len(result.attempts),
         "metadata": result.data.metadata,

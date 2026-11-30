@@ -262,6 +262,12 @@
   grid-column: 1 / -1;
   color: var(--fg-muted);
 }
+.rubricNote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-muted);
+}
 
 /* Phone */
 .mList {

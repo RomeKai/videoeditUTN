@@ -358,6 +358,9 @@ Todos los settings de IA de [settings/base.py](../../back/backend/settings/base.
 | `AI_CLIP_PAUSE_SECONDS` | `0.5` | Pausa mínima entre palabras que cuenta como borde natural |
 | `AI_SELECTION_V2_ENABLED` | `False` | Selección v2 ([03](03-transcripcion-moderacion-seleccion.md#selección-v2-optativa-apagada-por-defecto)): dos pasadas con rúbrica, cortes refinados, duración de los clips por proyecto y cantidad garantizada. `GET pricing/` lo informa como `clip_length_enabled`. Apagado, la selección, su costo y la API son los de antes |
 | `AI_CLIP_SENTENCE_SNAP_SECONDS` | `3.0` | Solo con selección v2: cuánto puede moverse un borde para caer en un borde de oración |
+| `AI_SELECTION_HOOK_ENABLED` | `False` | Gancho de la rúbrica ([03](03-transcripcion-moderacion-seleccion.md#gancho-de-la-rúbrica-optativo-apagado-por-defecto)), solo con `AI_SELECTION_V2_ENABLED`: la misma llamada de la rúbrica pide la frase con la que debería abrir cada clip y el inicio se mueve ahí si ese gancho puntúa más. No suma llamadas. Apagado, la selección v2 queda como antes |
+| `AI_SELECTION_HOOK_BEFORE_SECONDS` | `15.0` | Solo con el gancho: hasta cuántos segundos antes del inicio del clip se busca esa frase. Máximo 30: un valor más grande se lee como 30 |
+| `AI_SELECTION_HOOK_INSIDE_SECONDS` | `15.0` | Solo con el gancho: hasta cuántos segundos adentro del clip se busca esa frase. Máximo 30 |
 | `AI_DEFAULT_TRANSCRIPTION_MODEL` | `whisper-large-v3-turbo` | Modelo de Groq. Su bucket es `groq/<modelo>` |
 | `AI_TRANSCRIPTION_TIMEOUT_SECONDS` | `120.0` | Timeout de cada request a Groq (un chunk de audio); conectar tiene 5 s. Sin reintentos del SDK: el provider reintenta el chunk ante 429, 5xx o conexión, y un timeout es `AITimeoutError` y reintenta Celery |
 | `TRANSCRIPTION_BACKEND` | `groq` | Backend con V2: `groq` o `local`. Sin fallback automático entre ellos |
@@ -599,6 +602,8 @@ demo exec web python manage.py compare_selection <id_de_proyecto> --clip-length 
 demo exec web python manage.py compare_selection <id_de_proyecto> --stored-as-old
 # Terminal angosta: una tabla debajo de la otra
 demo exec web python manage.py compare_selection <id_de_proyecto> --stacked
+# La v2 con el gancho de la rúbrica, aunque AI_SELECTION_HOOK_ENABLED esté apagado
+demo exec web python manage.py compare_selection <id_de_proyecto> --stored-as-old --stacked --hook
 ```
 
 - El id del proyecto es el de su URL en la web (`/proyectos/<id>`). Tiene que tener transcript guardado: cualquier proyecto que llegó a la revisión.
@@ -607,6 +612,7 @@ demo exec web python manage.py compare_selection <id_de_proyecto> --stacked
 - La salida tiene títulos y palabras del video: queda en la terminal de quien lo corre, nunca en logs.
 - Qué mirar: si los clips de la v2 abren con una frase que engancha y cierran una idea, si los motivos de la rúbrica coinciden con lo que uno ve, cuántos segundos suman (el render se cobra por segundo) y el costo de las llamadas de cada lado.
 - Para prenderlo después: `AI_SELECTION_V2_ENABLED=True` en el `.env` de `web` y de `worker`, y reiniciar los dos. Para apagarlo, `False` y reiniciar: los proyectos ya seleccionados no cambian.
+- Con `--hook`, además: cuántos inicios se movieron y cuántas frases no se encontraron (`frase no encontrada` alto quiere decir que el modelo no copia textual; `frase fuera de la ventana`, que cita de más adentro del clip que lo que se le pide), y si cada inicio movido de verdad engancha más que el de antes. El gancho se prende aparte, con `AI_SELECTION_HOOK_ENABLED=True` y la v2 ya prendida.
 
 ## Operación: detener un render
 

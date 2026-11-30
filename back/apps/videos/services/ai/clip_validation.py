@@ -49,6 +49,20 @@ Every boundary of 7 and 8 is the edge of a word, the duration stays inside
 the range and a clip never grows onto a higher-scored one. A clip the steps
 cannot improve inside those limits is left as rule 6 left it.
 
+Hook of the rubric (selection v2 with ``AI_SELECTION_HOOK_ENABLED``,
+``reopen_clip``): a clip already validated can be made to open at another
+word, the one the rubric's model quoted as its best opening.
+
+9. The start moves to the start of the sentence that word is in (the word
+   itself, or the nearest sentence start BEFORE it within
+   ``sentence_snap_seconds``), without the fillers it opens with. The end
+   never moves back: a clip left too long is not moved, and one left too
+   short takes the next natural boundary that reaches the minimum inside the
+   maximum and at most ``sentence_snap_seconds`` after its end, or is not
+   moved. It never overlaps another clip nor leaves the video. And it stays
+   the clip that was scored: at least ``REOPEN_MIN_KEPT_SHARE`` (half) of
+   the original stretch must still be inside it, or it is not moved.
+
 Survivors keep the order the model returned them in. Only counts are logged,
 never titles, reasoning or any other model output (log privacy, PR #56).
 """
@@ -73,6 +87,9 @@ _SENTENCE_END = (".", "!", "?", "…")
 _SET_OFF = (",", ";", ":", *_SENTENCE_END)
 # Below this share of whitespace-free items the transcript is segment-level.
 _WORD_LEVEL_SHARE = 0.9
+# Rule 9: how much of the clip as it was must still be in the clip once its
+# start moves forward. Under it the rubric would describe another clip.
+REOPEN_MIN_KEPT_SHARE = 0.5
 _EPSILON = 1e-6
 
 
@@ -313,6 +330,84 @@ def _complete_end(words, first, last, start, rules, allowed) -> Tuple[Optional[f
     return None, False
 
 
+def anchored_min_seconds(words: List[_Word], rules: ClipRules, video_duration: Optional[float]) -> float:
+    """The shortest anchored clip: ``min_seconds``, or the whole video when it is shorter than that."""
+    span = words[-1].end - words[0].start
+    if video_duration is not None and video_duration > 0:
+        span = min(span, float(video_duration))
+    return min(rules.min_seconds, span)
+
+
+def reopen_clip(
+    clip: ViralClip,
+    words: List[_Word],
+    index: int,
+    rules: ClipRules,
+    min_length: float,
+    others: Sequence[ViralClip] = (),
+    video_end: Optional[float] = None,
+) -> Tuple[ViralClip, str]:
+    """
+    Rule 9: ``clip`` opening at the sentence of ``words[index]``, and what
+    happened. The clip comes back changed only with ``"moved"``:
+
+    - ``"moved"``: it now starts there (and ends later, if it was left short).
+    - ``"same"``: that is where it already started.
+    - ``"boundary"``: no sentence start at that word or right before it.
+    - ``"coverage"``: less than ``REOPEN_MIN_KEPT_SHARE`` of the clip as it
+      was would be left in it.
+    - ``"duration"``: it would be longer than the maximum, or shorter than the
+      minimum with no natural boundary to end on inside the maximum, the video
+      and ``sentence_snap_seconds`` after its end.
+    - ``"overlap"``: it would overlap one of ``others``.
+    """
+    inside = [
+        i for i, word in enumerate(words)
+        if word.start >= clip.start - _EPSILON and word.end <= clip.end + _EPSILON
+    ]
+    if not inside or not 0 <= index < len(words):
+        return clip, "boundary"
+    last = inside[-1]
+    sentence = index
+    if not words[index].natural_start:
+        before = [
+            i for i in range(index)
+            if words[i].natural_start
+            and words[index].start - words[i].start <= rules.sentence_snap_seconds + _EPSILON
+        ]
+        if not before:
+            return clip, "boundary"
+        sentence = before[-1]
+    if sentence >= last:
+        return clip, "boundary"
+    start = words[_after_fillers(words, sentence, last, rules.snap_tolerance_seconds)].start
+    if abs(start - clip.start) <= _EPSILON:
+        return clip, "same"
+
+    end = clip.end
+    if end - max(start, clip.start) < REOPEN_MIN_KEPT_SHARE * (clip.end - clip.start) - _EPSILON:
+        return clip, "coverage"
+    if end - start > rules.max_seconds + _EPSILON:
+        return clip, "duration"  # the end never moves back
+    if end - start < min_length - _EPSILON:
+        forward = [
+            word.end for word in words
+            if word.natural_end and word.end > end
+            and word.end - end <= rules.sentence_snap_seconds + _EPSILON
+            and word.end >= start + min_length - _EPSILON
+            and word.end - start <= rules.max_seconds + _EPSILON
+        ]
+        if not forward:
+            return clip, "duration"
+        end = min(forward)
+    if video_end is not None and end > video_end + _EPSILON:
+        return clip, "duration"
+    moved = clip.model_copy(update={"start": start, "end": end})
+    if any(_overlaps(moved, other) for other in others):
+        return clip, "overlap"
+    return moved, "moved"
+
+
 def _snap_start(value: float, words: List[_Word], tolerance: float) -> float:
     nearest = min(words, key=lambda w: abs(w.start - value))
     if abs(nearest.start - value) <= tolerance:
@@ -457,11 +552,8 @@ def sanitize_clips(
         timeline = word_timeline(words, rules.pause_seconds, video_duration)
     report.anchored = timeline is not None
     if timeline:
-        span = timeline[-1].end - timeline[0].start
-        if video_duration is not None and video_duration > 0:
-            span = min(span, float(video_duration))
         # A video shorter than the minimum can still give one whole clip.
-        anchored_min = min(rules.min_seconds, span)
+        anchored_min = anchored_min_seconds(timeline, rules, video_duration)
 
     for index, candidate in enumerate(candidates):
         report.received += 1
