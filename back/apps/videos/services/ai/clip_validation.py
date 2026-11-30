@@ -58,7 +58,10 @@ word, the one the rubric's model quoted as its best opening.
    ``sentence_snap_seconds``), without the fillers it opens with. The end
    never moves back: a clip left too long is not moved, and one left too
    short takes the next natural boundary that reaches the minimum inside the
-   maximum, or is not moved. It never overlaps another clip nor leaves the video.
+   maximum and at most ``sentence_snap_seconds`` after its end, or is not
+   moved. It never overlaps another clip nor leaves the video. And it stays
+   the clip that was scored: at least ``REOPEN_MIN_KEPT_SHARE`` (half) of
+   the original stretch must still be inside it, or it is not moved.
 
 Survivors keep the order the model returned them in. Only counts are logged,
 never titles, reasoning or any other model output (log privacy, PR #56).
@@ -84,6 +87,9 @@ _SENTENCE_END = (".", "!", "?", "…")
 _SET_OFF = (",", ";", ":", *_SENTENCE_END)
 # Below this share of whitespace-free items the transcript is segment-level.
 _WORD_LEVEL_SHARE = 0.9
+# Rule 9: how much of the clip as it was must still be in the clip once its
+# start moves forward. Under it the rubric would describe another clip.
+REOPEN_MIN_KEPT_SHARE = 0.5
 _EPSILON = 1e-6
 
 
@@ -348,8 +354,11 @@ def reopen_clip(
     - ``"moved"``: it now starts there (and ends later, if it was left short).
     - ``"same"``: that is where it already started.
     - ``"boundary"``: no sentence start at that word or right before it.
+    - ``"coverage"``: less than ``REOPEN_MIN_KEPT_SHARE`` of the clip as it
+      was would be left in it.
     - ``"duration"``: it would be longer than the maximum, or shorter than the
-      minimum with no natural boundary to end on inside the maximum and the video.
+      minimum with no natural boundary to end on inside the maximum, the video
+      and ``sentence_snap_seconds`` after its end.
     - ``"overlap"``: it would overlap one of ``others``.
     """
     inside = [
@@ -376,12 +385,15 @@ def reopen_clip(
         return clip, "same"
 
     end = clip.end
+    if end - max(start, clip.start) < REOPEN_MIN_KEPT_SHARE * (clip.end - clip.start) - _EPSILON:
+        return clip, "coverage"
     if end - start > rules.max_seconds + _EPSILON:
         return clip, "duration"  # the end never moves back
     if end - start < min_length - _EPSILON:
         forward = [
             word.end for word in words
             if word.natural_end and word.end > end
+            and word.end - end <= rules.sentence_snap_seconds + _EPSILON
             and word.end >= start + min_length - _EPSILON
             and word.end - start <= rules.max_seconds + _EPSILON
         ]

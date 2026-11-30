@@ -23,6 +23,8 @@ from apps.videos.services.ai.contracts import ViralClip
 from apps.videos.services.ai.selection_v2 import (
     HOOK_MATCH_MIN,
     HOOK_OUTCOMES,
+    HOOK_WINDOW_MAX_SECONDS,
+    _same_word,
     RUBRIC_CRITERIA,
     apply_hooks,
     choose_clips,
@@ -116,6 +118,9 @@ class PromptTests(SimpleTestCase):
         self.assertNotEqual(second["messages"], GOLDEN_HOOK_OFF["calls"][1]["messages"])
         self.assertIn("'opening' is the sentence the clip SHOULD OPEN ON", system(second))
         self.assertIn("COPIED VERBATIM", system(second))
+        # The model is told how far into the candidate an opening can be.
+        self.assertIn("in the candidate's FIRST 15 SECONDS or in its BEFORE line", system(second))
+        self.assertIn("An opening further into the candidate is never used", system(second))
         self.assertIn("never give a time", system(second))
         self.assertIn('"opening": {"quote": <string>, "score": <0-3>, "reason": <string>}', system(second))
         schema = second["response_format"]["response_schema"]
@@ -140,14 +145,34 @@ class PromptTests(SimpleTestCase):
 
         self.assertIn(f"BEFORE 1: {said(5, 0, 10)}\nCANDIDATE 1", user(fake.calls[1]))
 
-    def test_a_very_long_window_keeps_what_is_nearest_to_the_clip(self):
-        fake = FakeLiteLLM(candidates_answer(candidate(50)), rubric(rubric_item(1)))
+    def test_how_far_inside_is_a_setting_and_the_prompt_says_it(self):
+        fake = FakeLiteLLM(candidates_answer(candidate(6)), rubric(rubric_item(1)))
 
-        run_hook(fake, max_clips=1, AI_SELECTION_HOOK_BEFORE_SECONDS=300.0)
+        run_hook(fake, max_clips=1, AI_SELECTION_HOOK_INSIDE_SECONDS=8.0)
 
-        before = next(line for line in user(fake.calls[1]).splitlines() if line.startswith("BEFORE 1: "))
-        self.assertEqual(len(before), len("BEFORE 1: ") + 4000)
-        self.assertTrue(before.endswith(said(49, 5, 5)))
+        self.assertIn("in the candidate's FIRST 8 SECONDS or", system(fake.calls[1]))
+
+    def test_the_windows_have_a_maximum(self):
+        self.assertEqual(HOOK_WINDOW_MAX_SECONDS, 30.0)
+
+        def calls(**settings):
+            fake = FakeLiteLLM(
+                candidates_answer(candidate(20, sentences=8)),
+                rubric(rubric_item(1, (1, 2, 2, 2, 2), opening=opening(said(13)))),
+            )
+            result = run_hook(fake, max_clips=1, **settings)
+            return fake.calls[1]["messages"], result.selection_stats["hook"]
+
+        at_most = calls(AI_SELECTION_HOOK_BEFORE_SECONDS=30.0, AI_SELECTION_HOOK_INSIDE_SECONDS=30.0)
+        huge = calls(AI_SELECTION_HOOK_BEFORE_SECONDS=3000.0, AI_SELECTION_HOOK_INSIDE_SECONDS=3000.0)
+
+        self.assertEqual(huge, at_most)
+        self.assertIn("FIRST 30 SECONDS", huge[0][0]["content"])
+        # 30 s before 114.0 is 84.0: from the last word of sentence 14 (84.3); sentence 13 is out of reach.
+        self.assertIn(f"BEFORE 1: {said(14, 9, 3)}", huge[0][1]["content"])
+        self.assertEqual(huge[1]["not_found"], 1)
+        # A value that is not a usable number is the default.
+        self.assertIn("FIRST 15 SECONDS", calls(AI_SELECTION_HOOK_INSIDE_SECONDS=-5.0)[0][0]["content"])
 
     def test_without_word_times_the_rubric_call_is_the_plain_one(self):
         # One item per sentence: nothing to place a quote on.
@@ -207,6 +232,50 @@ class LocateQuoteTests(SimpleTestCase):
         self.assertEqual(self.find("Porque jugó con el equipo"), (None, "not_found"))
         self.assertEqual(self.find("Porque jugó con una defensa"), ("porque", "found"))
 
+    def test_words_that_only_look_alike_are_different_words(self):
+        pairs = (
+            ("pero", "perro"), ("nunca", "nuca"), ("antes", "entes"), ("siempre", "siembre"),
+            # Long and nearly the same letters, but another first letter: another word.
+            ("presentar", "representar"),
+        )
+        for one, other in pairs:
+            with self.subTest(one=one, other=other):
+                self.assertFalse(_same_word(one, other))
+                self.assertFalse(_same_word(other, one))
+        # A plural or a typo in a long word still is the same word; a number never is.
+        for one, other in (("formacion", "formaciones"), ("tactica", "tacticas"), ("formasion", "formacion")):
+            self.assertTrue(_same_word(one, other))
+        self.assertFalse(_same_word("100000", "100001"))
+        self.assertTrue(_same_word("pero", "pero"))
+
+    def test_a_quote_from_further_into_the_clip_is_not_taken_for_a_weaker_one_near_the_start(self):
+        text = (
+            "Lo que pasa es raro en este mercado. " + "Y seguimos hablando de otra cosa un rato largo. " * 9
+            + "Lo que pasa es que nadie ahorra."
+        )
+        items = [
+            {"start": round(i * 0.5, 2), "end": round(i * 0.5 + 0.4, 2), "text": word}
+            for i, word in enumerate(text.split())
+        ]
+        words = word_timeline(items, 0.5)
+        far = next(word.start for word in words if word.token == "nadie") - 2.5
+        self.assertGreater(far, 15.0)
+        # Looked for only in the window, the first one passes with 4 of 5 words...
+        self.assertEqual(locate_quote("lo que pasa es que", words, 0.0, 15.0), (0, "found"))
+        # ...but the model read the whole candidate, and there the quote is the second one.
+        self.assertEqual(
+            locate_quote("lo que pasa es que", words, 0.0, 15.0, search_low=0.0, search_high=60.0),
+            (None, "out_of_window"),
+        )
+        # As good outside the window as inside it: nobody knows which one it meant.
+        self.assertEqual(
+            locate_quote("lo que pasa es", words, 0.0, 15.0, search_low=0.0, search_high=60.0), (None, "ambiguous"),
+        )
+        # And a search that ends before the second one still finds the first.
+        self.assertEqual(
+            locate_quote("lo que pasa es raro", words, 0.0, 15.0, search_low=0.0, search_high=60.0), (0, "found"),
+        )
+
     def test_the_quote_starts_where_its_first_word_is(self):
         # The right words after a first word that is not there: never found one word later.
         self.assertEqual(self.find("Aunque jugó con una formación táctica"), (None, "not_found"))
@@ -243,6 +312,8 @@ class ReopenClipTests(SimpleTestCase):
     """``clip_validation.reopen_clip``: a start moved with the rules of every other cut."""
 
     RULES = ClipRules(min_seconds=15.0, max_seconds=60.0, sentence_snap_seconds=3.0)
+    # A margin that reaches the next sentence end of the fixture (5.7 s later).
+    WIDE = ClipRules(min_seconds=15.0, max_seconds=60.0, sentence_snap_seconds=6.0)
 
     def reopen(self, clip_, word, rules=None, others=(), video_end=VIDEO, words=WORDS):
         return reopen_clip(clip_, timeline(words), word, rules or self.RULES, 15.0, others, video_end)
@@ -284,21 +355,48 @@ class ReopenClipTests(SimpleTestCase):
     def test_left_short_the_end_goes_on_to_the_next_sentence_end(self):
         base = viral(sentence_start(6), sentence_end(8))  # 16.3 s
 
-        moved, outcome = self.reopen(base, 70)  # sentence 7: 10.6 s left
+        moved, outcome = self.reopen(base, 70, rules=self.WIDE)  # sentence 7: 10.6 s left
 
         self.assertEqual(outcome, "moved")
         self.assertEqual((moved.start, moved.end), (sentence_start(7), sentence_end(9)))
         self.assertGreaterEqual(moved.end - moved.start, 15.0)
         self.assertGreater(moved.end, base.end)
 
+    def test_the_end_only_goes_on_as_far_as_a_cut_may_move(self):
+        base = viral(sentence_start(6), sentence_end(8))
+        # The next sentence end is 5.7 s later: further than AI_CLIP_SENTENCE_SNAP_SECONDS (3 s).
+        self.assertEqual(self.reopen(base, 70), (base, "duration"))
+        self.assertEqual(self.reopen(base, 70, rules=self.WIDE)[1], "moved")
+
+    def test_at_least_half_of_the_clip_that_was_scored_stays_in_it(self):
+        from apps.videos.services.ai.clip_validation import REOPEN_MIN_KEPT_SHARE
+
+        self.assertEqual(REOPEN_MIN_KEPT_SHARE, 0.5)
+        short = ClipRules(min_seconds=15.0, max_seconds=30.0, sentence_snap_seconds=3.0)
+        base = viral(sentence_start(10), sentence_end(12))  # 57.0-73.3, 16.3 s
+        # At its last sentence only 4.9 s of the 16.3 scored would be left: another clip.
+        self.assertEqual(self.reopen(base, 120, rules=short), (base, "coverage"))
+        self.assertEqual(self.reopen(base, 120, rules=self.WIDE), (base, "coverage"))
+        # 10.6 of 16.3 s is over half.
+        self.assertEqual(self.reopen(base, 110, rules=self.WIDE)[1], "moved")
+        # A start that moves back keeps all of it.
+        self.assertEqual(self.reopen(base, 90, rules=short)[1], "moved")
+        # Exactly half is enough: 4 sentences of 5.7 s, without the pause after the last one.
+        even = viral(sentence_start(10), sentence_start(14))
+        self.assertEqual(self.reopen(even, 120, rules=self.WIDE)[1], "moved")
+        self.assertEqual(self.reopen(even, 130, rules=self.WIDE), (even, "coverage"))
+
     def test_left_short_with_no_room_to_go_on_is_not_moved(self):
         base = viral(sentence_start(6), sentence_end(8))
         # The video ends with the clip.
-        self.assertEqual(self.reopen(base, 70, video_end=sentence_end(8)), (base, "duration"))
+        self.assertEqual(self.reopen(base, 70, rules=self.WIDE, video_end=sentence_end(8)), (base, "duration"))
         # The longest clip is as long as this one: no end reaches the minimum inside it.
         tight = ClipRules(min_seconds=15.0, max_seconds=15.5, sentence_snap_seconds=3.0)
         short = viral(sentence_start(6), sentence_start(6) + 15.4)
         self.assertEqual(self.reopen(short, 70, rules=tight)[1], "duration")
+        # The next sentence end is near enough, but with it the clip would be 16.3 s and the longest is 16.
+        capped = ClipRules(min_seconds=15.0, max_seconds=16.0, sentence_snap_seconds=6.0)
+        self.assertEqual(self.reopen(base, 70, rules=capped), (base, "duration"))
 
     def test_it_never_overlaps_another_clip(self):
         base = viral(sentence_start(6), sentence_end(9))
@@ -310,13 +408,13 @@ class ReopenClipTests(SimpleTestCase):
         # Nor does the end it takes when left short.
         short = viral(sentence_start(6), sentence_end(8))
         later = viral(sentence_start(9), sentence_end(12))
-        self.assertEqual(self.reopen(short, 70, others=[later]), (short, "overlap"))
+        self.assertEqual(self.reopen(short, 70, rules=self.WIDE, others=[later]), (short, "overlap"))
 
     def test_every_edge_is_a_word_edge(self):
         starts = {word["start"] for word in WORDS}
         ends = {word["end"] for word in WORDS}
         for word in (41, 50, 53, 70, 75):
-            moved, _outcome = self.reopen(viral(sentence_start(6), sentence_end(8)), word)
+            moved, _outcome = self.reopen(viral(sentence_start(6), sentence_end(8)), word, rules=self.WIDE)
             self.assertIn(moved.start, starts)
             self.assertIn(moved.end, ends)
 
@@ -367,7 +465,13 @@ class ApplyHooksTests(SimpleTestCase):
             "not_found": ([base], {0: opening("esto nunca se dijo en el video")}),
             # Sentence 20 is said, but nowhere near the clip.
             "not_found ": ([base], {0: opening(said(20))}),
+            # Said further into the clip than the window: the model read it there.
+            "out_of_window": ([viral(sentence_start(6), sentence_end(12))], {0: opening(said(10))}),
             "unchanged": ([base], {0: opening(said(6))}),
+            # The reviewer's case: only 4.9 s of the 16.3 s that were scored would be left.
+            "rejected_coverage": ([viral(sentence_start(10), sentence_end(12))], {0: opening(said(12))}),
+            # Enough is left, but the end would have to go on 5.7 s to reach the minimum.
+            "rejected_duration ": ([viral(sentence_start(6), sentence_end(8))], {0: opening(said(7))}),
             "rejected_boundary": ([base], {0: opening(said(5, 8, 5))}),
             "rejected_duration": ([viral(sentence_start(6), sentence_end(15))], {0: opening(said(5))}),
             "rejected_overlap": ([base, viral(sentence_start(1), sentence_end(5))], {0: opening(said(5))}),
@@ -388,10 +492,26 @@ class ApplyHooksTests(SimpleTestCase):
         self.assertEqual(self.apply(clips, rubrics, {0: opening(said(4))}, before_seconds=10.0)[2]["not_found"], 1)
         # 11.4 s into the clip: the same on the other side.
         self.assertEqual(self.apply(clips, rubrics, {0: opening(said(8))})[2]["moved"], 1)
-        self.assertEqual(self.apply(clips, rubrics, {0: opening(said(8))}, inside_seconds=10.0)[2]["not_found"], 1)
-        # And 17.1 s away is outside both.
+        self.assertEqual(
+            self.apply(clips, rubrics, {0: opening(said(8))}, inside_seconds=10.0)[2]["out_of_window"], 1,
+        )
+        # And 17.1 s away is outside both: before, nobody showed it to the model; inside, it is past the window.
         self.assertEqual(self.apply(clips, rubrics, {0: opening(said(3))})[2]["not_found"], 1)
-        self.assertEqual(self.apply(clips, rubrics, {0: opening(said(9))})[2]["not_found"], 1)
+        self.assertEqual(self.apply(clips, rubrics, {0: opening(said(9))})[2]["out_of_window"], 1)
+
+    def test_a_clip_that_would_be_mostly_another_one_keeps_its_start_and_its_rubric(self):
+        # 57.0-73.3 with the short range (15-30 s) and an opening in its last sentence. Moved, it would be
+        # 68.4-84.7: 4.9 s of what the rubric scored and 11.4 s nobody read, with the same payoff 3.
+        rules = ClipRules(min_seconds=15.0, max_seconds=30.0).refined()
+        clips = [viral(sentence_start(10), sentence_end(12))]
+        rubrics = {0: scored(1, (2, 3, 2, 2))}
+
+        moved, after, stats = apply_hooks(clips, rubrics, {0: opening(said(12), 3)}, timeline(), rules, VIDEO)
+
+        self.assertEqual((moved[0].start, moved[0].end), (sentence_start(10), sentence_end(12)))
+        self.assertEqual(after, rubrics)
+        self.assertEqual(after[0]["total"], 10)
+        self.assertEqual(stats, {**{name: 0 for name in HOOK_OUTCOMES}, "rejected_coverage": 1})
 
     def test_a_moved_start_never_reaches_another_candidate_chosen_or_not(self):
         # Two neighbours that both want the sentence between them: only the better one gets it.
@@ -419,6 +539,10 @@ class ApplyHooksTests(SimpleTestCase):
                 self.assertLessEqual(length, 30.0 + 1e-6)
                 self.assertGreaterEqual(moved[0].end, base.end)
                 self.assertLessEqual(moved[0].end, VIDEO)
+                # Never further than a cut may move, and at least half of what was scored is still there.
+                self.assertLessEqual(moved[0].end - base.end, rules.sentence_snap_seconds + 1e-6)
+                kept = base.end - max(base.start, moved[0].start)
+                self.assertGreaterEqual(kept, 0.5 * (base.end - base.start) - 1e-6)
 
 
 class OpeningParsingTests(SimpleTestCase):
@@ -525,7 +649,7 @@ class SelectionTests(SimpleTestCase):
         line = next(message for message in logs.output if "selection_v2.hook_applied" in message)
         self.assertIn(
             "candidates=4 openings=3 moved=1 unchanged=0 no_opening=1 not_better=1 not_found=1 ambiguous=0 "
-            "rejected_boundary=0 rejected_duration=0 rejected_overlap=0", line,
+            "out_of_window=0 rejected_boundary=0 rejected_coverage=0 rejected_duration=0 rejected_overlap=0", line,
         )
         for text in ("palabra", "provocación", "Abre", "nadie"):
             self.assertNotIn(text, "\n".join(logs.output))
@@ -551,12 +675,38 @@ class SelectionTests(SimpleTestCase):
             candidates_answer(short), rubric(rubric_item(1, (0, 2, 2, 2, 2), opening=opening(said(7), 2))),
         )
 
-        result = run_hook(fake, max_clips=1)
+        result = run_hook(fake, max_clips=1, AI_CLIP_SENTENCE_SNAP_SECONDS=6.0)
 
         chosen = result.data.clips[0]
         self.assertEqual((chosen.start, chosen.end), (sentence_start(7), sentence_end(9)))
         self.assertTrue(15.0 <= chosen.end - chosen.start <= 60.0)
         self.assertEqual(result.clip_rubrics[0]["hook_moved_from"], sentence_start(6))
+
+    def test_a_rejected_move_is_counted_in_the_log(self):
+        # The same clip with the default margin (3 s): the end cannot go on that far.
+        short = clip(sentence_start(6), sentence_end(8), 80, "Corto")
+        far = clip(sentence_start(20), sentence_end(22), 70, "Lejos")
+        fake = FakeLiteLLM(
+            candidates_answer(short, far),
+            rubric(
+                rubric_item(1, (0, 2, 2, 2, 2), opening=opening(said(7), 2)),
+                rubric_item(2, (1, 3, 3, 2, 2), opening=opening(said(22), 3)),
+            ),
+        )
+
+        with self.assertLogs(LOGGER, level="INFO") as logs:
+            result = run_hook(fake, max_clips=2, clip_length="short")
+
+        self.assertEqual(
+            [(c.start, c.end) for c in result.data.clips],
+            [(sentence_start(6), sentence_end(8)), (sentence_start(20), sentence_end(22))],
+        )
+        # The rubrics are the ones the model gave the clips that are still there.
+        self.assertEqual([r["total"] for r in result.clip_rubrics], [8, 11])
+        self.assertNotIn("hook_moved_from", json.dumps(result.clip_rubrics))
+        line = next(message for message in logs.output if "selection_v2.hook_applied" in message)
+        self.assertIn("moved=0", line)
+        self.assertIn("rejected_coverage=1 rejected_duration=1", line)
 
     def test_the_project_range_is_the_limit(self):
         # Short clips (15-30 s): 27.7 s fits, one sentence more does not.

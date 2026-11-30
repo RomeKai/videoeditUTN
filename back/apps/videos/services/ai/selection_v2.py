@@ -40,12 +40,15 @@ said right before each candidate. Then, between the rubric and the choice:
 
 - ``locate_quote`` finds the quote among the words with times, in a window
   around the candidate's start (``AI_SELECTION_HOOK_BEFORE_SECONDS`` before
-  it, ``AI_SELECTION_HOOK_INSIDE_SECONDS`` into the clip). Not found or found
-  twice: the start stays.
+  it, ``AI_SELECTION_HOOK_INSIDE_SECONDS`` into the clip; 30 s each at
+  most). It is looked for in everything the model was shown for the
+  candidate: not found, found twice, or found better outside the window,
+  the start stays.
 - ``apply_hooks`` moves the start there only when the new hook scores more
   than the current one and ``clip_validation.reopen_clip`` allows it (a
   sentence start, the duration range, no other candidate touched, inside the
-  video, the end never earlier). The rubric of a moved clip carries the new
+  video, the end never earlier and at least half of the scored clip still
+  in it). The rubric of a moved clip carries the new
   hook (score and reason), its total again, ``hook_moved_from`` (the start
   it had) and ``hook_before`` (the hook it had).
 - ``choose_clips`` leaves the candidates whose hook is still 0 or 1 for
@@ -122,6 +125,8 @@ HOOK_LOW_SCORE = 1
 # (settings AI_SELECTION_HOOK_BEFORE_SECONDS and AI_SELECTION_HOOK_INSIDE_SECONDS).
 HOOK_BEFORE_SECONDS = 15.0
 HOOK_INSIDE_SECONDS = 15.0
+# The most either setting can be: a larger value is read as this.
+HOOK_WINDOW_MAX_SECONDS = 30.0
 # The quote: fewer words than the minimum are too easy to find in the wrong
 # place; past the maximum the rest is not read.
 HOOK_QUOTE_MIN_WORDS = 3
@@ -131,9 +136,12 @@ HOOK_QUOTE_MAX_CHARS = 200
 # from the word the quote starts with (4 of 5, 10 of 12).
 HOOK_MATCH_MIN = 0.8
 # Two words are the same when they are equal without case, accents and
-# punctuation, or nearly equal (a plural, a typo), not short and without digits.
-_HOOK_WORD_SIMILARITY = 0.8
-_HOOK_FUZZY_WORD_MIN_CHARS = 4
+# punctuation, or nearly equal (a plural, a typo in a long word): the same
+# first letter, 5 letters or more each, no digits and this similarity.
+# "pero"/"perro", "nunca"/"nuca", "antes"/"entes" and "siempre"/"siembre"
+# are different words.
+_HOOK_WORD_SIMILARITY = 0.88
+_HOOK_FUZZY_WORD_MIN_CHARS = 5
 # Words of the transcript the quote may skip.
 _HOOK_SKIPPED_WORDS = 2
 _WORD_RE = re.compile(r"\w{4,}")
@@ -330,6 +338,8 @@ def _same_word(one: str, other: str) -> bool:
         return False
     if not (one.isalpha() and other.isalpha()):
         return False  # a different number is a different word
+    if one[0] != other[0]:
+        return False
     return SequenceMatcher(None, one, other, autojunk=False).ratio() >= _HOOK_WORD_SIMILARITY
 
 
@@ -345,20 +355,32 @@ def _in_order(quote: Sequence[str], spoken: Sequence[str]) -> int:
     return row[-1]
 
 
-def locate_quote(quote: Any, words: Sequence[Any], low: float, high: float) -> Tuple[Optional[int], str]:
+def locate_quote(
+    quote: Any, words: Sequence[Any], low: float, high: float,
+    search_low: Optional[float] = None, search_high: Optional[float] = None,
+) -> Tuple[Optional[int], str]:
     """
     Where a quote of the transcript starts: ``(index in words, "found")``,
-    or ``(None, "not_found")`` or ``(None, "ambiguous")``.
+    or ``(None, "not_found")``, ``(None, "ambiguous")`` or
+    ``(None, "out_of_window")``.
 
-    ``words`` is the timeline of ``clip_validation.word_timeline``; only the
-    words that start between ``low`` and ``high`` can open the quote. Case,
-    accents and punctuation do not count. The quote is found at a word that
-    matches its first word when at least ``HOOK_MATCH_MIN`` of its words
-    follow in order (the transcript may have up to two words the quote
-    skipped). Fewer than ``HOOK_QUOTE_MIN_WORDS`` words are never looked for.
-    The place with the best share wins; two places with the same best share
-    are ambiguous, and then nothing is found.
+    ``words`` is the timeline of ``clip_validation.word_timeline``; only a
+    word that starts between ``low`` and ``high`` (the window) can be given
+    back. Case, accents and punctuation do not count. The quote is found at
+    a word that matches its first word when at least ``HOOK_MATCH_MIN`` of
+    its words follow in order (the transcript may have up to two words the
+    quote skipped). Fewer than ``HOOK_QUOTE_MIN_WORDS`` words are never
+    looked for.
+
+    The quote is looked for between ``search_low`` and ``search_high``
+    (everything the model was shown; the window when not given), so a quote
+    the model took from further on is not mistaken for a weaker match near
+    the start. The place with the best share wins: two places with the same
+    best share are ambiguous, and a best place outside the window is
+    ``out_of_window``; in both cases nothing is found.
     """
+    search_low = low if search_low is None else min(low, search_low)
+    search_high = high if search_high is None else max(high, search_high)
     tokens = [token for token in (_token(part) for part in str(quote or "").split()) if token]
     tokens = tokens[:HOOK_QUOTE_MAX_WORDS]
     if len(tokens) < HOOK_QUOTE_MIN_WORDS:
@@ -367,9 +389,9 @@ def locate_quote(quote: Any, words: Sequence[Any], low: float, high: float) -> T
     best, places = 0.0, []
     for position, (index, token) in enumerate(spoken):
         start = words[index].start
-        if start < low - _EPSILON:
+        if start < search_low - _EPSILON:
             continue
-        if start > high + _EPSILON:
+        if start > search_high + _EPSILON:
             break
         if not _same_word(tokens[0], token):
             continue
@@ -385,16 +407,18 @@ def locate_quote(quote: Any, words: Sequence[Any], low: float, high: float) -> T
         return None, "not_found"
     if len(places) > 1:
         return None, "ambiguous"
+    if not low - _EPSILON <= words[places[0]].start <= high + _EPSILON:
+        return None, "out_of_window"
     return places[0], "found"
 
 
 HOOK_OUTCOMES = (
-    "moved", "unchanged", "no_opening", "not_better", "not_found", "ambiguous",
-    "rejected_boundary", "rejected_duration", "rejected_overlap",
+    "moved", "unchanged", "no_opening", "not_better", "not_found", "ambiguous", "out_of_window",
+    "rejected_boundary", "rejected_coverage", "rejected_duration", "rejected_overlap",
 )
 _REOPEN_OUTCOMES = {
-    "same": "unchanged", "boundary": "rejected_boundary", "duration": "rejected_duration",
-    "overlap": "rejected_overlap",
+    "same": "unchanged", "boundary": "rejected_boundary", "coverage": "rejected_coverage",
+    "duration": "rejected_duration", "overlap": "rejected_overlap",
 }
 
 
@@ -414,11 +438,12 @@ def apply_hooks(
 
     A start moves only when the opening scores MORE than the candidate's
     hook, the quote is found once between ``before_seconds`` before the start
-    and ``inside_seconds`` into the clip, and ``reopen_clip`` allows it: a
-    sentence start, the duration range of ``rules`` (the end only ever moves
-    forward), inside the video and without touching ANY other candidate, so
-    whatever is chosen afterwards cannot overlap. The best candidates by
-    rubric total move first.
+    and ``inside_seconds`` into the clip (and nowhere else in the candidate
+    as well or better), and ``reopen_clip`` allows it: a sentence start, at
+    least half of the clip as it was scored still in it, the duration range
+    of ``rules`` (the end only ever moves forward, and a little), inside the
+    video and without touching ANY other candidate, so whatever is chosen
+    afterwards cannot overlap. The best candidates by rubric total move first.
 
     The rubric of a moved candidate is the one of the clip it is now: its
     ``hook`` is the opening's score and reason, ``total`` is added up again,
@@ -446,9 +471,11 @@ def apply_hooks(
         if opening["score"] <= hook["score"]:
             stats["not_better"] += 1
             continue
+        low = clip.start - max(0.0, before_seconds)
         found, outcome = locate_quote(
-            opening["quote"], words,
-            clip.start - max(0.0, before_seconds), min(clip.end, clip.start + max(0.0, inside_seconds)),
+            opening["quote"], words, low, min(clip.end, clip.start + max(0.0, inside_seconds)),
+            # Everything the model read for this candidate: its BEFORE line and the whole clip.
+            search_low=low, search_high=clip.end,
         )
         if found is None:
             stats[outcome] += 1
@@ -650,7 +677,10 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
             if timeline:
                 reach = self._hook_seconds("AI_SELECTION_HOOK_BEFORE_SECONDS", HOOK_BEFORE_SECONDS)
                 before_texts = [text_between(segments, clip.start - reach, clip.start) for clip in candidates]
-            rubrics, openings = self._score(candidates, texts, selection_criteria, attempts, before_texts)
+            rubrics, openings = self._score(
+                candidates, texts, selection_criteria, attempts, before_texts,
+                self._hook_seconds("AI_SELECTION_HOOK_INSIDE_SECONDS", HOOK_INSIDE_SECONDS),
+            )
         except Exception as exc:
             # Only the task's deadline gets here (the calls catch the rest):
             # it carries every call made, billed or not.
@@ -708,14 +738,19 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
 
     @staticmethod
     def _hook_seconds(name: str, default: float) -> float:
-        """A window of the rubric's hook, in seconds: the setting, or ``default`` when it is not a usable number."""
+        """
+        A window of the rubric's hook, in seconds: the setting, at most
+        ``HOOK_WINDOW_MAX_SECONDS``, or ``default`` when it is not a usable number.
+        """
         from django.conf import settings
 
         try:
             value = float(getattr(settings, name, default))
         except (TypeError, ValueError):
             return default
-        return value if math.isfinite(value) and value >= 0 else default
+        if not math.isfinite(value) or value < 0:
+            return default
+        return min(value, HOOK_WINDOW_MAX_SECONDS)
 
     @staticmethod
     def candidate_target(wanted: int, video_duration: float, rules: ClipRules) -> int:
@@ -801,7 +836,7 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
     # -- rubric --------------------------------------------------------------
 
     def _score(
-        self, candidates, texts, selection_criteria, attempts, before_texts=None,
+        self, candidates, texts, selection_criteria, attempts, before_texts=None, inside_seconds=HOOK_INSIDE_SECONDS,
     ) -> Tuple[Dict[int, Dict[str, Any]], Dict[int, Dict[str, Any]]]:
         """
         The rubric of each candidate, by index, and (the rubric's hook, only
@@ -814,7 +849,9 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
         self._mode, self._candidate_count = "rubric", len(candidates)
         self._with_opening = before_texts is not None
         if self._with_opening:
-            messages = self._build_rubric_messages(candidates, texts, selection_criteria, before_texts)
+            messages = self._build_rubric_messages(
+                candidates, texts, selection_criteria, before_texts, inside_seconds,
+            )
         else:
             messages = self._build_rubric_messages(candidates, texts, selection_criteria)
         models = [(self._primary_model, "primary")]
@@ -878,6 +915,7 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
     def _build_rubric_messages(
         candidates: Sequence[ViralClip], texts: Sequence[str], selection_criteria: Optional[str],
         before_texts: Optional[Sequence[str]] = None,
+        inside_seconds: float = HOOK_INSIDE_SECONDS,
     ) -> List[Dict[str, str]]:
         """
         The rubric call. ``before_texts`` (the rubric's hook: what is said
@@ -910,8 +948,9 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
             opening_rule = (
                 "- 'opening' is the sentence the clip SHOULD OPEN ON to grab attention from its "
                 "first second: the strongest question, claim or provocation that begins a "
-                "sentence, in the candidate's first seconds or in its BEFORE line (what sets the "
-                "scene off). Its 'quote' is the first 5 to 12 words of that sentence, COPIED "
+                f"sentence, in the candidate's FIRST {inside_seconds:.0f} SECONDS or in its BEFORE line "
+                "(what sets the scene off). An opening further into the candidate is never used, "
+                "so never quote one. Its 'quote' is the first 5 to 12 words of that sentence, COPIED "
                 "VERBATIM and in the same order from the CANDIDATE or BEFORE text: never rewrite, "
                 "translate, summarize or invent words, and never give a time. Its 'score' is the "
                 "hook score (0 to 3, the same scale) the clip would get if it started exactly "
@@ -959,10 +998,7 @@ class TwoPassSelectionProvider(LiteLLMSelectionProvider):
             f'{opening_output}'
             '"topic": <string>}]}'
         )
-        # What is nearest to the clip is kept when a long window does not fit.
-        befores = (
-            [text[-_CANDIDATE_TEXT_MAX_CHARS:] for text in before_texts] if before_texts is not None else None
-        )
+        befores = list(before_texts) if before_texts is not None else None
         lines = "\n".join(
             (f"BEFORE {number}: {befores[number - 1] or '-'}\n" if befores is not None else "")
             + f"CANDIDATE {number} ({clip.end - clip.start:.0f} s): {text[:_CANDIDATE_TEXT_MAX_CHARS]}"

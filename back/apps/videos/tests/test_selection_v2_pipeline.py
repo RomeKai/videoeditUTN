@@ -810,8 +810,9 @@ class CompareHookTests(SelectionProject, TestCase):
         self.assertIn("00:28.5 00:56.2  27.7  90 C6", output)
         self.assertIn(
             "Gancho de la rúbrica (candidatos): 1 inicio(s) movido(s) · 0 ya abría(n) ahí · 0 sin un gancho mejor · "
-            "1 sin frase · 0 frase no encontrada · 0 frase ambigua · 0 sin borde de oración · "
-            "0 fuera de la duración · 0 pisaba otro clip", output,
+            "1 sin frase · 0 frase no encontrada · 0 frase ambigua · 0 frase fuera de la ventana · "
+            "0 sin borde de oración · 0 dejaba menos de la mitad del clip · 0 fuera de la duración · "
+            "0 pisaba otro clip", output,
         )
         self.assertIn("1. C6: inicio movido de 00:34.2 a 00:28.5 (gancho 1 → 3)", output)
         self.assertIn("antes: Motivo de hook", output)

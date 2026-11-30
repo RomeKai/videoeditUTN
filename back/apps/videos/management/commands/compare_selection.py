@@ -327,7 +327,9 @@ class Command(BaseCommand):
             f"{stats.get('moved', 0)} inicio(s) movido(s) · {stats.get('unchanged', 0)} ya abría(n) ahí · "
             f"{stats.get('not_better', 0)} sin un gancho mejor · {stats.get('no_opening', 0)} sin frase · "
             f"{stats.get('not_found', 0)} frase no encontrada · {stats.get('ambiguous', 0)} frase ambigua · "
+            f"{stats.get('out_of_window', 0)} frase fuera de la ventana · "
             f"{stats.get('rejected_boundary', 0)} sin borde de oración · "
+            f"{stats.get('rejected_coverage', 0)} dejaba menos de la mitad del clip · "
             f"{stats.get('rejected_duration', 0)} fuera de la duración · "
             f"{stats.get('rejected_overlap', 0)} pisaba otro clip"
         )

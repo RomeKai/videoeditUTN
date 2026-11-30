@@ -369,7 +369,7 @@ AI_CLIP_SENTENCE_SNAP_SECONDS = env.float('AI_CLIP_SENTENCE_SNAP_SECONDS', defau
 # Try it without turning it on: `manage.py compare_selection <id> --hook`.
 AI_SELECTION_HOOK_ENABLED = env.bool('AI_SELECTION_HOOK_ENABLED', default=False)
 # Where the quoted opening is looked for: up to this many seconds before the clip's start (what
-# sets the scene off) and up to this many seconds into the clip.
+# sets the scene off) and up to this many seconds into the clip. 30 at most: more is read as 30.
 AI_SELECTION_HOOK_BEFORE_SECONDS = env.float('AI_SELECTION_HOOK_BEFORE_SECONDS', default=15.0)
 AI_SELECTION_HOOK_INSIDE_SECONDS = env.float('AI_SELECTION_HOOK_INSIDE_SECONDS', default=15.0)
 AI_DEFAULT_TRANSCRIPTION_MODEL = env('AI_DEFAULT_TRANSCRIPTION_MODEL', default='whisper-large-v3-turbo')
