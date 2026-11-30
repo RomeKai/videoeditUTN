@@ -58,6 +58,13 @@ CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
 # --- ETAPA 3: WORKER (Pesada - IA) ---
 FROM base as worker
 # Ya tiene todo lo de base instalado
+# OCR local para el layout «Zoom guiado» (apps/videos/services/guided_zoom): Tesseract con
+# español e inglés. Solo el worker lee la pantalla; suma unos 30 MB a su imagen.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    tesseract-ocr \
+    tesseract-ocr-spa \
+    tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/*
 # Copiamos el código
 COPY . /app
 

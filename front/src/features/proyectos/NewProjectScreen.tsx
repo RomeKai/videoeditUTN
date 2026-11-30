@@ -24,6 +24,7 @@ import { checkFile, checkMedia, extensionsLabel, readMedia } from './media';
 import {
   DEFAULT_CONFIG,
   PRESETS,
+  allowedLayout,
   buildCreateBody,
   buildPromptBody,
   configFromProject,
@@ -264,15 +265,17 @@ export function NewProjectScreen() {
   const defaultKit = brandKits.find((item) => item.is_default) ?? null;
   const kit = config.brand_kit === undefined ? defaultKit : (brandKits.find((item) => item.id === config.brand_kit) ?? null);
   const seoAllowed = plan ? plan.has_seo_optimization : true;
+  const guidedZoomEnabled = pricing?.guided_zoom_enabled === true;
   const effective = useMemo<ProjectConfig>(
     () => ({
       ...config,
+      render_layout: allowedLayout(config.render_layout, guidedZoomEnabled),
       project_type: singleBlock ? 'repurpose' : config.project_type,
       render_resolution: isLink || !planAllowsResolution(plan, config.render_resolution) ? '720p' : config.render_resolution,
       use_seo: seoAllowed && config.use_seo,
       brand_kit: kit?.id ?? null,
     }),
-    [config, singleBlock, isLink, plan, seoAllowed, kit],
+    [config, singleBlock, isLink, plan, seoAllowed, kit, guidedZoomEnabled],
   );
   const single = effective.project_type === 'single_edit';
 
@@ -789,6 +792,7 @@ export function NewProjectScreen() {
                 plans={plans}
                 seoCost={seoCost}
                 seoMarked={marked === 'seo'}
+                guidedZoomEnabled={guidedZoomEnabled}
               />
             </>
           )}

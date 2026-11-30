@@ -118,6 +118,8 @@ export function seedPlans(): Plan[] {
 export const MOCK_SETTINGS = {
   /** AI_SELECTION_V2_ENABLED: off by default, as in the backend. On, the creation reads `clip_length` and the selection scores its clips with the rubric. */
   clipLengthEnabled: false,
+  /** AI_GUIDED_ZOOM_ENABLED: off by default, as in the backend. */
+  guidedZoomEnabled: false,
 };
 
 /** Values of PricingEngine and of the upload limits (see contracts/billing.ts · Pricing). */
@@ -135,6 +137,9 @@ export const PRICING = {
   selection_criteria_max_chars: 300,
   prompt_max_chars: 1000,
 } as const;
+
+/** DRF's 400 on `render_layout` while AI_GUIDED_ZOOM_ENABLED is off (serializers.py · GUIDED_ZOOM_DISABLED). */
+export const GUIDED_ZOOM_DISABLED = 'El zoom guiado todavía no está disponible. Elegí otro layout.';
 
 export const TOKEN_PACKAGES = {
   packages: [

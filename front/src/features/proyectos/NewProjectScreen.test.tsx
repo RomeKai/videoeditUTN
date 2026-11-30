@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { server } from '@/api/mocks/server';
-import { USER_IDS } from '@/api/mocks/seed';
+import { MOCK_SETTINGS, USER_IDS } from '@/api/mocks/seed';
 import { loadDb } from '@/api/mocks/state';
 import { NewProjectScreen } from './NewProjectScreen';
 import { DEFAULT_CONFIG, saveLastConfig } from './new-project-config';
@@ -11,7 +11,10 @@ import { allowSlowScreens, renderScreen, startScenario } from '@/testing';
 allowSlowScreens();
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
-afterEach(() => server.resetHandlers());
+afterEach(() => {
+  server.resetHandlers();
+  MOCK_SETTINGS.guidedZoomEnabled = false;
+});
 afterAll(() => server.close());
 
 const video = (name: string, type = 'video/mp4') => new File(['x'.repeat(64)], name, { type });
@@ -207,6 +210,27 @@ describe('C1 · Nuevo proyecto', () => {
       await user.selectOptions(kit, name);
       expect(within(side).getByTestId('cost-total')).toHaveTextContent('1.944');
     }
+  });
+
+  it('layout: «Zoom guiado (IA)» no se ofrece si el backend no lo tiene habilitado', async () => {
+    const user = await open('estudio-norte');
+    await user.click(screen.getByRole('button', { name: /^Estilo/ }));
+
+    expect(screen.getByRole('radio', { name: 'Trending' })).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Zoom guiado (IA)' })).not.toBeInTheDocument();
+  });
+
+  it('layout: con el backend habilitado, «Zoom guiado (IA)» se puede elegir, sin opciones avanzadas', async () => {
+    MOCK_SETTINGS.guidedZoomEnabled = true;
+    const user = await open('estudio-norte');
+    await user.click(screen.getByRole('button', { name: /^Estilo/ }));
+
+    const option = screen.getByRole('radio', { name: 'Zoom guiado (IA)' });
+    expect(option).not.toBeChecked(); // never the default
+    await user.click(option);
+    expect(option).toBeChecked();
+    expect(screen.getByText(/El encuadre va al texto en pantalla que se nombra/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Avanzado/ })).not.toBeInTheDocument();
   });
 
   it('layout: el bloque Avanzado aparece solo con Dividido o Versus', async () => {

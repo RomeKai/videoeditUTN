@@ -84,6 +84,11 @@ class RenderEngine:
             cam_sel_pos = getattr(project, 'camera_selection_position', 'center')
             manual_coords = { 'x': project.manual_camera_x, 'y': project.manual_camera_y, 'zoom': project.manual_camera_zoom }
             layout_strategy = get_layout_strategy(project.render_layout, target_w, target_h, use_facetracking=use_facetracking, gameplay_pos=gp_pos, camera_selection_pos=cam_sel_pos, manual_camera_coords=manual_coords, editing_style=getattr(project, 'editing_style', None), static=static, layout_options=project.layout_options())
+            if hasattr(layout_strategy, 'set_spoken_words'):
+                # «Zoom guiado» (services/guided_zoom): the frame follows the words of the clip.
+                layout_strategy.set_spoken_words(RenderEngine._slice_segments(
+                    project.transcript_data or [], clip_obj.start_time, clip_obj.end_time,
+                ))
             video_layout_processed = layout_strategy.apply(original_clip)
 
             # 3. Subtitles, then the logo of the project's brand kit over them

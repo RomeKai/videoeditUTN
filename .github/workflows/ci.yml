@@ -81,7 +81,10 @@ jobs:
             libegl1 \
             libgles2 \
             libglib2.0-0 \
-            libmagic1
+            libmagic1 \
+            tesseract-ocr \
+            tesseract-ocr-spa \
+            tesseract-ocr-eng
 
       - name: Install Python dependencies
         # Normally about a minute: a stalled download fails here instead of
