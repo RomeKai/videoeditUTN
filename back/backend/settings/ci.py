@@ -69,6 +69,12 @@ CACHES = {
     },
 }
 
+# The tests never sleep for a provider's rate limit: a 429 fails the check at
+# once, as before the wait existed. The tests of the wait turn it on with a
+# fake clock (apps/videos/tests/test_moderation_rate_limit.py).
+MODERATION_RATE_LIMIT_MAX_WAIT_SECONDS = 0
+MODERATION_MAX_RPM = 0
+
 CELERY_TASK_ALWAYS_EAGER = True
 CELERY_TASK_EAGER_PROPAGATES = True
 CELERY_BROKER_URL = "memory://"

@@ -171,7 +171,11 @@ class RenderOutdatedTests(CapturedTaskFailures, ClipActionsHarness, APITestCase)
         self.assertEqual(self.flags(self.detail(project)), (False, [False]))
 
     def test_a_kit_alone_is_never_a_render_also_over_an_outdated_style(self):
-        """Review of #219: it reserved 15 tokens for a kit that no render applies. A rerender without a body applies the style."""
+        """
+        Review of #219: it reserved 15 tokens for a kit that changed no video. A kit without a
+        logo over a video without subtitles still changes none (test_brand_kit_render.py has
+        the kits that do). A rerender without a body applies the style.
+        """
         project, clip = self.whole_video()
         kit = BrandKit.objects.create(workspace=self.workspace, user=self.user, name="Marca")
         self.patch_project(project, {"render_layout": "blurred"})
@@ -267,5 +271,7 @@ class RenderRecordsItsStyleTests(ClaimHarness, TestCase):
         self.assertEqual(clip.status, VideoClip.Status.COMPLETED)
         self.assertEqual(clip.rendered_style, project.render_style())
         self.assertEqual((clip.rendered_style["render_layout"], clip.rendered_style["subtitle_color"]), ("blurred", "#ABCDEF"))
-        self.assertEqual(set(clip.rendered_style), set(VideoProject.RENDER_STYLE_FIELDS))
+        self.assertEqual(
+            set(clip.rendered_style), {*VideoProject.RENDER_STYLE_FIELDS, *VideoProject.KIT_STYLE_FIELDS},
+        )
         self.assertFalse(clip.style_outdated(project.render_style()))

@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import type { Project } from '@/api/contracts/projects';
 import { useBrandKits, useSetProjectBrandKit } from '@/api/hooks';
-import { BRAND_KIT_FREE, BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
+import { BRAND_KIT_FREE, BRAND_KIT_APPLIES } from '@/lib/brand-kit';
 import { errorMessage } from '@/lib/error-messages';
 import { Button, Dialog, Field, Select, useToast } from '@/ui';
 
@@ -37,7 +37,7 @@ export function ProjectBrandKitDialog({ project, onClose }: ProjectBrandKitDialo
     }
     save.mutate(next, {
       onSuccess: () => {
-        toast.success(next ? 'Brand kit guardado. No se cobró nada.' : 'El proyecto quedó sin brand kit.');
+        toast.success(next ? 'Brand kit guardado. No se cobró nada: los clips lo toman cuando los volvés a renderizar.' : 'El proyecto quedó sin brand kit. Los clips lo pierden cuando los volvés a renderizar.');
         onClose();
       },
     });
@@ -62,7 +62,7 @@ export function ProjectBrandKitDialog({ project, onClose }: ProjectBrandKitDialo
       }
     >
       <form id="project-brand-kit" onSubmit={submit} noValidate>
-        <Field label="Brand kit" hint={BRAND_KIT_NOT_APPLIED} error={save.isError ? errorMessage(save.error, 'No pudimos guardar el brand kit.') : undefined}>
+        <Field label="Brand kit" hint={BRAND_KIT_APPLIES} error={save.isError ? errorMessage(save.error, 'No pudimos guardar el brand kit.') : undefined}>
           <Select value={choice} onChange={(event) => setChoice(event.target.value)} options={[...options, { value: '', label: 'Sin brand kit' }]} data-autofocus />
         </Field>
       </form>

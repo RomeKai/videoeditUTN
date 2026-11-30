@@ -6,7 +6,7 @@ import { useState } from 'react';
 import type { BrandKit } from '@/api/contracts/brandkits';
 import { useBrandKits, useDeleteBrandKit, useDuplicateBrandKit, useSetDefaultBrandKit } from '@/api/hooks';
 import { ConfirmDialog } from '@/dialogs';
-import { BRAND_KIT_NOT_APPLIED } from '@/lib/brand-kit';
+import { BRAND_KIT_APPLIES } from '@/lib/brand-kit';
 import { errorMessage } from '@/lib/error-messages';
 import { LoadError } from '@/shell/LoadError';
 import { usePermissions } from '@/shell/session';
@@ -147,7 +147,7 @@ function EmptyKits() {
           Creá tu brand kit con los colores, las fuentes y el logo de tu marca
         </h2>
         <p className="t-body muted">
-          Lo armás una vez y viene elegido en cada proyecto nuevo. {BRAND_KIT_NOT_APPLIED} Tus clips salen con el estilo de subtítulos que elijas en cada proyecto.
+          Lo armás una vez y viene elegido en cada proyecto nuevo. {BRAND_KIT_APPLIES} Si en un proyecto elegís un color de subtítulos, ese color gana.
         </p>
         <div className={styles.emptyAction}>
           <Button variant="primary" iconLeft="plus" href="/brand-kits/nuevo" {...gate('brandkit.manage')}>
@@ -256,7 +256,7 @@ export function BrandKitsScreen() {
       <PageHead title="Brand kits" description={<span className={styles.intro}>{INTRO}</span>} />
       {list && list.length > 0 ? (
         <Banner tone="info" live="off" className={styles.notApplied}>
-          {BRAND_KIT_NOT_APPLIED}
+          {BRAND_KIT_APPLIES}
         </Banner>
       ) : null}
       {kits.isError ? <LoadError error={kits.error} onRetry={() => void kits.refetch()} /> : null}

@@ -152,6 +152,10 @@ fue configurada ni verificada dentro de este alcance autorizado.
    - sin publicación de imágenes;
    - sin jobs de deployment.
 
+### Estado actual (2026-11-29)
+
+El workflow está en `dev` y corre en cada PR: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml). Desde que se escribió este ADR sumó un tercer job, `frontend` (`npm ci`, lint, typecheck, tests unitarios, build y el smoke de Playwright en `front/`), y `Required CI` depende de los tres: `quality`, `docker-build` y `frontend`. El ADR sigue `proposed` por lo mismo que arriba: en este documento no consta que branch protection exija `Required CI`. El deploy sigue fuera de alcance ([ADR-006](006-deployment-strategy.md#estado-actual-2026-11-29)).
+
 ### Alcance explícitamente excluido
 
 Este ADR no decide ni implementa:

@@ -45,6 +45,58 @@ test.describe('Proyecto', () => {
     expectClean(problems, 'Clips');
   });
 
+  test('una tarjeta de clip: el tooltip y el menú «…» se ven enteros, fuera de la miniatura, y «Borrar» se puede elegir', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await open(page, 'estudio-norte', `${READY}/clips`);
+    /** The whole box is on screen and nothing clips it: every corner answers to the element itself. */
+    const whole = (selector: string) =>
+      page.locator(selector).evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const inside = r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight;
+        (el as HTMLElement).style.pointerEvents = 'auto';
+        const corners = [
+          [r.left + 10, r.top + 10],
+          [r.right - 10, r.top + 10],
+          [r.left + 10, r.bottom - 10],
+          [r.right - 10, r.bottom - 10],
+        ].every(([x, y]) => {
+          const hit = document.elementFromPoint(x ?? 0, y ?? 0);
+          return hit !== null && (hit === el || el.contains(hit));
+        });
+        return inside && corners;
+      });
+    // First column and last column (the right edge of the grid).
+    for (const card of [page.getByRole('listitem').first(), page.getByRole('listitem').last()]) {
+      await card.hover();
+      await card.getByRole('link', { name: /^Editar «/ }).hover();
+      await expect(page.getByRole('tooltip')).toBeVisible();
+      expect(await whole('[role="tooltip"]')).toBe(true);
+      await card.getByRole('button', { name: /^Más acciones de «/ }).click();
+      const menu = page.getByRole('menu');
+      await expect(menu.getByRole('menuitem').first()).toBeFocused();
+      expect(await whole('[role="menu"]')).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+      await expect(card.getByRole('button', { name: /^Más acciones de «/ })).toBeFocused();
+      await page.mouse.move(2, 2);
+    }
+    const card = page.getByRole('listitem').last();
+    await card.hover();
+    await card.getByRole('button', { name: /^Más acciones de «/ }).click();
+    // With the menu open, the tooltips of the same tray do not cover it.
+    await card.getByRole('link', { name: /^Editar «/ }).hover();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await expect(page.getByRole('tooltip')).toBeHidden();
+    // Outside click closes it…
+    await page.getByRole('heading', { level: 1 }).click();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    // …and «Borrar» is reachable with the pointer.
+    await card.hover();
+    await card.getByRole('button', { name: /^Más acciones de «/ }).click();
+    await page.getByRole('menuitem', { name: 'Borrar' }).click();
+    await expect(page.getByRole('heading', { name: /^¿Borrar «/ })).toBeVisible();
+  });
+
   test('una tarjeta de clip: descargar y abrir el editor', async ({ page }) => {
     await open(page, 'estudio-norte', `${READY}/clips`);
     const card = page.getByRole('listitem').first();
@@ -88,7 +140,8 @@ test.describe('Proyecto', () => {
     await expect(page.getByRole('button', { name: 'Descargar' })).toBeVisible();
     await page.getByRole('button', { name: /Volver a renderizar con otro estilo/ }).click();
     const style = page.getByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
-    await style.getByLabel('Estilo').selectOption('hormozi');
+    await style.getByLabel('Estilo de edición').selectOption('hormozi');
+    await style.getByRole('group', { name: 'Formato de salida' }).getByRole('button', { name: '1:1 Cuadrado' }).click();
     await style.getByRole('button', { name: 'Ver el costo' }).click();
     const cost = page.getByRole('dialog', { name: 'Volver a renderizar' });
     await expect(cost.getByText('Saldo después')).toBeVisible();
@@ -100,17 +153,17 @@ test.describe('Proyecto', () => {
     expectClean(problems, 'Resultado');
   });
 
-  test('video completo: cambiar el brand kit es gratis, sin el diálogo de costo ni un render', async ({ page }) => {
+  test('video completo: guardar otro brand kit es gratis, sin el diálogo de costo ni un render', async ({ page }) => {
     const problems = watch(page);
     await open(page, 'estudio-norte', `${SINGLE}/resultado`);
     const details = page.getByRole('region', { name: 'Detalles' });
-    await expect(details.getByText('Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips.')).toBeVisible();
+    await expect(details.getByText('El brand kit aplica la fuente, los colores de los subtítulos y el logo a los clips. La intro y el outro todavía no.')).toBeVisible();
     await details.getByRole('button', { name: 'Cambiar el brand kit' }).click();
     const dialog = page.getByRole('dialog', { name: 'Cambiar el brand kit' });
-    await expect(dialog.getByText('Cambiarlo es gratis: no se vuelve a renderizar nada.')).toBeVisible();
+    await expect(dialog.getByText(/^Guardarlo es gratis\. Cambiar el brand kit cambia el video/)).toBeVisible();
     await dialog.getByLabel('Brand kit').selectOption({ label: 'Gaming nocturno' });
     await dialog.getByRole('button', { name: 'Guardar' }).click();
-    await expect(page.getByText('Brand kit guardado. No se cobró nada.')).toBeVisible();
+    await expect(page.getByText('Brand kit guardado. No se cobró nada: los clips lo toman cuando los volvés a renderizar.')).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(details.getByRole('link', { name: 'Gaming nocturno' })).toBeVisible();
     // Nothing renders: the video stays as it was, ready to download.

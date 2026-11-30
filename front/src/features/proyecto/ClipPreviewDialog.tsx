@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type CSSProperties } from 'react';
 import type { Clip, Project } from '@/api/contracts/projects';
 import { ApiError } from '@/api/errors';
 import { useClipPreview, useRequestClipPreview } from '@/api/hooks';
@@ -10,6 +10,7 @@ import { LoadError } from '@/shell/LoadError';
 import { usePlan } from '@/shell/session';
 import { Banner, Button, Dialog, Spinner, VideoPlayer, VideoThumb } from '@/ui';
 import styles from './ClipsScreen.module.css';
+import watch from './ClipWatchDialog.module.css';
 import { clipDuration } from './model';
 import shell from './ProjectShell.module.css';
 
@@ -45,6 +46,7 @@ function PreviewBody({ clip, project }: { clip: Clip; project: ClipPreviewDialog
   );
 
   let stage;
+  let playing = false;
   if (current.isError && !preview) {
     stage = <LoadError error={current.error} onRetry={() => void current.refetch()} fullPageForMissing={false} />;
   } else if (request.isError && (!preview || preview.status === 'failed')) {
@@ -60,8 +62,10 @@ function PreviewBody({ clip, project }: { clip: Clip; project: ClipPreviewDialog
       </Banner>
     );
   } else if (preview?.status === 'ready' && preview.url) {
+    // Big, like a rendered clip (ClipWatchDialog); the texts under it take more of the dialog than there.
+    playing = true;
     stage = (
-      <div className={styles.previewStage}>
+      <div style={{ '--player-chrome': '330px' } as CSSProperties}>
         <VideoPlayer
           src={preview.url}
           seed={clip.id}
@@ -69,6 +73,8 @@ function PreviewBody({ clip, project }: { clip: Clip; project: ClipPreviewDialog
           duration={clipDuration(clip)}
           captionColor={project.add_subtitles ? project.subtitle_color : undefined}
           label={`Vista previa: ${clip.title}`}
+          size="large"
+          fullscreen
         />
       </div>
     );
@@ -88,14 +94,15 @@ function PreviewBody({ clip, project }: { clip: Clip; project: ClipPreviewDialog
   const simplified = preview?.simplified;
   return (
     <>
-      {stage}
-      <p className="t-small muted num">
+      {/* Without a video to size it, the dialog keeps the width of a message. */}
+      {playing ? stage : <div className={watch.narrow}>{stage}</div>}
+      <p className={`t-small muted num ${watch.note}`}>
         Es gratis y no reserva tokens. Sale en {simplified?.height ?? 360}p
         {simplified && !simplified.face_tracking ? ', sin seguimiento de caras' : ''}
         {simplified && !simplified.silence_removal ? ' y sin quitar silencios' : ''}: el render final se ve mejor.
       </p>
       {plan?.has_watermark ? (
-        <p className="t-small muted">
+        <p className={`t-small muted ${watch.note}`}>
           Tu plan agrega marca de agua.{' '}
           <Link className={shell.link} href="/uso/planes">
             Ver planes
@@ -113,6 +120,7 @@ export function ClipPreviewDialog({ clip, project, onClose }: ClipPreviewDialogP
       open={clip !== null}
       onClose={onClose}
       title="Vista previa"
+      size="fit"
       description={clip?.title}
       footer={
         <Button variant="primary" onClick={onClose} data-autofocus>

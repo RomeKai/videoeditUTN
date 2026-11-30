@@ -1,7 +1,7 @@
 # Runbook: la demo del producto
 
 > **Para:** quien presenta y quien prepara la máquina.
-> **Verificado:** 2026-11-28 (ensayos 5 y 6, sin Docker), en una máquina de 4 vCPU y 15 GB. Qué se probó y qué no está en [la última sección](#qué-se-verificó-y-qué-no).
+> **Verificado:** 2026-11-28 (ensayos 5 y 6, sin Docker), en una máquina de 4 vCPU y 15 GB. En Docker, entera, corre desde el 2026-11-29 en [la demo en la nube](demo-en-la-nube.md). Qué se probó y qué no está en [la última sección](#qué-se-verificó-y-qué-no).
 > **Si tenés dos minutos:** leé [la lista corta](#5-antes-de-la-presentación), [los consejos para presentar](#consejos-para-presentar) y [si algo falla](#6-si-algo-falla).
 > **Qué levanta:** Postgres, Valkey, la API de Django, un worker y un beat de Celery, la web en modo híbrido y un proxy. Todo queda en **http://localhost:8080**.
 
@@ -22,6 +22,7 @@ No es producción: usa `runserver`, `DEBUG=True`, una cuenta de contraseña cono
 | `GEMINI_API_KEY` | Elegir los clips, leer el prompt («Crear con IA») y el texto de las publicaciones | Sí, para procesar un video en vivo |
 | `GROQ_API_KEY` | Transcripción remota | Solo con `AI_CORE_V2_ENABLED=True` |
 | `AI_CORE_V2_ENABLED` | `True`: transcribe Groq, en segundos. `False` (como viene): Whisper local en CPU, lento | A decidir (ver [pendientes](#7-pendientes-del-equipo-antes-del-lunes)) |
+| `MODERATION_MAX_RPM` | Tope de pedidos de moderación por minuto. Sin la línea (como viene), sin tope | Solo si la key de OpenAI es del plan gratis: `3` ([por qué](demo-en-la-nube.md#si-la-key-de-openai-es-del-plan-gratis)) |
 | `MAINTENANCE_MODE` | Dejalo en `False`. En `True` la web muestra «Estamos en mantenimiento» y nada más (ver [si algo falla](#6-si-algo-falla)) | — |
 | `USE_R2` | Dejalo en `False`: los archivos van a `back/media` y los sirve el proxy | — |
 | `AYRSHARE_API_KEY`, `AYRSHARE_BASE_URL`, `MEDIA_PUBLIC_BASE_URL`, `STRIPE_*`, `XAI_API_KEY` | No se usan en la demo local: las redes y publicar son mocks, y el pago es el checkout de prueba. En la [demo en la nube](demo-en-la-nube.md#redes-y-publicar-de-verdad), el instalador puede dejar Redes y Publicar reales con tu `AYRSHARE_API_KEY` | No |
@@ -39,7 +40,7 @@ demo ps                               # web tiene que quedar "healthy"
 demo exec web python manage.py seed_demo --with-projects
 ```
 
-Las migraciones no hay que correrlas a mano: `web` las aplica cada vez que arranca (`docker-compose.demo.yml`). Si `web` no llega a «healthy», miralas en `demo logs web`.
+Las migraciones no hay que correrlas a mano: `web` las aplica cada vez que arranca (`docker-compose.demo.yml`). `worker` y `beat` esperan a que `web` esté «healthy». Si `web` no llega (queda «unhealthy» o «Restarting»), el motivo está al final de `demo logs web --tail 50`: casi siempre es un valor mal escrito en `back/.env`. Las causas, una por una, están en [la demo en la nube](demo-en-la-nube.md#si-web-queda-unhealthy-o-reiniciándose) y valen igual acá.
 
 `seed_demo` imprime el usuario y la contraseña al final:
 
@@ -96,8 +97,8 @@ Dos cosas para tener presentes:
 2. **Nuevo proyecto**: subí el archivo de prueba, elegí formato y subtítulos, y creá. Mostrá el proyecto en «Procesando».
 3. Mientras procesa, abrí el proyecto **listo para revisar** que dejaste preparado.
 4. **Revisión**: el video, la transcripción y los clips sugeridos. Elegí dos y tocá «Renderizar». Es el render de verdad.
-5. **Clips**: aparecen en «Listo» cuando terminan. Descargá uno y abrilo.
-6. **Brand kits**: abrí «Kit de la demo» y cambiá un color. Queda guardado en el backend. **No prometas el logo ni los colores en los clips**: hoy el kit se guarda con el proyecto, pero ningún render lo aplica, y la pantalla lo dice («Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips.»). Los clips del paso 5 salen sin él. Si preguntan, cambiar el kit de un proyecto es gratis y no vuelve a renderizar nada; aplicarlo en el render es lo que sigue.
+5. **Clips**: aparecen en «Listo» cuando terminan. Descargá uno y abrilo. Mientras el proyecto renderiza, el encabezado tiene «Detener render»: saca de la cola los clips que todavía no empezaron y devuelve sus tokens; los que ya se están renderizando terminan y se cobran. No hace falta mostrarlo, pero sirve si mandaste a renderizar de más.
+6. **Brand kits**: abrí «Kit de la demo» y cambiá un color; subile una fuente (`.ttf` u `.otf`) y un logo PNG con transparencia si querés mostrarlo. Queda guardado en el backend. **El render aplica lo básico del kit**: la fuente y los colores en los subtítulos (el de texto, si el proyecto dejó el amarillo por defecto; el de fondo, como contorno) y el logo chico arriba a la derecha. **No prometas la intro ni el outro**: se guardan y todavía no se aplican, y la pantalla lo dice («El brand kit aplica la fuente, los colores de los subtítulos y el logo a los clips. La intro y el outro todavía no.»). Los clips ya renderizados no cambian solos: para verlo, renderizá un proyecto con el kit («Renderizar todo de nuevo» en uno que ya terminó; cuesta lo de cualquier render). «Kit de la demo» viene sin fuente ni logo: tal como se siembra solo cambia el color del texto (blanco) y el contorno de los subtítulos. Guardar otro kit en un proyecto es gratis. Lo que se puede subir: la fuente, hasta 5 MB; el logo, una imagen de hasta 2 MB, 4096 px de lado y 16 megapíxeles; la intro y el outro, hasta 50 MB cada uno. Un archivo más pesado, o un logo que no es una imagen, se rechaza al guardar.
 7. **Publicar** un clip: en Clips, abrí «Publicar», elegí la red que dejaste conectada, revisá el texto y tocá «Publicar». Después andá a **Publicaciones** (barra superior): ahí está, con el título, el proyecto, la duración y la miniatura del clip real. Decilo: en esta demo la publicación es simulada. **No vuelvas a Clips para mostrarla**: Clips cuenta solo las publicaciones del backend, y ahí el clip sigue «Listo» con «Publicados 0 · Programados 0».
 8. **Comprar tokens**: en Uso → Comprar tokens elegí un paquete (por ejemplo 1.000 tokens) y tocá «Ir al pago». Se abre el checkout de prueba: tocá «Pagar». Vuelve a Uso con «Compra acreditada» y el saldo de la barra sube en esos tokens; en Movimientos aparece la compra. Decilo: el pago es simulado, nadie cobra. Con «Simular pago rechazado» se ve el aviso de pago rechazado y el saldo no cambia.
 9. **Planes**: pasar a otro plan pago también pasa por el checkout de prueba y, al aprobar, se aplica al momento. Pasar a Gratis queda para el fin del período (con Pro de cortesía no hay período, así que se aplica al momento: mejor no mostrarlo, o correr `seed_demo` después para volver a Pro).
@@ -169,7 +170,9 @@ Primero mirá qué dice la pantalla. Cada falla se ve distinta:
 | **«Sin conexión. Reintentando…»**, un banner arriba | El navegador se quedó sin red | Se va solo cuando vuelve |
 | **«Tu sesión venció»**, un diálogo sobre la pantalla | La sesión se cortó: la web quedó abierta más de 3 días sin usarse, o `seed_demo` tuvo que reponer la contraseña porque alguien la cambió (eso cierra las sesiones de la cuenta) | Escribí la contraseña ahí mismo: la pantalla de atrás no se pierde. Si iniciás sesión en otra pestaña con la misma cuenta, el diálogo se cierra solo |
 | Un proyecto queda en **error** | Falló un proveedor de IA (key vencida, sin cuota, sin internet), o el video no tiene voz («No encontramos voz en el video») | Los tokens vuelven solos. Seguí con el proyecto preparado |
-| Un proyecto no sale de **«Procesando»**, o un clip de **«Renderizando»** | Se cayó el worker | Ver abajo |
+| **«El logo de este brand kit no se puede usar: subilo de nuevo…»** (o la fuente), en el editor del kit y junto al kit del proyecto | Un render encontró que ese archivo no se puede dibujar (no es una imagen o una fuente, o el logo mide más de 4096 px de lado) y lo marcó en el kit. Los clips salen sin él y no quedan como desactualizados | **La marca solo se va subiendo el archivo de nuevo** (o quitándolo) en el kit; después, «Renderizar todo de nuevo». Si el archivo está bien y el clip igual salió sin logo, no es esto: fue un tropiezo de ese render (`render.kit_logo_unavailable` en el log del worker) y alcanza con renderizar de nuevo |
+| Un proyecto no sale de **«Procesando»**, o un clip de **«Renderizando»** | Se cayó el worker, o la máquina se reinició con esa tarea en curso | Ver [abajo](#si-se-cae-el-worker) |
+| **«Detener render»** está deshabilitado | No queda ningún clip en cola (los que hay ya se están renderizando), o es el primer render de un video completo, que no se detiene. El botón dice cuál | Esperá a que terminen |
 | Comprar dice **«Los pagos todavía no están habilitados»** | `back/.env` tiene `PAYMENTS_PROVIDER` vacío | Sacá esa línea y `demo up -d --force-recreate web worker beat` |
 | La web abre pero Redes y Publicar no andan | Se abrió con otra dirección: los mocks no arrancan fuera de `localhost` | Volvé a `http://localhost:8080` |
 | Un clic a otra pantalla **no hace nada** | La máquina está cargada | Tocá de nuevo |
@@ -190,10 +193,12 @@ Otros riesgos:
 | **Cambiaste `back/.env`** | `demo up -d --force-recreate web worker beat`. Lo que cambia en `docker-compose.demo.yml` para `front` pide `--build`. El proxy encuentra solo a los contenedores recreados, en unos segundos |
 | **El puerto 8080 está ocupado** | `DEMO_PORT=9090 demo up -d --build`. La URL pública sale de `DEMO_PORT` y queda fija en el build de `front`: por eso el `--build`. Usá el mismo valor en cada comando `demo` (o ponelo en un `.env` en la raíz del repo) |
 
-**Si se cae el worker** (un proyecto no sale de «Procesando» o los clips no salen de «Renderizando»):
+### Si se cae el worker
+
+Un proyecto no sale de «Procesando» o los clips no salen de «Renderizando». Pasa lo mismo si la máquina se reinicia con una tarea en curso.
 
 1. `demo ps` y `demo logs worker --tail 50`. Si el contenedor murió, Docker lo levanta solo (`restart: on-failure`); si no, `demo restart worker`.
-2. **No esperes la tarea que estaba corriendo.** Celery la vuelve a entregar recién a las 4 horas (`CELERY_VISIBILITY_TIMEOUT`), y `recover_stuck_renders` actúa después de más de tres horas. Lo que estaba en cola sin empezar sí corre apenas vuelve el worker.
+2. **No esperes la tarea que estaba corriendo.** Lo que estaba en cola sin empezar sí corre apenas vuelve el worker. Lo que estaba en curso lo recupera `beat`, que corre `recover_stuck_renders` cada 15 minutos, pero con plazos largos a propósito: una ingesta (el «Procesando») vuelve a la cola cuando lleva **30 minutos** sin novedades; un render, cuando el proyecto lleva **3 horas y 20 minutos** sin que empiece un clip (`RENDER_STUCK_AFTER_SECONDS`: antes no se puede saber si sigue vivo). Celery, por su lado, vuelve a entregar la tarea a las 4 horas (`CELERY_VISIBILITY_TIMEOUT`). Para ver qué encontró, sin tocar nada: `demo exec web python manage.py recover_stuck_renders`. «Detener render» no destraba un clip que quedó «Renderizando»: solo saca los que están en cola.
 3. Seguí con el proyecto que dejaste preparado, o con los `[DEMO]`.
 4. Para el video en vivo, **creá el proyecto de nuevo**. La web todavía no tiene el botón para retomar un proyecto en error (el endpoint `projects/:id/redispatch/` existe, pero ninguna pantalla lo llama). Un clip en error sí tiene «Reintentar».
 5. Si el worker muere por memoria, bajá la concurrencia: `DEMO_WORKER_CONCURRENCY=1 demo up -d worker` (por defecto son 2).
@@ -203,7 +208,7 @@ Otros riesgos:
 - [ ] **Keys reales** de OpenAI y Gemini, y de Groq si se usa V2, cargadas en `back/.env` de la máquina de la demo. Con cuota para los ensayos.
 - [ ] **Decidir el pipeline:** `AI_CORE_V2_ENABLED=True` (Groq, rápido) o `False` (Whisper local, lento). El piloto de V2 todavía no pasó su gate G0 ([runbook del piloto](ai-core-pilot-runbook.md), §11.1): probá el video de la demo con el que elijan.
 - [ ] **Elegir el video de prueba** y ensayarlo de punta a punta en la máquina de la presentación.
-- [ ] **Un `demo up -d --build` completo en Docker.** Nadie lo corrió entero todavía: los ensayos fueron sin Docker (ver [la última sección](#qué-se-verificó-y-qué-no)).
+- [x] **Un `demo up -d --build` completo en Docker.** Hecho en la [demo en la nube](demo-en-la-nube.md#qué-se-verificó-y-qué-no) (con el tercer archivo de compose). Los ensayos de este runbook fueron sin Docker (ver [la última sección](#qué-se-verificó-y-qué-no)).
 - [ ] **Decidir qué se dice** sobre lo simulado: pagos (el checkout de prueba no cobra), redes y publicaciones. Las invitaciones son reales, pero el email sale por consola (`demo logs worker`).
 - [ ] **`back/docker/entrypoint.sh`** sigue sin dueño. No frena la demo, porque ni el `Dockerfile` ni los compose lo usan (las migraciones las corre `docker-compose.demo.yml`). Si alguien lo activa hoy, no arranca: espera `POSTGRES_HOST` y `POSTGRES_PORT`, que ningún compose define, y su última línea deja el contenedor vivo aunque Django se caiga.
 
@@ -233,7 +238,7 @@ npx next start
 Verificado el 2026-11-28:
 
 - `docker compose -f docker-compose.yml -f docker-compose.demo.yml config` es válido con un `back/.env` copiado del ejemplo. Muestra solo dos puertos publicados, los dos en `127.0.0.1` (8080 y 8001), `FRONTEND_URL=http://localhost:8080` en `web`, `worker` y `beat`, y la web en modo híbrido con la lista de `DEMO_API_REAL`.
-- `seed_demo --help`: las opciones son `--with-projects`, `--reset-projects` (implica la anterior), `--password` y `--force`.
+- `seed_demo --help`: las opciones son `--with-projects`, `--reset-projects` (implica la anterior), `--password` y `--force`. Después se sumó `--clear-examples`.
 - **Ensayos 5 y 6** (sin Docker: `runserver`, un worker y un beat contra Postgres y Redis locales, y la web construida en modo híbrido con la lista de la demo). El recorrido completo: login, aprobar la revisión, render real, descarga, editor y re-render, brand kits, Planes y checkout de prueba, compras, workspaces, invitaciones, la campana, conectar una red y publicar en mock. En el paso 7, Publicaciones muestra el clip real, con título, proyecto, duración y miniatura. Ningún 500 ni error de consola.
 - El modo mantenimiento, prendido y apagado: la web muestra la página de mantenimiento y vuelve. Que una pestaña abierta vuelva sola, sin «Reintentar», se arregló después del ensayo 6 y el ensayo 7 (2026-11-29, en el navegador) lo comprobó. Un 502 o un 503 con `code` no se muestra como mantenimiento.
 - Dos pestañas con la misma sesión: una sola renovación del token. Que «Tu sesión venció» se cierre cuando la otra pestaña inicia sesión con la misma cuenta se arregló después del ensayo 6 y el ensayo 7 (2026-11-29, en el navegador) lo comprobó.
@@ -248,7 +253,8 @@ Verificado el 2026-11-26, y no repetido después:
 
 Sin verificar:
 
-- **La imagen del backend y el `up` completo en Docker.** La imagen no se construyó (pesa varios GB) y en la máquina de los ensayos no corre el servicio de Docker. Los servicios se probaron por separado, como dice arriba. **Hacé un `demo up -d --build` completo antes del lunes.**
+- **El `up` completo en Docker con solo los dos archivos de la demo local.** En la máquina de estos ensayos no corre Docker. El build de las imágenes, el `up` y `seed_demo` sí se probaron con los tres archivos de la [demo en la nube](demo-en-la-nube.md#qué-se-verificó-y-qué-no) (en una sandbox y en AWS). Si vas a presentar desde tu máquina, hacé un `demo up -d --build` el día anterior.
+- **Los plazos de [si se cae el worker](#si-se-cae-el-worker)** salen del código (`CELERY_BEAT_SCHEDULE`, `RENDER_STUCK_AFTER_SECONDS`) y de sus tests, no de matar un worker en Docker.
 - **El análisis con IA en vivo** (transcripción con voz, moderación y selección de clips): no había keys. Los ensayos usaron una IA falsa. Un video sin voz falla donde tiene que fallar y devuelve los tokens.
 - **El modo mantenimiento con `demo` en Docker** (cambiar `back/.env` y recrear `web`).
 - **Links de YouTube y Vimeo**, Ayrshare real, R2 y Stripe.

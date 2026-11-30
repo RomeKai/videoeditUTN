@@ -14,6 +14,7 @@ Qué hay en esta carpeta y por dónde empezar.
 | [`runbooks/`](runbooks/) | Pasos para operar: la demo, las redes, el piloto de IA | La tabla de abajo |
 | [`ia/`](ia/README.md) | Cómo funciona el backend, flujo por flujo: crear un proyecto, la ingesta, la transcripción y la selección, Prompt-to-Edit, publicar, el render, y la capacidad, los costos y la operación | [`ia/README.md`](ia/README.md) |
 | [`producto/`](producto/mapa-de-pantallas.md) | El mapa de pantallas (roles, planes, errores y los huecos de backend) y el [sistema visual](producto/diseno/README.md) | [`producto/mapa-de-pantallas.md`](producto/mapa-de-pantallas.md) |
+| [`cloud/`](cloud/arquitectura-cloud.md) | La arquitectura cloud: qué corre en AWS, diagramas, modelos de servicio, Twelve-Factor, Well-Architected, escalabilidad, seguridad y costos | [`cloud/arquitectura-cloud.md`](cloud/arquitectura-cloud.md) |
 | [`adrs/`](adrs/README.md) | Las decisiones de arquitectura y su porqué | [`adrs/README.md`](adrs/README.md) |
 | [`integracion/`](integracion/guia-conexion.md) | Cómo se conecta la web con el backend: el contrato, las reglas de cada endpoint y la lista para dar un área por conectada | [`integracion/guia-conexion.md`](integracion/guia-conexion.md) |
 | [`backlog_mvp.md`](backlog_mvp.md) | El backlog del MVP, por ticket | — |
@@ -25,6 +26,7 @@ Qué hay en esta carpeta y por dónde empezar.
 | Runbook | Para qué |
 |---|---|
 | [`demo.md`](runbooks/demo.md) | La demo del producto en una máquina, con Docker: backend real, la web en modo híbrido y datos sembrados |
+| [`demo-en-la-nube.md`](runbooks/demo-en-la-nube.md) | La misma demo en una máquina de AWS, con HTTPS y contraseña: crear la máquina, el instalador, qué hacer si algo falla, y apagar |
 | [`redes-sociales-prueba.md`](runbooks/redes-sociales-prueba.md) | Probar conectar redes y publicar con una key real de Ayrshare, o contra un Ayrshare falso |
 | [`social-app-review.md`](runbooks/social-app-review.md) | Registrar las apps en TikTok y Meta y seguir su revisión |
 | [`publicacion-directa.md`](runbooks/publicacion-directa.md) | Integrar las cuentas OAuth con la publicación directa y verificar los proveedores |

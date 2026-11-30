@@ -37,3 +37,15 @@
   right: 0;
   transform: none;
 }
+/* In the top layer (ui/top-layer.ts): fixed, placed with top/left by the hook; long texts wrap at max-width. */
+.tip[popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  border: 0;
+  overflow: visible;
+  transform: none;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 16px));
+  white-space: normal;
+}

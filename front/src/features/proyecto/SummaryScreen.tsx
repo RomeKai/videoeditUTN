@@ -30,6 +30,8 @@ import {
   type PteLine,
 } from './model';
 import { useCurrentProject } from './project-context';
+import { KitUnusableNote } from '@/features/brand-kits/KitUnusable';
+import { BRAND_KIT_WAITS_RENDER } from '@/lib/brand-kit';
 import { ProjectBrandKitDialog } from './ProjectBrandKitDialog';
 import shell from './ProjectShell.module.css';
 import styles from './SummaryScreen.module.css';
@@ -225,11 +227,21 @@ function ConfigCard({ project, wide }: { project: Project; wide: boolean }) {
   const prompt = project.metadata.pte_prompt;
   const pte = project.metadata.pte;
   const criteria = project.metadata.selection_criteria;
-  // Free, whatever the project is doing: no render reads the kit yet (PATCH of the project, never a paid render).
+  // Saving it is free (PATCH of the project, never a paid render); the render reads the kit, so it waits while the project renders (409).
   const kitAction = (
-    <Button size="sm" variant="ghost" aria-label="Cambiar el brand kit" onClick={() => setChangingKit(true)} {...gate('project.rename')}>
-      Cambiar
-    </Button>
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-label="Cambiar el brand kit"
+        onClick={() => setChangingKit(true)}
+        {...gate('project.rename')}
+        {...(project.status === 'rendering' ? { disabledReason: BRAND_KIT_WAITS_RENDER } : {})}
+      >
+        Cambiar
+      </Button>
+      <KitUnusableNote kitId={project.brand_kit} />
+    </>
   );
   const allGroups = <ConfigGroups groups={groups} wide={wide && !isMobile} swatches={swatches} kitAction={kitAction} />;
 

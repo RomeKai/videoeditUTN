@@ -1,12 +1,11 @@
 'use client';
 
 import { useQueryClient } from '@tanstack/react-query';
-import Link from 'next/link';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { RenderResolution } from '@/api/contracts/common';
 import type { Clip, Project } from '@/api/contracts/projects';
 import { ApiError } from '@/api/errors';
-import { useClip, useClipDownload, usePricing, useProject, useRenderClip, useUpdateClip, useWallet } from '@/api/hooks';
+import { scopedKey, useClip, useClipDownload, usePricing, useProject, useRenderClip, useUpdateClip, useWallet } from '@/api/hooks';
 import { keys } from '@/api/query';
 import { ConfirmCostDialog, UnsavedChangesDialog, useBillingDialogs, useRetryClipFlow } from '@/dialogs';
 import { cx } from '@/lib/cx';
@@ -17,6 +16,7 @@ import { useIsMobile } from '@/lib/hooks';
 import { NO_ACCESS_REASON } from '@/lib/permissions';
 import { estimateCost, planAllowsResolution } from '@/lib/pricing';
 import { CLIP_STATUS } from '@/lib/project-status';
+import { RerenderDialog, rerenderPostsBlock, rerenderSeconds } from '@/features/proyecto/RerenderDialog';
 import { useLeaveGuard } from '@/shell/leaveGuard';
 import { LoadError } from '@/shell/LoadError';
 import { usePermissions, usePlan, useSession } from '@/shell/session';
@@ -48,6 +48,7 @@ import { applyEditorDraft, editorScope, readEditorDraft, storeEditorDraft } from
 import { billedSeconds as billed, clamp, formatEdge, MIN_CLIP_SECONDS } from './lib/time';
 import { buildRows, snapEnd, snapStart, stepEdge, type Word } from './lib/transcript';
 import styles from './editor.module.css';
+import { usePlaybackRecovery } from '@/lib/usePlaybackRecovery';
 import { useFreePreview } from './useFreePreview';
 
 export const PROJECT_RENDERING_MESSAGE = 'El proyecto se está renderizando: esperá a que termine para cambiarlo.';
@@ -201,6 +202,7 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
   const renderQueued = clip.status === 'draft' && (clip.render_queued === true || project.status === 'rendering');
   const clipRendering = clip.status === 'rendering' || renderQueued;
   const hasRender = clip.status === 'completed' || clip.status === 'published';
+  const [restyling, setRestyling] = useState(false);
   const canEdit = can('clip.edit');
   const canTrim = canEdit && !clipRendering && !projectRendering;
   const canRename = canEdit && !clipRendering;
@@ -397,6 +399,17 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
 
   const changes = [trimDirty || (pendingRender && trimChanged) ? 'recorte' : null, titleDirty ? 'título' : null].filter(Boolean).join(' y ');
   const styleRows = describeStyle(project);
+  // The format and the style are the project's: changing them renders every clip again (paid, with its own cost dialog).
+  const restyleBlocked =
+    gate('project.review').disabledReason ??
+    (projectRendering || clipRendering
+      ? PROJECT_RENDERING_MESSAGE
+      : rerenderSeconds(project) === 0
+        ? 'Todavía no hay clips renderizados para cambiarles el formato.'
+        : // The rerender reads the saved trim: what is on screen and not saved would be left out of a paid render.
+          dirty
+          ? 'Guardá o descartá el recorte antes de cambiar el formato'
+          : rerenderPostsBlock(project));
   const status = CLIP_STATUS[clip.status];
   const renderLabel = estimate ? formatTokens(estimate.total) : '';
   const costLine = estimate ? (
@@ -451,7 +464,15 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
     ) : null;
 
   // Mock media (`mock:` URLs) has no file behind it: the shared player shows its placeholder for those.
-  const src = showingPreview ? preview.preview?.url : clip.preview_url;
+  const rawSrc = showingPreview ? preview.preview?.url : clip.preview_url;
+  // The link of the render is presigned: when it expired, the clip is read again once for a fresh one.
+  const playback = usePlaybackRecovery(async () => {
+    const key = scopedKey(keys.clips.detail(clip.id));
+    await queryClient.refetchQueries({ queryKey: key, exact: true }, { throwOnError: true });
+    return queryClient.getQueryData<Clip>(key)?.preview_url;
+  });
+  const renderUnplayable = !showingPreview && hasRender && playback.state === 'failed';
+  const src = showingPreview ? rawSrc : (playback.src ?? rawSrc);
 
   return (
     <>
@@ -539,8 +560,11 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
           <Card as="section" className={styles.playerCard} aria-label="Reproductor del clip">
             <div className={styles.stage} ref={playerBox}>
               <VideoPlayer
+                key={playback.attempt}
                 ref={player}
                 className={styles.player}
+                fullscreen
+                onSourceError={showingPreview ? undefined : playback.onSourceError}
                 label={`Reproductor: ${clip.title}`}
                 src={src}
                 seed={clip.id}
@@ -587,6 +611,16 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
               </span>
             </div>
             <div className={styles.pnote}>
+              {renderUnplayable ? (
+                <div className={styles.previewRow}>
+                  <span role="alert" className={styles.previewErr}>
+                    No pudimos reproducir el render: el enlace venció o el archivo no está disponible.
+                  </span>
+                  <Button size="sm" variant="secondary" iconLeft="retry" onClick={playback.retry}>
+                    Reintentar
+                  </Button>
+                </div>
+              ) : null}
               <p role="note">
                 <Icon name="info" size={14} />
                 <span>
@@ -623,10 +657,12 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
               <p>
                 <Icon name="settings" size={14} />
                 <span>
-                  El estilo se cambia en el proyecto y aplica a todos sus clips.{' '}
-                  <Link className="lnk" href={`/proyectos/${project.id}`}>
-                    Ir a la configuración
-                  </Link>
+                  El formato y el estilo son del proyecto y aplican a todos sus clips.
+                  <span className={styles.restyle}>
+                    <Button size="sm" variant="secondary" iconLeft="settings" onClick={() => setRestyling(true)} disabledReason={restyleBlocked}>
+                      Cambiar formato y estilo
+                    </Button>
+                  </span>
                 </span>
               </p>
             </div>
@@ -848,6 +884,7 @@ function Editor({ userId, clip, project, loadError }: { userId: string; clip: Cl
           </Button>
         )}
       </ActionBar>
+      <RerenderDialog open={restyling} onClose={() => setRestyling(false)} project={project} />
       {estimate ? (
         <ConfirmCostDialog
           open={confirming}
