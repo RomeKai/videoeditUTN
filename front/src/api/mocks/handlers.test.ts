@@ -18,7 +18,7 @@ import { ApiError, SessionExpiredError } from '../errors';
 import { API_URL } from '../config';
 import { setActiveWorkspaceId, setTokens } from '../session';
 import { mockedEndpointIds } from './http';
-import { USER_IDS, WORKSPACE_IDS } from './seed';
+import { MOCK_SETTINGS, USER_IDS, WORKSPACE_IDS } from './seed';
 import { NETWORK_DISPLAY } from './publish-errors';
 import { server } from './server';
 import { reservationStateOf, serveActivity, SIM, tick } from './sim';
@@ -26,7 +26,10 @@ import { renderStyle } from './style';
 import { applyScenario, loadDb, mockTokens, saveDb } from './state';
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
-afterEach(() => server.resetHandlers());
+afterEach(() => {
+  server.resetHandlers();
+  MOCK_SETTINGS.clipLengthEnabled = false;
+});
 afterAll(() => server.close());
 
 function signIn(scenario: string, user: keyof typeof USER_IDS | null = 'lucia') {
@@ -830,6 +833,69 @@ describe('mocks', () => {
     expect((await apiCall(system.getSystemStatus)).maintenance_window).not.toBeNull();
     // Everything else answers 503, which is what puts the app on the maintenance page.
     expect((await fail(apiCall(projects.listProjects, { query: {} }))).status).toBe(503);
+  });
+});
+
+describe('mocks · selección v2 (AI_SELECTION_V2_ENABLED)', () => {
+  beforeEach(() => signIn('estudio-norte'));
+  const video = () => new File([new Uint8Array(1024)], 'clase-10min.mp4', { type: 'video/mp4' });
+  const durations = (project: projects.Project) => project.clips.map((clip) => clip.end_time - clip.start_time);
+
+  it('apagado (el default): `pricing` lo dice, `clip_length` se ignora y los clips no traen rúbrica', async () => {
+    expect((await apiCall(billing.getPricing)).clip_length_enabled).toBe(false);
+    const created = await apiCall(projects.createProject, { body: { source_file: video(), max_clips: 3, clip_length: 'long' } });
+    expect(created.metadata.clip_length).toBeUndefined();
+    advance(SIM.queueMs + SIM.stageMs * 6);
+    const project = await apiCall(projects.getProject, { params: { id: created.id } });
+    expect(project.status).toBe('awaiting_approval');
+    expect(project.clips.every((clip) => clip.selection_rubric === undefined || clip.selection_rubric === null)).toBe(true);
+    expect(Math.max(...durations(project))).toBeLessThanOrEqual(60);
+  });
+
+  it('prendido: guarda la elección, los clips duran lo pedido sin pisarse y traen su rúbrica', async () => {
+    MOCK_SETTINGS.clipLengthEnabled = true;
+    expect((await apiCall(billing.getPricing)).clip_length_enabled).toBe(true);
+    const created = await apiCall(projects.createProject, { body: { source_file: video(), max_clips: 3, clip_length: 'long' } });
+    expect(created.metadata.clip_length).toBe('long');
+    // The creation costs the same: 600 s of video with the plan's 10 %.
+    expect(created.cost_details.tokens_reserved).toBe(270);
+    advance(SIM.queueMs + SIM.stageMs * 6);
+    const project = await apiCall(projects.getProject, { params: { id: created.id } });
+    expect(project.clips).toHaveLength(3);
+    for (const seconds of durations(project)) {
+      // Seconds with two decimals subtracted as floats: 59.99999999999997 is 60.
+      expect(Math.round(seconds * 100) / 100).toBeGreaterThanOrEqual(60);
+      expect(Math.round(seconds * 100) / 100).toBeLessThanOrEqual(90);
+    }
+    const ordered = [...project.clips].sort((a, b) => a.start_time - b.start_time);
+    ordered.slice(1).forEach((clip, index) => expect(clip.start_time).toBeGreaterThanOrEqual(ordered[index]?.end_time ?? 0));
+    for (const clip of project.clips) {
+      const rubric = clip.selection_rubric;
+      expect(rubric).toBeTruthy();
+      const scores = Object.values(rubric?.criteria ?? {}).map((criterion) => criterion.score);
+      expect(scores).toHaveLength(5);
+      expect(scores.reduce((sum, score) => sum + score, 0)).toBe(rubric?.total);
+      // The score of the first pass is not replaced by the rubric's: both are there, each on its scale.
+      expect(rubric?.total).toBe(Math.round((clip.virality_score / 100) * 15));
+    }
+    // The render is charged by those seconds: 0,5 tokens × 0,9 per second of the two approved clips.
+    const two = ordered.slice(0, 2);
+    const approved = await apiCall(projects.approvePaperEdit, {
+      params: { id: created.id },
+      body: { approved_segments: two.map((clip) => ({ start: clip.start_time, end: clip.end_time, clip_id: clip.id })) },
+    });
+    const seconds = two.reduce((sum, clip) => sum + (clip.end_time - clip.start_time), 0);
+    expect(approved.final_cost).toBeCloseTo(Math.ceil(Math.round(seconds * 1000) / 1000) * 0.5 * 0.9, 2);
+  });
+
+  it('prendido: un valor que no es una opción es un 400 en el campo y no crea nada', async () => {
+    MOCK_SETTINGS.clipLengthEnabled = true;
+    const before = (await apiCall(projects.listProjects, { query: {} })).count;
+    const body = { source_file: video(), clip_length: 'eterno' } as unknown as projects.CreateProjectRequest;
+    const error = await apiCall(projects.createProject, { body }).catch((reason: unknown) => reason);
+    // The contract's own schema refuses it before the request; the mock would answer DRF's 400 on the field.
+    expect(error).toBeTruthy();
+    expect((await apiCall(projects.listProjects, { query: {} })).count).toBe(before);
   });
 });
 
