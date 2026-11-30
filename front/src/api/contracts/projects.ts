@@ -172,6 +172,11 @@ export type RubricCriterion = z.infer<typeof RubricCriterion>;
  * five criteria of 0–3 with a reason in Spanish, their `total` out of `max` (15) and what the clip is about. The
  * clip's `virality_score` is still the one the first pass gave it, on its own 0–100 scale. Only with the setting
  * AI_SELECTION_V2_ENABLED.
+ *
+ * With AI_SELECTION_HOOK_ENABLED the selection may move a clip's start to the sentence that hooks best. Then
+ * `criteria.hook` and `total` are the ones of the clip as it starts now, `hook_moved_from` is the second of the
+ * source video where it started before, and `hook_before` the hook it had there. A clip that was not moved has
+ * neither.
  */
 export const ClipRubric = z.object({
   version: z.number().int(),
@@ -186,6 +191,8 @@ export const ClipRubric = z.object({
   }),
   topic: z.string().optional(),
   matches_preference: z.boolean().optional(),
+  hook_moved_from: z.number().nonnegative().optional(),
+  hook_before: RubricCriterion.optional(),
 });
 export type ClipRubric = z.infer<typeof ClipRubric>;
 

@@ -878,6 +878,14 @@ describe('mocks · selección v2 (AI_SELECTION_V2_ENABLED)', () => {
       // The score of the first pass is not replaced by the rubric's: both are there, each on its scale.
       expect(rubric?.total).toBe(Math.round((clip.virality_score / 100) * 15));
     }
+    // The rubric's hook: a clip whose start was moved says where it started before and the hook it had, which was lower.
+    const moved = project.clips.filter((clip) => clip.selection_rubric?.hook_moved_from !== undefined);
+    expect(moved).toHaveLength(1);
+    for (const clip of moved) {
+      const rubric = clip.selection_rubric;
+      expect(rubric?.hook_moved_from).toBeGreaterThan(clip.start_time);
+      expect(rubric?.hook_before?.score).toBeLessThan(rubric?.criteria.hook.score ?? 0);
+    }
     // The render is charged by those seconds: 0,5 tokens × 0,9 per second of the two approved clips.
     const two = ordered.slice(0, 2);
     const approved = await apiCall(projects.approvePaperEdit, {

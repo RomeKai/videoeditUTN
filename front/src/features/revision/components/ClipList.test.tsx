@@ -75,6 +75,30 @@ describe('D2 · rúbrica de la selección en «Por qué»', () => {
     expect(screen.getByText('Gancho')).toBeInTheDocument();
   });
 
+  it('si la selección movió el inicio al gancho, lo dice con el inicio de antes; si no, no dice nada', async () => {
+    const user = userEvent.setup();
+    const moved: ClipRubric = { ...RUBRIC, hook_moved_from: 112.4, hook_before: { score: 1, reason: 'Empieza en medio de una frase.' } };
+    const { unmount } = list([draft({ rubric: moved })]);
+    await user.click(screen.getByRole('button', { name: /Por qué/ }));
+    expect(screen.getByText('Inicio movido al gancho (antes 01:52)')).toBeInTheDocument();
+    // The hook shown is the one of the clip as it starts now, never the one it had.
+    expect(screen.getByText('Abre con una pregunta directa.')).toBeInTheDocument();
+    expect(screen.queryByText('Empieza en medio de una frase.')).not.toBeInTheDocument();
+    unmount();
+
+    list([draft({ rubric: RUBRIC })]);
+    await user.click(screen.getByRole('button', { name: /Por qué/ }));
+    expect(screen.getByText('Puntaje por criterio')).toBeInTheDocument();
+    expect(screen.queryByText(/Inicio movido/)).not.toBeInTheDocument();
+  });
+
+  it('un inicio movido desde el segundo 0 también se dice', async () => {
+    const user = userEvent.setup();
+    list([draft({ rubric: { ...RUBRIC, hook_moved_from: 0 } })]);
+    await user.click(screen.getByRole('button', { name: /Por qué/ }));
+    expect(screen.getByText('Inicio movido al gancho (antes 00:00)')).toBeInTheDocument();
+  });
+
   it('en el teléfono se ve en el detalle del clip elegido', () => {
     list([draft({ rubric: RUBRIC })], true);
     expect(screen.getByText('Puntaje por criterio')).toBeInTheDocument();
@@ -130,5 +154,11 @@ describe('D2 · rúbrica de la selección en «Por qué»', () => {
   it('el contrato acepta la rúbrica del backend y rechaza un puntaje fuera de 0–3', () => {
     expect(ClipRubric.safeParse(RUBRIC).success).toBe(true);
     expect(ClipRubric.safeParse({ ...RUBRIC, criteria: { ...RUBRIC.criteria, hook: { score: 4, reason: '' } } }).success).toBe(false);
+    // The rubric's hook (AI_SELECTION_HOOK_ENABLED): where the clip started before and the hook it had there.
+    const moved = ClipRubric.parse({ ...RUBRIC, hook_moved_from: 112.4, hook_before: { score: 1, reason: 'Flojo.' } });
+    expect(moved.hook_moved_from).toBe(112.4);
+    expect(moved.hook_before).toEqual({ score: 1, reason: 'Flojo.' });
+    expect(ClipRubric.parse(RUBRIC).hook_moved_from).toBeUndefined();
+    expect(ClipRubric.safeParse({ ...RUBRIC, hook_moved_from: -1 }).success).toBe(false);
   });
 });

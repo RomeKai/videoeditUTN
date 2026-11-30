@@ -349,11 +349,18 @@ export function withSelectionV2(clips: MockClip[], clipLength: ClipLength, durat
     const criteria = Object.fromEntries(
       RUBRIC_KEYS.map((key, position) => [key, { score: scores[position] ?? 0, reason: RUBRIC_REASONS[key][scores[position] ?? 0] ?? '' }]),
     ) as ClipRubric['criteria'];
+    // The rubric's hook (AI_SELECTION_HOOK_ENABLED): the first clip, when its hook is good, had its start moved 4 s
+    // back to it. The rubric is the one of the clip as it starts now; `hook_before` is the hook it had.
+    const hookScore = scores[0] ?? 0;
+    const moved =
+      index === 0 && hookScore >= 2
+        ? { hook_moved_from: round2(clip.start_time + 4), hook_before: { score: hookScore - 1, reason: RUBRIC_REASONS.hook[hookScore - 1] ?? '' } }
+        : {};
     return {
       ...clip,
       end_time: end > clip.start_time ? end : clip.end_time,
       // `virality_score` stays the one of the first pass, as in the backend: the rubric total is in the rubric.
-      selection_rubric: { version: 1, total, max: 15, criteria },
+      selection_rubric: { version: 1, total, max: 15, criteria, ...moved },
     };
   });
 }
