@@ -115,6 +115,7 @@ export const billingHandlers = [
       base_cost_per_second_720p: dec(PRICING.base_cost_per_second_720p, 1),
       link_flat_cost: dec(PRICING.link_flat_cost, 1),
       upload_extensions: [...PRICING.upload_extensions],
+      clip_length_enabled: MOCK_SETTINGS.clipLengthEnabled,
     },
   })),
 

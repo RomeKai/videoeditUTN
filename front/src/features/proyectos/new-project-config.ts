@@ -1,6 +1,7 @@
 import type { RenderResolution } from '@/api/contracts/common';
 import type {
   AspectRatio,
+  ClipLength,
   CreateProjectRequest,
   EditingStyle,
   IntelligenceLevel,
@@ -12,6 +13,7 @@ import type {
   SubtitlePosition,
   SubtitleSize,
 } from '@/api/contracts/projects';
+import { isClipLength } from '@/lib/clip-length';
 import { normalizeHex } from '@/lib/format';
 import { LABELS } from '@/lib/project-status';
 
@@ -21,6 +23,8 @@ export interface ProjectConfig {
   aspect_ratio: AspectRatio;
   render_resolution: RenderResolution;
   max_clips: number;
+  /** «Duración de los clips». Only offered, and only sent, when the backend reads it (`Pricing.clip_length_enabled`). */
+  clip_length: ClipLength;
   selection_criteria: string;
   intelligence_level: IntelligenceLevel;
   editing_style: Exclude<EditingStyle, 'custom'>;
@@ -80,6 +84,7 @@ export const DEFAULT_CONFIG: ProjectConfig = {
   aspect_ratio: '9:16',
   render_resolution: '720p',
   max_clips: MAX_CLIPS.default,
+  clip_length: 'auto',
   selection_criteria: '',
   intelligence_level: 'fast',
   editing_style: 'dynamic',
@@ -316,6 +321,7 @@ export function configFromProject(project: Project): ProjectConfig {
     aspect_ratio: project.aspect_ratio,
     render_resolution: project.metadata.render_resolution ?? '720p',
     max_clips: clamp(project.metadata.max_clips ?? MAX_CLIPS.default, MAX_CLIPS.min, MAX_CLIPS.max),
+    clip_length: project.metadata.clip_length ?? 'auto',
     selection_criteria: project.metadata.selection_criteria ?? '',
     intelligence_level: project.intelligence_level,
     editing_style: project.editing_style === 'custom' ? 'dynamic' : project.editing_style,
@@ -370,6 +376,7 @@ export function sanitizeConfig(raw: unknown): ProjectConfig | null {
     aspect_ratio: isOneOf(['9:16', '1:1', '16:9'] as const, value.aspect_ratio) ? value.aspect_ratio : base.aspect_ratio,
     render_resolution: isOneOf(['720p', '1080p', '4K'] as const, value.render_resolution) ? value.render_resolution : base.render_resolution,
     max_clips: Math.round(num('max_clips', MAX_CLIPS.min, MAX_CLIPS.max)),
+    clip_length: isClipLength(value.clip_length) ? value.clip_length : base.clip_length,
     selection_criteria: '',
     intelligence_level: isOneOf(['fast', 'smart'] as const, value.intelligence_level) ? value.intelligence_level : base.intelligence_level,
     editing_style: isOneOf(['dynamic', 'minimalist', 'vlog', 'hormozi'] as const, value.editing_style) ? value.editing_style : base.editing_style,
@@ -433,8 +440,11 @@ export function titleFromFileName(name: string): string {
   return name.replace(/\.[a-z0-9]{2,5}$/i, '').trim() || name;
 }
 
-/** Body of `POST /projects/` for the manual form. */
-export function buildCreateBody(source: ProjectSourceInput, config: ProjectConfig): CreateProjectRequest {
+/**
+ * Body of `POST /projects/` for the manual form. `clipLengthEnabled` is `Pricing.clip_length_enabled`: without it
+ * the backend does not read `clip_length`, so it never travels; with it, only a choice other than «Automática» does.
+ */
+export function buildCreateBody(source: ProjectSourceInput, config: ProjectConfig, options: { clipLengthEnabled?: boolean } = {}): CreateProjectRequest {
   const single = config.project_type === 'single_edit';
   const advanced = hasAdvanced(config.render_layout);
   const manual = advanced && config.manual_camera;
@@ -472,6 +482,7 @@ export function buildCreateBody(source: ProjectSourceInput, config: ProjectConfi
       ? {}
       : {
           max_clips: config.max_clips,
+          ...(options.clipLengthEnabled && config.clip_length !== 'auto' ? { clip_length: config.clip_length } : {}),
           intelligence_level: config.intelligence_level,
           auto_render_bypass: config.auto_render_bypass,
           ...(criteria ? { selection_criteria: criteria } : {}),

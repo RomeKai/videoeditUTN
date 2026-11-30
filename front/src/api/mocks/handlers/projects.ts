@@ -11,6 +11,7 @@ import { rerenderClips } from '../rerender';
 import { aClipLacksTheKit, keepRenderedStyle, normalizeColor, renderStyle, sameVideo, storedStyle, styleValue } from '../style';
 import { addActivity, InsufficientFunds, reserveAutoRender, reserveFunds, serveActivity, startRender, stopRender } from '../sim';
 import { linkProvider } from '@/features/proyectos/project-view';
+import { isClipLength } from '@/lib/clip-length';
 import { formatBytes } from '@/lib/format';
 import { projectStatusGroup } from '@/lib/project-status';
 
@@ -180,6 +181,12 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
     throw badRequest({ selection_criteria: [`Asegúrese de que este campo no tenga más de ${PRICING.selection_criteria_max_chars} caracteres.`] });
   }
 
+  // `clip_length` exists only with AI_SELECTION_V2_ENABLED: then a value that is not a choice is DRF's 400 on the field.
+  const clipLengthText = form.get('clip_length');
+  if (MOCK_SETTINGS.clipLengthEnabled && typeof clipLengthText === 'string' && clipLengthText !== '' && !isClipLength(clipLengthText)) {
+    throw badRequest({ clip_length: [`"${clipLengthText}" no es una elección válida.`] });
+  }
+
   // «Zoom guiado» with AI_GUIDED_ZOOM_ENABLED off: DRF's 400 on the field that brought it.
   for (const field of ['render_layout', 'layout']) {
     if (get(field) === 'guided_zoom' && !MOCK_SETTINGS.guidedZoomEnabled) throw badRequest({ [field]: [GUIDED_ZOOM_DISABLED] });
@@ -204,6 +211,8 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
   const bool = (key: string, fallback: boolean) => (form.get(key) === null ? fallback : truthy(form.get(key)));
   const maxClips = get('max_clips');
   const criteria = get('selection_criteria');
+  // With AI_SELECTION_V2_ENABLED off the serializer has no such field: it is ignored, whatever it brings.
+  const clipLength = MOCK_SETTINGS.clipLengthEnabled ? get('clip_length') : null;
 
   const project: MockProject = {
     id,
@@ -244,6 +253,7 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
     metadata: {
       ...(maxClips ? { max_clips: Number(maxClips) } : {}),
       ...(criteria ? { selection_criteria: criteria } : {}),
+      ...(clipLength && isClipLength(clipLength) ? { clip_length: clipLength } : {}),
       render_resolution: resolution,
       use_seo: useSeo,
       ...(upload ? { source_media: { duration_s: duration, width: 1920, height: 1080, mime: upload.type || 'video/mp4' }, priced_duration_s: duration } : { duration }),
