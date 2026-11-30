@@ -1,8 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { API_URL } from '@/api/config';
 import { server } from '@/api/mocks/server';
 import { MOCK_SETTINGS, USER_IDS } from '@/api/mocks/seed';
 import { loadDb } from '@/api/mocks/state';

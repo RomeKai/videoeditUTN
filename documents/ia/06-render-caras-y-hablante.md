@@ -392,6 +392,7 @@ Es optativo y nunca es el default. Lo habilita `AI_AUTO_LAYOUT_ENABLED` (default
 - Apagado, `GET /api/v1/pricing/` devuelve `auto_layout_enabled: false`, la web no muestra la opción y `VideoProjectSerializer` rechaza `render_layout='auto'` (y el alias `layout`) con 400 y código `auto_layout_disabled`, al crear, en el PATCH y en `rerender`.
 - Un proyecto que ya tiene `auto` lo conserva si después se apaga: se sigue renderizando así y puede cambiar a otro layout, pero no volver a `auto`.
 - Prompt-to-Edit no lo elige: `auto` no está en `LayoutValue`.
+- En la web, «Nuevo proyecto» y el diálogo de rerender arman sus opciones con la misma lista (`availableLayouts` de `new-project-config.ts`, con los dos flags de `/pricing/`). El diálogo siempre incluye el layout que el proyecto ya tiene.
 
 Se cobra como cualquier layout y `rendered_style` y `style_outdated` lo tratan como un valor más de `render_layout`. El código está en `services/layout_auto/`; el render solo lo conoce por `LAYOUT_REGISTRY['auto']`, así que el render de clips, la vista previa y el paper edit lo usan sin cambios.
 
