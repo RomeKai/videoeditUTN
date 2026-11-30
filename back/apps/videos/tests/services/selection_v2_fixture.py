@@ -9,6 +9,11 @@ of before selection v2 (origin/dev at 432b4f3): the proof that, with
 ``AI_SELECTION_V2_ENABLED`` off, the same prompts leave and the same clips
 come back.
 
+Los dos golden se regeneraron una vez, a propósito, al agregar la regla de
+idioma al prompt de selección (``output_language_rule``): es la única línea
+que cambió, igual en la v1 y en la primera pasada de la v2. Lo demás (schema,
+llamadas, clips, rúbricas, uso) quedó byte a byte como estaba.
+
 ``golden/selection_v2_hook_off.json`` is ``capture_selection_v2()`` run on
 the code of before the rubric's hook (origin/dev at ee002ef): the proof that,
 with selection v2 on and ``AI_SELECTION_HOOK_ENABLED`` off, the same prompts
@@ -109,6 +114,8 @@ def selection_settings(**overrides):
         AI_LLM_PRIMARY_TIMEOUT_SECONDS=20, AI_LLM_REASONING_EFFORT="", GEMINI_API_KEY="test-key",
         AI_CLIP_MIN_SECONDS=15.0, AI_CLIP_MAX_SECONDS=60.0, AI_CLIP_SNAP_TOLERANCE_SECONDS=1.0,
         AI_CLIP_PAUSE_SECONDS=0.5,
+        # Sin idioma fijado: el prompt cae a castellano, como en los golden.
+        AI_TRANSCRIPTION_LANGUAGE="",
     )
     values.update(overrides)
     return override_settings(**values)

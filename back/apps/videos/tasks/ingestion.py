@@ -15,6 +15,7 @@ from apps.payments.models import Transaction
 from moviepy import VideoFileClip, concatenate_videoclips
 from apps.videos.services.selection_engine import GeminiFlashStrategy, SelectionEngine
 from apps.videos.services.ai.contracts import ProviderUsage
+from apps.videos.services.ai.groq_transcription import language_code
 from apps.videos.services.ai.usage_recorder import (
     record_usages,
     usages_for_failure,
@@ -798,6 +799,9 @@ def _stage_transcribe(project_id):
         with transaction.atomic():
             _merge_metadata(project_id, {
                 'full_text': tx.full_text,
+                # El idioma que escuchó Whisper (código ISO o None): el selector
+                # escribe los títulos y los motivos en ese idioma.
+                'transcript_language': language_code(tx.language),
                 'transcription_usage': result.usage.model_dump(),
             }, expected_stage=PipelineStage.AUDIO_EXTRACTED)
             VideoProject.objects.filter(pk=project_id).update(transcript_data=segments)
@@ -1017,6 +1021,8 @@ def _stage_select_clips(project_id):
             'duration': duration,
             'resolution': metadata.get('resolution'),
             'segments': segments,
+            # Proyectos transcriptos antes de este cambio no lo tienen: None.
+            'language': metadata.get('transcript_language'),
         },
         project_title=project.title,
         duration=duration,

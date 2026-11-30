@@ -142,6 +142,8 @@ class Command(BaseCommand):
             transcript=str(data["full_text"]), video_duration=duration, target_count=target,
             editing_style=project.editing_style, segments=segments,
             selection_criteria=metadata.get("selection_criteria"),
+            # El idioma detectado al transcribir (None en proyectos viejos).
+            language=metadata.get("transcript_language"),
         )
 
         self.stdout.write("")
