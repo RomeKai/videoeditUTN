@@ -198,8 +198,10 @@ class RenderEngine:
 
             # --- OPTIONAL: Silence Removal (Jump Cuts) ---
             # IMPORTANT: Must happen BEFORE upload to R2
-            if project.remove_silences:
-                RenderEngine._remove_silences(output_path, clip_obj.id)
+            # Lo que dura el archivo que se entrega: el recorte, salvo que se le quiten pausas.
+            delivered_seconds = clip_obj.end_time - clip_obj.start_time
+            if project.remove_silences and RenderEngine._remove_silences(output_path, clip_obj.id):
+                delivered_seconds = RenderEngine._file_seconds(output_path, delivered_seconds)
 
             # 5. S3 STORAGE PIPELINE
             from apps.videos.services.storage_service import CloudflareR2Manager
@@ -215,9 +217,9 @@ class RenderEngine:
             # None when it cannot be made, and the clip is delivered all the same.
             from apps.videos.services.clip_media import make_clip_thumbnail
 
-            thumbnail_key = make_clip_thumbnail(
-                clip_id, output_path, s3_key, clip_obj.end_time - clip_obj.start_time,
-            )
+            # Con la duración del archivo, no la del recorte: sin sus pausas un clip puede
+            # durar menos que el segundo en que se saca la miniatura.
+            thumbnail_key = make_clip_thumbnail(clip_id, output_path, s3_key, delivered_seconds)
 
             # 6. Persistence & Status Update, only while this delivery owns
             # the clip. COMPLETED is final: the claim and its start count go.
@@ -274,18 +276,28 @@ class RenderEngine:
         El archivo cortado se escribe aparte y reemplaza al original de una sola vez
         (``os.replace``), recién cuando está completo. Si no hay pausas o el corte falla,
         ``output_path`` queda como estaba y el clip se entrega sin cortar. En ningún caso
-        queda un archivo a medio escribir.
+        queda un archivo a medio escribir. Devuelve True cuando el clip quedó cortado.
         """
         root, ext = os.path.splitext(output_path)
         processed_path = f"{root}_processed{ext}"
         try:
             result = FFmpegManager.remove_silences_from_video(output_path, processed_path)
-            if result == processed_path:
-                os.replace(processed_path, output_path)
-                logger.info("render.silences_applied clip_id=%s", clip_id)
+            if result != processed_path:
+                return False
+            os.replace(processed_path, output_path)
+            logger.info("render.silences_applied clip_id=%s", clip_id)
+            return True
         finally:
             if os.path.exists(processed_path):
                 os.remove(processed_path)
+
+    @staticmethod
+    def _file_seconds(path, fallback):
+        """La duración real de ``path``; ``fallback`` si no se puede leer (solo la usa la miniatura)."""
+        try:
+            return FFmpegManager.get_media_duration(path)
+        except (RuntimeError, OSError):
+            return fallback
 
     @staticmethod
     def _discard_unsaved_upload(clip_id, s3_key, thumbnail_key=None):
