@@ -17,6 +17,7 @@ import { LayoutDiagram } from './LayoutDiagram';
 import styles from './NewProject.module.css';
 import {
   LAYOUT_HINTS,
+  alwaysFollowsFaces,
   availableLayouts,
   MANUAL_CAMERA_DEFAULT,
   MAX_CLIPS,
@@ -622,6 +623,8 @@ export interface CustomizeProps {
   plans: Plan[];
   seoCost: number;
   seoMarked: boolean;
+  /** `auto_layout_enabled` of /pricing/: whether the layout «Automático (IA)» is offered. */
+  autoLayout?: boolean;
   /** `Pricing.guided_zoom_enabled`: whether the layout «Zoom guiado (IA)» is offered. */
   guidedZoomEnabled?: boolean;
 }
@@ -638,11 +641,11 @@ export function intelligenceSummary(config: ProjectConfig, seoCost: number): str
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-export function CustomizeSection({ config, set, presetName, modified, open, onOpen, brandKits, kit, plan, plans, seoCost, seoMarked, guidedZoomEnabled = false }: CustomizeProps) {
+export function CustomizeSection({ config, set, presetName, modified, open, onOpen, brandKits, kit, plan, plans, seoCost, seoMarked, guidedZoomEnabled = false, autoLayout = false }: CustomizeProps) {
   const toggle = (panel: CustomizePanel) => onOpen(open === panel ? null : panel);
   const kitId = useId();
   const single = config.project_type === 'single_edit';
-  const facesForced = config.render_layout === 'active';
+  const facesForced = alwaysFollowsFaces(config.render_layout);
   const seoAllowed = plan ? plan.has_seo_optimization : true;
   const seoPlan = seoAllowed ? null : (firstPlanWith(plans, (item) => item.has_seo_optimization)?.name ?? null);
   const kitColors = kit ? [kit.primary_color, kit.secondary_color, kit.accent_color].map((color) => normalizeHex(color, '')).filter(Boolean) : [];
@@ -698,7 +701,7 @@ export function CustomizeSection({ config, set, presetName, modified, open, onOp
                 columns={7}
                 className={styles.layoutCards}
               >
-                {availableLayouts(guidedZoomEnabled).map((layout) => (
+                {availableLayouts(guidedZoomEnabled, autoLayout).map((layout) => (
                   <RadioCard key={layout} value={layout} title={LABELS.render_layout[layout]} media={<LayoutDiagram layout={layout} ratio={config.aspect_ratio} />} />
                 ))}
               </RadioGroup>
@@ -820,7 +823,9 @@ export function CustomizeSection({ config, set, presetName, modified, open, onOp
               <div className={styles.swText}>
                 <span className={styles.rcTitle}>Seguir caras</span>
                 <span className={styles.rcDesc}>
-                  {facesForced
+                  {config.render_layout === 'auto'
+                    ? 'Prendido: el layout Automático (IA) sigue las caras en las escenas donde hay una persona.'
+                    : facesForced
                     ? 'Prendido: el layout Quien habla siempre sigue caras para saber quién habla.'
                     : manualCameraActive(config)
                       ? 'La cámara manual lo reemplaza mientras esté prendida.'

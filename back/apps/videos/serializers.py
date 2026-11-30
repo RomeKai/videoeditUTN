@@ -7,6 +7,7 @@ from rest_framework import serializers
 from rest_framework.fields import empty
 from rest_framework.exceptions import APIException
 from .models import VideoProject, VideoClip, ClipLayer, BrandKit, normalize_color
+from .services.layout_auto import AUTO_LAYOUT, AUTO_LAYOUT_DISABLED, auto_layout_enabled
 from .services.ai.clip_length import CLIP_LENGTH_VALUES, selection_v2_enabled
 from .services import guided_zoom
 from .services.ai.selection_criteria import (
@@ -611,12 +612,21 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             )
         if value == guided_zoom.LAYOUT and not guided_zoom.is_enabled():
             raise serializers.ValidationError({'layout': GUIDED_ZOOM_DISABLED}, code='guided_zoom_disabled')
+        if value == AUTO_LAYOUT and not auto_layout_enabled():
+            raise serializers.ValidationError({'layout': AUTO_LAYOUT_DISABLED}, code='auto_layout_disabled')
         return value
 
     def validate_render_layout(self, value):
         # Creation, the project's PATCH and a rerender all validate here.
         if value == guided_zoom.LAYOUT and not guided_zoom.is_enabled():
             raise serializers.ValidationError(GUIDED_ZOOM_DISABLED, code='guided_zoom_disabled')
+        # «Diseño automático por escena» is opt-in per deployment (AI_AUTO_LAYOUT_ENABLED).
+        # A project that already has it keeps it: sending the same value changes nothing.
+        if (
+            value == AUTO_LAYOUT and not auto_layout_enabled()
+            and getattr(self.instance, 'render_layout', None) != AUTO_LAYOUT
+        ):
+            raise serializers.ValidationError(AUTO_LAYOUT_DISABLED, code='auto_layout_disabled')
         return value
 
     def validate_video_url(self, value):

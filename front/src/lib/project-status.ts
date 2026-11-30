@@ -251,6 +251,7 @@ export const LABELS = {
     podcast: 'Podcast',
     trending: 'Trending',
     guided_zoom: 'Zoom guiado (IA)',
+    auto: 'Automático (IA)',
   },
   intelligence_level: { fast: 'Rápido', smart: 'Inteligente' },
   subtitle_size: { small: 'Chico', medium: 'Mediano', large: 'Grande' },

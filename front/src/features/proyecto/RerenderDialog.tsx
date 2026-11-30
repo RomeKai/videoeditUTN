@@ -8,7 +8,7 @@ import { ApiError } from '@/api/errors';
 import { usePricing, useRerenderProject, useWallet } from '@/api/hooks';
 import { ConfirmCostDialog, useBillingDialogs } from '@/dialogs';
 import { BrandKitRenderNote } from '@/features/brand-kits/KitUnusable';
-import { LAYOUT_HINTS, PIP_CORNERS, availableLayouts, SUBTITLE_COLORS, TRENDING_COLORS, TRENDING_TEXT_MAX, WORDS_PER_LINE } from '@/features/proyectos/new-project-config';
+import { LAYOUT_HINTS, PIP_CORNERS, alwaysFollowsFaces, availableLayouts, SUBTITLE_COLORS, TRENDING_COLORS, TRENDING_TEXT_MAX, WORDS_PER_LINE } from '@/features/proyectos/new-project-config';
 import { RERENDER_APPLIES_SAVED } from '@/lib/brand-kit';
 import { billedSeconds } from '@/features/revision/lib/time';
 import { errorMessage, planLimitKind } from '@/lib/error-messages';
@@ -31,11 +31,11 @@ const RATIOS: Array<{ value: AspectRatio; name: string }> = [
 ];
 
 /**
- * The layouts the dialog offers: the ones of «Nuevo proyecto» (with «Zoom guiado (IA)» only when the backend
- * has it on), and always the one the project has, so it shows as it is.
+ * The layouts the dialog offers: the ones of «Nuevo proyecto» (with «Zoom guiado (IA)» and «Automático (IA)» only
+ * when the backend has each on), and always the one the project has, so it shows as it is.
  */
-export function rerenderLayouts(current: Layout, guidedZoomEnabled: boolean): Layout[] {
-  const offered = availableLayouts(guidedZoomEnabled);
+export function rerenderLayouts(current: Layout, guidedZoomEnabled: boolean, autoLayoutEnabled = false): Layout[] {
+  const offered = availableLayouts(guidedZoomEnabled, autoLayoutEnabled);
   return offered.includes(current) ? offered : [...offered, current];
 }
 
@@ -87,7 +87,7 @@ export function buildRerenderBody(style: RerenderStyle): RerenderRequest {
     render_layout: style.render_layout,
     ...(style.render_layout === 'pip' ? { pip_corner: style.pip_corner } : {}),
     ...(style.render_layout === 'trending' ? { trending_color: style.trending_color, trending_text: style.trending_text.trim() } : {}),
-    use_facetracking: style.render_layout === 'active' || style.use_facetracking,
+    use_facetracking: alwaysFollowsFaces(style.render_layout) || style.use_facetracking,
     remove_silences: style.remove_silences,
     add_subtitles: style.add_subtitles,
     ...(style.add_subtitles
@@ -228,7 +228,7 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
   const changed = changesStyle(project, body);
   const single = project.project_type === 'single_edit';
   const title = single ? 'Volver a renderizar con otro estilo' : 'Renderizar todo de nuevo';
-  const facesForced = style.render_layout === 'active';
+  const facesForced = alwaysFollowsFaces(style.render_layout);
   const postsBlock = rerenderPostsBlock(project);
   const planBlock = rerenderPlanBlock(seconds, plan);
   const blocked = postsBlock ?? planBlock;
@@ -340,7 +340,7 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
             <Select
               value={style.render_layout}
               onChange={(event) => set({ render_layout: event.target.value as Layout })}
-              options={rerenderLayouts(project.render_layout, pricing?.guided_zoom_enabled === true).map((value) => ({ value, label: LABELS.render_layout[value] }))}
+              options={rerenderLayouts(project.render_layout, pricing?.guided_zoom_enabled === true, pricing?.auto_layout_enabled === true).map((value) => ({ value, label: LABELS.render_layout[value] }))}
             />
           </Field>
         </div>
@@ -365,7 +365,7 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
           disabled={facesForced}
           onChange={(value) => set({ use_facetracking: value })}
           label="Seguir caras"
-          description={facesForced ? 'Prendido: el layout Quien habla siempre sigue caras para saber quién habla.' : 'El encuadre sigue a quien aparece en cámara.'}
+          description={style.render_layout === 'auto' ? 'Prendido: el layout Automático (IA) sigue las caras en las escenas donde hay una persona.' : facesForced ? 'Prendido: el layout Quien habla siempre sigue caras para saber quién habla.' : 'El encuadre sigue a quien aparece en cámara.'}
         />
         <Switch checked={style.remove_silences} onChange={(value) => set({ remove_silences: value })} label="Quitar silencios" description="Recorta las pausas largas dentro de cada clip." />
         <Switch checked={style.add_subtitles} onChange={(value) => set({ add_subtitles: value })} label="Subtítulos" description="Se escriben con lo que se dice en el video." />

@@ -99,6 +99,19 @@ export function LayoutDiagram({ layout, ratio }: { layout: Layout; ratio: Aspect
         </>
       );
       break;
+    case 'auto':
+      // Three scenes, each with its own framing: a face, a screen shown whole, two people.
+      shapes = (
+        <>
+          {box({ left: 2, right: 2, top: 2, height: '30%' }, styles.dgV)}
+          {box({ left: '38%', top: '8%', width: '24%', height: wide ? '18%' : '12%', borderRadius: '50%' }, styles.dgRing)}
+          {box({ left: 2, right: 2, top: '35%', height: '30%' }, styles.dgBlack)}
+          {box({ left: '12%', right: '12%', top: '42%', height: '16%' }, styles.dgText)}
+          {box({ left: 2, width: '46%', bottom: 2, height: '30%' }, styles.dgV)}
+          {box({ right: 2, width: '46%', bottom: 2, height: '30%' }, styles.dgV2)}
+        </>
+      );
+      break;
     case 'guided_zoom':
       // A slide with lines of text, and the frame around the one being named.
       shapes = (

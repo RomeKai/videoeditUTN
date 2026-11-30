@@ -4,11 +4,13 @@ import {
   DEFAULT_CONFIG,
   MANUAL_CAMERA_DEFAULT,
   PRESETS,
+  BASE_LAYOUTS,
   allowedLayout,
   availableLayouts,
   buildCreateBody,
   buildPromptBody,
   configFromProject,
+  followsFaces,
   loadLastConfig,
   manualCameraActive,
   matchesPreset,
@@ -223,6 +225,24 @@ describe('opciones de los layouts nuevos', () => {
       expect(manualCameraActive(config({ render_layout, manual_camera: true, manual_camera_zoom: 1.2 }))).toBe(true);
     }
     expect(manualCameraActive(config({ render_layout: 'trending', manual_camera: true, manual_camera_zoom: 1.2 }))).toBe(false);
+  });
+
+  it('«Automático (IA)» se ofrece solo si el backend lo tiene prendido, junto con «Zoom guiado (IA)»', () => {
+    expect(availableLayouts(false, false)).toEqual([...BASE_LAYOUTS]);
+    expect(availableLayouts(false, true)).toEqual(['auto', ...BASE_LAYOUTS]);
+    expect(availableLayouts(true, true)).toEqual(['auto', ...BASE_LAYOUTS, 'guided_zoom']);
+    // Una configuración copiada con `auto` vuelve al layout por defecto donde no se ofrece.
+    expect(allowedLayout('auto', true, false)).toBe(DEFAULT_CONFIG.render_layout);
+    expect(allowedLayout('auto', false, true)).toBe('auto');
+    expect(allowedLayout('guided_zoom', false, true)).toBe(DEFAULT_CONFIG.render_layout);
+    expect(allowedLayout('versus', false, false)).toBe('versus');
+    expect(DEFAULT_CONFIG.render_layout).not.toBe('auto');
+  });
+
+  it('«Automático (IA)» siempre sigue caras y no tiene cámara manual', () => {
+    expect(followsFaces(config({ render_layout: 'auto', use_facetracking: false }))).toBe(true);
+    expect(buildCreateBody(file, config({ render_layout: 'auto', use_facetracking: false })).use_facetracking).toBe(true);
+    expect(manualCameraActive(config({ render_layout: 'auto', manual_camera: true, manual_camera_zoom: 1.2 }))).toBe(false);
   });
 });
 

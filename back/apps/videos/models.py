@@ -152,6 +152,8 @@ class VideoProject(models.Model):
         TRENDING = 'trending', 'Trending'
         # Opt-in, behind AI_GUIDED_ZOOM_ENABLED (services/guided_zoom).
         GUIDED_ZOOM = 'guided_zoom', 'Zoom guiado (IA)'
+        # Diseño automático por escena (services/layout_auto). Solo con AI_AUTO_LAYOUT_ENABLED.
+        AUTO = 'auto', 'Automático (IA)'
 
     class PipCorner(models.TextChoices):
         BOTTOM_RIGHT = 'bottom-right', 'Abajo a la derecha'

@@ -272,6 +272,12 @@ AI_CORE_V2_ENABLED = env.bool('AI_CORE_V2_ENABLED', default=False)
 # switch stays the kill switch.
 AI_CORE_V2_ALLOWLIST = env.list('AI_CORE_V2_ALLOWLIST', default=[])
 
+# «Diseño automático por escena»: the layout `auto` (services/layout_auto), which
+# splits each clip into scenes and gives each one its own layout. Local analysis
+# only (no provider calls). Off: /pricing/ says so, the web does not offer it and
+# the API refuses render_layout='auto'.
+AI_AUTO_LAYOUT_ENABLED = env.bool('AI_AUTO_LAYOUT_ENABLED', default=False)
+
 # LiteLLM reads model capabilities (reasoning support, prices) from its bundled map
 # instead of downloading the latest one on import: the map is pinned with the
 # library version, and importing never depends on the network (AICORE-14).

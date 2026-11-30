@@ -1672,6 +1672,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `upload_extensions` | string[] |
 | `selection_criteria_max_chars` | number |
 | `prompt_max_chars` | number |
+| `auto_layout_enabled` (opcional) | boolean |
 | `clip_length_enabled` (opcional) | boolean |
 | `guided_zoom_enabled` (opcional) | boolean |
 
@@ -2098,7 +2099,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 
 **IntelligenceLevel:** "fast" \| "smart"
 
-**Layout:** "fill" \| "fit" \| "blurred" \| "split" \| "pip" \| "versus" \| "active" \| "reaction" \| "cinematic" \| "podcast" \| "trending" \| "guided_zoom"
+**Layout:** "fill" \| "fit" \| "blurred" \| "split" \| "pip" \| "versus" \| "active" \| "reaction" \| "cinematic" \| "podcast" \| "trending" \| "guided_zoom" \| "auto"
 
 **LinkProbe**
 

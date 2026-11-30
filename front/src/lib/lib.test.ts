@@ -100,6 +100,7 @@ const PRICING: Pricing = {
   upload_extensions: ['.mp4'],
   selection_criteria_max_chars: 500,
   prompt_max_chars: 1000,
+  auto_layout_enabled: false,
 };
 
 describe('estimado de costo (misma fórmula que PricingEngine)', () => {

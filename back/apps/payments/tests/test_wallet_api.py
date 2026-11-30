@@ -319,6 +319,7 @@ class PricingTests(APITestCase):
             'upload_extensions': ['.mp4', '.mov', '.avi'],
             'selection_criteria_max_chars': 300,
             'prompt_max_chars': 1000,
+            'auto_layout_enabled': False,
             'clip_length_enabled': False,
             'guided_zoom_enabled': False,
         })

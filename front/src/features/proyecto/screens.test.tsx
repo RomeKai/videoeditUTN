@@ -948,6 +948,13 @@ describe('D5 · Resultado del video completo', () => {
       for (const enabled of [false, true]) expect(rerenderLayouts('guided_zoom', enabled).filter((layout) => layout === 'guided_zoom')).toHaveLength(1);
     });
 
+    it('«Automático (IA)» sale de la misma lista: solo con su flag, o si el proyecto ya lo tiene', () => {
+      expect(rerenderLayouts('fill', false, false)).not.toContain('auto');
+      expect(rerenderLayouts('fill', false, true)[0]).toBe('auto');
+      expect(rerenderLayouts('fill', true, true)).toEqual(expect.arrayContaining(['auto', 'guided_zoom']));
+      for (const enabled of [false, true]) expect(rerenderLayouts('auto', false, enabled).filter((layout) => layout === 'auto')).toHaveLength(1);
+    });
+
     it('apagado en el backend, no se ofrece', async () => {
       const { select } = await layoutSelect();
       expect(within(select).getByRole('option', { name: 'Trending' })).toBeInTheDocument();

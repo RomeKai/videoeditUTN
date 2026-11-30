@@ -2287,6 +2287,7 @@
     ],
     "selection_criteria_max_chars": 300,
     "prompt_max_chars": 1000,
+    "auto_layout_enabled": false,
     "clip_length_enabled": false,
     "guided_zoom_enabled": false
   },

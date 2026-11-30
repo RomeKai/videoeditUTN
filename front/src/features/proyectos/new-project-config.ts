@@ -251,9 +251,13 @@ export function subtitlesSummary(config: ProjectConfig, brandColor?: string | nu
   ].join(' · ');
 }
 
-/** The layout "Quien habla" always follows faces to know who is speaking. */
+/** The layouts that always follow faces: "Quien habla" to know who is speaking, and "Automático (IA)" as part of its design. */
+export function alwaysFollowsFaces(layout: Layout): boolean {
+  return layout === 'active' || layout === 'auto';
+}
+
 export function followsFaces(config: Pick<ProjectConfig, 'render_layout' | 'use_facetracking'>): boolean {
-  return config.render_layout === 'active' || config.use_facetracking;
+  return alwaysFollowsFaces(config.render_layout) || config.use_facetracking;
 }
 
 /** Layouts with a camera pane: the manual camera applies to them. */
@@ -287,14 +291,20 @@ export function manualCameraActive(config: ProjectConfig): boolean {
 /** Layouts the backend takes only with a setting on: offered when `Pricing` says so. */
 export const GUIDED_ZOOM_LAYOUT: Layout = 'guided_zoom';
 
-/** The layouts of the picker, in order. «Zoom guiado (IA)» only when the backend has it on. */
-export function availableLayouts(guidedZoomEnabled: boolean): Layout[] {
-  return [...BASE_LAYOUTS, ...(guidedZoomEnabled ? [GUIDED_ZOOM_LAYOUT] : [])];
+export const AUTO_LAYOUT: Layout = 'auto';
+
+/**
+ * The layouts a screen offers, in order (C1 and the rerender dialog). «Automático (IA)» goes first and «Zoom guiado (IA)»
+ * last, each only when the backend has it on (`Pricing.auto_layout_enabled`, `Pricing.guided_zoom_enabled`).
+ */
+export function availableLayouts(guidedZoomEnabled: boolean, autoLayoutEnabled = false): Layout[] {
+  return [...(autoLayoutEnabled ? [AUTO_LAYOUT] : []), ...BASE_LAYOUTS, ...(guidedZoomEnabled ? [GUIDED_ZOOM_LAYOUT] : [])];
 }
 
-/** `layout`, or the default one when it cannot be chosen (a copied project had «Zoom guiado» and it is off now). */
-export function allowedLayout(layout: Layout, guidedZoomEnabled: boolean): Layout {
-  return layout === GUIDED_ZOOM_LAYOUT && !guidedZoomEnabled ? DEFAULT_CONFIG.render_layout : layout;
+/** `layout`, or the default one when it cannot be chosen (a copied project had an opt-in layout that is off now). */
+export function allowedLayout(layout: Layout, guidedZoomEnabled: boolean, autoLayoutEnabled = false): Layout {
+  const off = (layout === GUIDED_ZOOM_LAYOUT && !guidedZoomEnabled) || (layout === AUTO_LAYOUT && !autoLayoutEnabled);
+  return off ? DEFAULT_CONFIG.render_layout : layout;
 }
 
 export const LAYOUT_HINTS: Record<Layout, string> = {
@@ -310,6 +320,7 @@ export const LAYOUT_HINTS: Record<Layout, string> = {
   podcast: 'Podcast: dos personas, una en cada mitad, y cada una seguida por separado.',
   trending: 'Trending: el video con un borde de gradiente que gira y un texto arriba.',
   guided_zoom: 'Zoom guiado (IA): para charlas con diapositivas, código o diagramas. El encuadre va al texto en pantalla que se nombra.',
+  auto: 'Automático (IA): cada escena con el layout que le conviene. Una persona llena el cuadro, dos van una en cada mitad y las pantallas se ven enteras.',
 };
 
 /** Configuration of an existing project, for "Crear de nuevo" and "Duplicar configuración". */

@@ -14,6 +14,7 @@ beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => {
   server.resetHandlers();
   MOCK_SETTINGS.guidedZoomEnabled = false;
+  MOCK_SETTINGS.autoLayoutEnabled = false;
 });
 afterAll(() => server.close());
 
@@ -210,6 +211,32 @@ describe('C1 · Nuevo proyecto', () => {
       await user.selectOptions(kit, name);
       expect(within(side).getByTestId('cost-total')).toHaveTextContent('1.944');
     }
+  });
+
+  it('layout: «Automático (IA)» aparece si /pricing/ dice que está habilitado, y siempre sigue caras', async () => {
+    MOCK_SETTINGS.autoLayoutEnabled = true;
+    const user = await open('estudio-norte');
+    await user.click(screen.getByRole('button', { name: /^Estilo/ }));
+    const auto = screen.getByRole('radio', { name: 'Automático (IA)' });
+    expect(auto).not.toBeChecked(); // nunca es el layout por defecto
+
+    await user.click(auto);
+    expect(screen.getByText(/cada escena con el layout que le conviene/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Avanzado/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Inteligencia/ }));
+    const faces = screen.getByRole('switch', { name: 'Seguir caras' });
+    expect(faces).toBeChecked();
+    expect(faces).toBeDisabled();
+  });
+
+  it('layout: sin «Automático (IA)» en /pricing/ no se ofrece ni queda elegido', async () => {
+    // Una configuración recordada con `auto` (de cuando estaba habilitado) vuelve a «Llenar».
+    saveLastConfig(USER_IDS.lucia, { ...DEFAULT_CONFIG, render_layout: 'auto' });
+    const user = await open('estudio-norte');
+    await user.click(screen.getByRole('button', { name: /^Estilo/ }));
+    expect(screen.getByRole('radio', { name: 'Versus' })).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Automático (IA)' })).not.toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Llenar' })).toBeChecked();
   });
 
   it('layout: «Zoom guiado (IA)» no se ofrece si el backend no lo tiene habilitado', async () => {
