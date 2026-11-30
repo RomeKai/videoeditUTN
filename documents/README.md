@@ -38,6 +38,8 @@ Qué hay en esta carpeta y por dónde empezar.
 |---|---|
 | Las variables de entorno y qué hace cada una | [`back/.env.example`](../back/.env.example) y [la configuración en `ia/07`](ia/07-capacidad-costos-y-operacion.md#configuración) |
 | Qué significa un evento de log, o qué mirar si algo anda mal | [`ia/07`, «Operación: eventos de log»](ia/07-capacidad-costos-y-operacion.md#operación-eventos-de-log) |
+| Cómo anda el pipeline: métricas por etapa, logs en JSON y la alerta por tarea que falla | [`ia/07`, «Operación: métricas, logs y alertas»](ia/07-capacidad-costos-y-operacion.md#operación-métricas-logs-y-alertas) |
+| La vista previa gratis de un clip, antes de pagar su render | [`ia/06`, «Vista previa de un clip»](ia/06-render-caras-y-hablante.md#vista-previa-de-un-clip) |
 | Conectar redes y publicar: estados, errores y reintentos | [`ia/05`](ia/05-seo-y-publicacion.md) y el [runbook de redes](runbooks/redes-sociales-prueba.md) |
 | El modo mantenimiento | [Runbook de la demo, «Si algo falla»](runbooks/demo.md#6-si-algo-falla) y `MAINTENANCE_MODE` en [`ia/07`](ia/07-capacidad-costos-y-operacion.md#otros-settings-de-la-plataforma) |
 | El contrato de la API, endpoint por endpoint | [`front/src/api/CONTRACT.md`](../front/src/api/CONTRACT.md) (generado) |
