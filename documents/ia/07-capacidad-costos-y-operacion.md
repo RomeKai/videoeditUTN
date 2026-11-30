@@ -76,6 +76,7 @@ sequenceDiagram
 |---------|--------------------|---------|--------|--------------------|
 | Transcripción con Groq (`_stage_transcribe`) | `groq/<AI_DEFAULT_TRANSCRIPTION_MODEL>` | `_transcription_demand`: `audio_seconds` = duración del video (mínimo 1) y `requests` = un request por ventana de 598 s (600 s menos 2 s de solapamiento) | `_audio_usage`: segundos facturados. `requests` no se ajusta | `transcribed` |
 | Selección V2 (`_stage_select_clips`) | `_selection_models(True)`: el primario y el fallback si es distinto y su proveedor tiene key | `_llm_demand`: `tokens` = `ceil(minutos × AI_CAPACITY_LLM_TOKENS_PER_AUDIO_MINUTE) + AI_CAPACITY_LLM_PROMPT_TOKENS + AI_CAPACITY_LLM_OUTPUT_TOKENS` (mínimo 1 minuto) y `requests` = 1, en cada modelo | `_llm_usage_by_model` con los intentos. Si falla, `_selection_failure_usage` | `clips_selected` |
+| Selección v2 (`_stage_select_clips` con `AI_SELECTION_V2_ENABLED`) | Los mismos de la selección V2 | `_selection_v2_demand`: `tokens` = `2 × ceil(minutos × AI_CAPACITY_LLM_TOKENS_PER_AUDIO_MINUTE) + 3 × (AI_CAPACITY_LLM_PROMPT_TOKENS + AI_CAPACITY_LLM_OUTPUT_TOKENS)` y `requests` = 3 (candidatos, top-up y rúbrica; [03](03-transcripcion-moderacion-seleccion.md#capacidad-uso-y-costo)) | Igual que la selección V2, con todas las llamadas hechas | `clips_selected` |
 | Selección legacy | `_selection_models(False)`: el modelo de `GeminiFlashStrategy` (`AI_DEFAULT_LLM_MODEL`) | Igual que V2, solo en ese modelo | Ninguno: el selector legacy no informa tokens y queda la reserva | `clips_selected` |
 | Lector de prompts (`_PromptParseCapacity`) | `_selection_models(True)` | `ceil(caracteres del prompt / 4) + AI_CAPACITY_LLM_PROMPT_TOKENS + AI_CAPACITY_LLM_OUTPUT_TOKENS` tokens y 1 request | Igual que la selección V2 | La etapa siguiente a la actual |
 | SEO (`_generate_social_metadata`) | `_selection_models(True)` | `_seo_demand`: `ceil((caracteres del transcript del clip + del título) / 4) + AI_CAPACITY_LLM_PROMPT_TOKENS + AI_CAPACITY_LLM_OUTPUT_TOKENS` tokens y 1 request | Igual que la selección V2. Si la moderación frena el post antes del LLM, `_release_seo_capacity` devuelve todo | `seo` |
@@ -355,6 +356,8 @@ Todos los settings de IA de [settings/base.py](../../back/backend/settings/base.
 | `AI_CLIP_MIN_SECONDS` / `AI_CLIP_MAX_SECONDS` | `15.0` / `60.0` | Duración de un clip anclado a palabras |
 | `AI_CLIP_SNAP_TOLERANCE_SECONDS` | `1.0` | Tolerancia para ajustar los bordes a palabras |
 | `AI_CLIP_PAUSE_SECONDS` | `0.5` | Pausa mínima entre palabras que cuenta como borde natural |
+| `AI_SELECTION_V2_ENABLED` | `False` | Selección v2 ([03](03-transcripcion-moderacion-seleccion.md#selección-v2-optativa-apagada-por-defecto)): dos pasadas con rúbrica, cortes refinados, duración de los clips por proyecto y cantidad garantizada. `GET pricing/` lo informa como `clip_length_enabled`. Apagado, la selección, su costo y la API son los de antes |
+| `AI_CLIP_SENTENCE_SNAP_SECONDS` | `3.0` | Solo con selección v2: cuánto puede moverse un borde para caer en un borde de oración |
 | `AI_DEFAULT_TRANSCRIPTION_MODEL` | `whisper-large-v3-turbo` | Modelo de Groq. Su bucket es `groq/<modelo>` |
 | `AI_TRANSCRIPTION_TIMEOUT_SECONDS` | `120.0` | Timeout de cada request a Groq (un chunk de audio); conectar tiene 5 s. Sin reintentos del SDK: el provider reintenta el chunk ante 429, 5xx o conexión, y un timeout es `AITimeoutError` y reintenta Celery |
 | `TRANSCRIPTION_BACKEND` | `groq` | Backend con V2: `groq` o `local`. Sin fallback automático entre ellos |
@@ -428,6 +431,24 @@ No son de IA, pero se configuran en el mismo entorno. El detalle de los de redes
 
 Los demás límites de intentos (`THROTTLE_*`, `LOGIN_FAILURES_*`), los de email y los de pagos están comentados en `back/.env.example`.
 
+## Operación: métricas, logs y alertas
+
+Tres piezas de INFRA-02 para ver cómo anda el pipeline sin entrar a la base.
+
+- **Métricas del pipeline.** `python manage.py pipeline_metrics` (`--hours`, 24 por defecto; `--json`) y `GET /api/v1/ops/pipeline-metrics/?hours=24` (`PipelineMetricsView`, solo staff: `IsAdminUser`; `hours` entre 1 y 2160, si no 400). Los dos leen `collect` ([services/pipeline_metrics.py](../../back/apps/videos/services/pipeline_metrics.py)) sobre los proyectos creados en la ventana, hasta 5000: por etapa y para el proxy web, cuántas corridas y su duración p50, p95 y máxima (de `metadata['stage_durations']`; `render_dispatched` es el render entero, del despacho al cierre); proyectos por estado; fallas por `pipeline_error_code`; y `failure_rate` (fallidos sobre terminados). Solo cuentas, duraciones y códigos: ni títulos, ni transcripts, ni usuarios.
+- **Logs en JSON.** Con `LOG_FORMAT=json` cada línea es un objeto JSON (`JsonFormatter`, [structured_logging.py](../../back/apps/core/structured_logging.py)): `ts`, `level`, `logger`, `event` (el prefijo `dominio.evento` de la [tabla de eventos](#operación-eventos-de-log)), `message`, `service` (`LOG_SERVICE`) y cada campo de `extra`. Dentro de una tarea de Celery suma `task_name` y `task_id` (`CeleryTaskContextFilter`), para seguir una corrida. No agrega datos del pedido.
+- **Alerta por tarea que falla seguido.** [task_alerts.py](../../back/apps/core/task_alerts.py) cuenta en Redis los fallos finales seguidos de cada tarea, por nombre y entre todos los workers; los reintentos no cuentan y un éxito lo vuelve a cero. Al llegar a `TASK_FAILURE_ALERT_THRESHOLD`, y en cada múltiplo, escribe el log CRITICAL `alert.task_failing` (tarea, cantidad y clase del error) y manda un email a `ADMIN_EMAILS` si está cargado. El contador vence después de un día sin fallos. Un error de Redis o del email se loguea y no rompe la tarea.
+
+| Setting | Default | Efecto |
+|---------|---------|--------|
+| `LOG_FORMAT` | `text` con `DEBUG`, si no `json` | Formato de los logs |
+| `LOG_LEVEL` | `INFO` | Nivel mínimo |
+| `LOG_SERVICE` | vacío | Etiqueta de cada línea (`web`, `worker`, `beat`) |
+| `TASK_FAILURE_ALERT_THRESHOLD` | `3` | Fallos seguidos de una tarea que disparan la alerta. `0` la apaga |
+| `ADMIN_EMAILS` | `[]` | Direcciones que reciben las alertas, separadas por coma |
+| `CELERY_WORKER_MAX_TASKS_PER_CHILD` | `50` | Cada proceso del worker se reemplaza después de esa cantidad de tareas: MoviePy y FFmpeg dejan memoria que no vuelve |
+| `CELERY_WORKER_MAX_MEMORY_PER_CHILD` | `0` (apagado) | En KiB. Un proceso que la pasó se reemplaza al terminar su tarea, nunca en el medio. |
+
 ## Operación: eventos de log
 
 Los eventos tienen nombre estable y llevan ids, códigos y números, nunca texto del usuario. Se buscan por prefijo.
@@ -461,6 +482,8 @@ Los eventos tienen nombre estable y llevan ids, códigos y números, nunca texto
 | `account_email.` | `sent`, `skipped` (`reason`: `no_account` o `verified`), `send_failed` (la clase del error), `not_queued` (la cola no respondió: 502), `unknown_kind`. `kind` es `resend_verification` o `password_reset` | [users/tasks.py](../../back/apps/users/tasks.py), [users/views_auth.py](../../back/apps/users/views_auth.py) |
 | `probe_link.` | `ok`, `rejected` (`code`), `failed` (`provider`, `code`, clase del error), `dns_failed`. Con el id del usuario, nunca el link | [link_probe.py](../../back/apps/videos/services/link_probe.py) |
 | `clips_zip.` / `clip_download.` | `built` (clips, bytes, duración), `lock_fallback`, `lock_unavailable`, `lock_not_owned`, `lock_release_failed`, `size_failed`, `read_failed`, `store_failed`, `client_failed`, `storage_failed`, `no_disk`, `timeout`, `delete_failed`, `cleanup_failed`; `clip_download.failed` | [clip_download.py](../../back/apps/videos/services/clip_download.py), [views_project_data.py](../../back/apps/videos/views_project_data.py) |
+| `preview.` | `requested`, `ready`, `failed` (la clase del error), `cleanup` (`deleted`) y `cleanup_failed`: la vista previa gratis de un clip ([06](06-render-caras-y-hablante.md#vista-previa-de-un-clip)) | [clip_preview.py](../../back/apps/videos/services/clip_preview.py) |
+| `alert.` | `task_failing` (CRITICAL: una tarea falló varias veces seguidas, [ver arriba](#operación-métricas-logs-y-alertas)) | [task_alerts.py](../../back/apps/core/task_alerts.py) |
 | `render.` (velocidad) | `fast_composite_unavailable` y `fast_composite_failed` (con la clase del error: el clip, o ese compuesto, se arma con MoviePy, más lento y con los mismos cuadros), `unknown_preset`, `bad_setting` (con el nombre del setting, nunca su valor: se usa el valor por defecto) | [fast_composite.py](../../back/apps/videos/services/fast_composite.py), [moviepy_utils.py](../../back/apps/videos/utils/moviepy_utils.py) |
 | `face_tracker.` | `mediapipe_unavailable`, `detector_unavailable`, `detector_failed`, `tracked`, `no_faces`, `failed`, `all_frames_failed` | [face_tracker.py](../../back/apps/videos/services/face_tracker.py) |
 | `speaker.` / `layout.` | `speaker.timeline`, `speaker.audio_failed`, `speaker.frames_failed`, `layout.active_speaker`, `layout.active_speaker_failed` | [speaker_engine.py](../../back/apps/videos/services/speaker_engine.py), [layouts/pro.py](../../back/apps/videos/services/layouts/pro.py) |
@@ -562,6 +585,28 @@ El render aplica el brand kit del proyecto (su fuente, los colores de los subtí
 | Fuente o logo del kit que no se puede dibujar, o kit borrado | El render no falla por eso: sale con los valores por defecto y se cobra como entregado. El kit queda marcado (`font_unusable` / `logo_unusable`) y ese archivo deja de contar en el estilo: el clip **no** queda desactualizado, así que nada invita a pagar otro render que daría lo mismo, y la web pide subir el archivo de nuevo. La marca se pone solo cuando es seguro que el archivo no sirve (entero y no es una fuente o una imagen, o un logo demasiado grande) y solo se va subiendo el archivo de nuevo. Cualquier otro tropiezo de un render (storage, archivo que no está, disco, memoria) no marca el kit: el clip queda con `style_outdated` y otro render lo dibuja. |
 
 Al desplegar esto no cambia el saldo de nadie ni queda ningún clip marcado: un clip renderizado antes no tiene los campos del kit en `rendered_style`, y un campo que falta cuenta como sin cambios. Esos clips siguen sin el kit hasta que alguien los renderice de nuevo.
+
+## Operación: comparar la selección v2
+
+Para decidir si prender `AI_SELECTION_V2_ENABLED`, `compare_selection` corre las dos selecciones sobre proyectos que ya existen y las muestra lado a lado. No hace falta prender nada antes.
+
+```bash
+# En la máquina de la demo (alias `demo` de documents/runbooks/demo-en-la-nube.md)
+demo exec web python manage.py compare_selection <id_de_proyecto> [<otro_id> ...]
+# Probar otra duración de clips para la v2
+demo exec web python manage.py compare_selection <id_de_proyecto> --clip-length long
+# Media corrida: los clips que el proyecto ya tiene como «antes»
+demo exec web python manage.py compare_selection <id_de_proyecto> --stored-as-old
+# Terminal angosta: una tabla debajo de la otra
+demo exec web python manage.py compare_selection <id_de_proyecto> --stacked
+```
+
+- El id del proyecto es el de su URL en la web (`/proyectos/<id>`). Tiene que tener transcript guardado: cualquier proyecto que llegó a la revisión.
+- **No escribe nada en el proyecto y no cobra tokens.** Las llamadas al modelo son reales (unos 3,5 centavos de dólar por proyecto de 20 minutos entre las dos selecciones) y pasan por los buckets de capacidad si están prendidos.
+- Cada llamada deja una fila `AIUsageRecord` con etapa `selection_eval`. `export_ai_pilot_metrics --level record` las muestra con esa etapa; `--level project` no las suma al costo del proyecto, que solo cuenta `transcription` y `selection`.
+- La salida tiene títulos y palabras del video: queda en la terminal de quien lo corre, nunca en logs.
+- Qué mirar: si los clips de la v2 abren con una frase que engancha y cierran una idea, si los motivos de la rúbrica coinciden con lo que uno ve, cuántos segundos suman (el render se cobra por segundo) y el costo de las llamadas de cada lado.
+- Para prenderlo después: `AI_SELECTION_V2_ENABLED=True` en el `.env` de `web` y de `worker`, y reiniciar los dos. Para apagarlo, `False` y reiniciar: los proyectos ya seleccionados no cambian.
 
 ## Operación: detener un render
 

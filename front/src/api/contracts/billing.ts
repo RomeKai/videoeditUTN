@@ -57,6 +57,11 @@ export const Pricing = z.object({
   selection_criteria_max_chars: z.number().int().positive(),
   /** prompt_max_chars() */
   prompt_max_chars: z.number().int().positive(),
+  /**
+   * Setting AI_SELECTION_V2_ENABLED: whether the creation reads `clip_length` («Duración de los clips»). False or
+   * missing (an older backend): the web app does not offer the choice and does not send the field.
+   */
+  clip_length_enabled: z.boolean().optional(),
 });
 export type Pricing = z.infer<typeof Pricing>;
 
@@ -282,7 +287,7 @@ export const getPricing = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/payments/views.py · PricingView + services/estimate.py · pricing_values',
-    note: 'Público, sin token. Los valores de PricingEngine (apps/payments/services/pricing_engine.py), los topes de subida de apps/videos/serializers.py y los settings `AI_SINGLE_EDIT_MAX_DURATION_SECONDS`, `AI_UPLOAD_MAX_DURATION_SECONDS`, `AI_PROMPT_MAX_CHARS` y `TOKEN_PRICE_USD`. Los decimales llegan como texto (`"0.5"`).',
+    note: 'Público, sin token. Los valores de PricingEngine (apps/payments/services/pricing_engine.py), los topes de subida de apps/videos/serializers.py y los settings `AI_SINGLE_EDIT_MAX_DURATION_SECONDS`, `AI_UPLOAD_MAX_DURATION_SECONDS`, `AI_PROMPT_MAX_CHARS` y `TOKEN_PRICE_USD`. Los decimales llegan como texto (`"0.5"`). `clip_length_enabled` es el setting `AI_SELECTION_V2_ENABLED`: con `false` (el default) la web no ofrece «Duración de los clips».',
   },
   screens: ['C1', 'A6', 'G3', 'G4', 'D2', 'D1 (diálogo)'],
 });

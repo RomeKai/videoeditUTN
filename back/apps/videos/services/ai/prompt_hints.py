@@ -27,6 +27,11 @@ aplicar" instead of saying that everything asked for was applied (rehearsal 9:
 "clips de 30 segundos... con música de fondo y el logo de mi marca" showed
 "Aplicamos todo lo que pediste").
 
+``clip_length_hint``: the clip length a request names ("clips de 30
+segundos", "clips cortos"), as one of the ranges of ``clip_length``. Only
+selection v2 (``AI_SELECTION_V2_ENABLED``) applies it; then the ask is no
+longer listed as not applied (``prompt_validator.unsupported_entries``).
+
 Matched on the request in lower case and without accents. Nothing here is
 logged.
 """
@@ -272,6 +277,71 @@ _CLIP_DURATION = re.compile(
     rf"|\b{_TIME}\s+(?:de\s+duracion|cada\s+(?:uno|clip))\b"
     rf"|\b{_CLIP_WORD}\s+(?:(?:bien|mas|muy)\s+)?(?:cort[oa]s?|larg[oa]s?|breves?)\b"
 )
+
+
+# The length a request names for its clips, read from the same phrases.
+_TIME_VALUE = re.compile(
+    r"(?P<amount>\d+|un|una|medio|media|dos|tres)\s*(?P<unit>s|seg|segs|segundos?|min|mins|minutos?)\b"
+)
+_AMOUNT_WORDS = {"un": 1.0, "una": 1.0, "medio": 0.5, "media": 0.5, "dos": 2.0, "tres": 3.0}
+_AT_MOST = re.compile(r"\b(?:menos de|hasta|maximo|como mucho|a lo sumo)\s+(?:de\s+)?$")
+_AT_LEAST = re.compile(r"\b(?:mas de|minimo|al menos|por lo menos|como minimo)\s+(?:de\s+)?$")
+_SHORT_CLIPS = re.compile(rf"\b{_CLIP_WORD}\s+(?:(?:bien|mas|muy)\s+)?(?:cort[oa]s?|breves?)\b")
+_LONG_CLIPS = re.compile(rf"\b{_CLIP_WORD}\s+(?:(?:bien|mas|muy)\s+)?larg[oa]s?\b")
+
+
+def clip_length_hint(prompt: Any) -> Optional[str]:
+    """
+    The clip length a request names in words nobody can read two ways:
+    ``short``, ``medium`` or ``long`` (``clip_length.CLIP_LENGTH_RANGES``),
+    or None.
+
+    - "clips de 30 segundos", "que duren un minuto": the nearest range.
+      "De menos de un minuto", "hasta 30 segundos": the longest range that
+      never passes it. "De más de un minuto": the shortest that never goes
+      under it.
+    - "clips cortos" is ``short`` and "clips largos" is ``long``.
+    - Conservative, like ``recognised_options``: a clause that denies or
+      doubts ("no", "sin", a question) gives nothing, and so do two
+      different lengths in one request. The ask then stays listed as not
+      applied (``unsupported_asks``) instead of being guessed.
+    """
+    from apps.videos.services.ai.clip_length import (
+        clip_length_at_least,
+        clip_length_at_most,
+        clip_length_for_seconds,
+    )
+
+    text = normalize(prompt)
+    if not text:
+        return None
+    found: List[str] = []
+    for clause in _plain_clauses(text):
+        match = _CLIP_DURATION.search(clause)
+        if not match:
+            continue
+        if _SHORT_CLIPS.search(match.group(0)):
+            found.append("short")
+            continue
+        if _LONG_CLIPS.search(match.group(0)):
+            found.append("long")
+            continue
+        time = _TIME_VALUE.search(match.group(0))
+        if not time:
+            continue
+        amount = _AMOUNT_WORDS.get(time.group("amount"))
+        if amount is None:
+            amount = float(time.group("amount"))
+        seconds = amount * (60.0 if time.group("unit").startswith("min") else 1.0)
+        before = match.group(0)[: time.start()]
+        if _AT_MOST.search(before):
+            found.append(clip_length_at_most(seconds))
+        elif _AT_LEAST.search(before):
+            found.append(clip_length_at_least(seconds))
+        else:
+            found.append(clip_length_for_seconds(seconds))
+    distinct = list(dict.fromkeys(found))
+    return distinct[0] if len(distinct) == 1 else None
 
 
 def _is_ask(key: str, clause: str, match) -> bool:

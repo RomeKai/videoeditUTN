@@ -153,6 +153,7 @@ class LiteLLMSelectionProvider:
         editing_style: str = "dynamic",
         segments: Optional[Sequence[Mapping[str, Any]]] = None,
         selection_criteria: Optional[str] = None,
+        rules: Optional[ClipRules] = None,
     ) -> AIExecutionResult[ClipSelectionResult]:
         """
         Analyzes a transcription and selects viral-worthy clips.
@@ -167,6 +168,8 @@ class LiteLLMSelectionProvider:
                 ``text``. Preferred input: lets the LLM cut on real timestamps.
             selection_criteria: Optional user preference ("momentos de humor").
                 User data, isolated; never changes the rules (PTE-02).
+            rules: Boundary rules of this project (its clip length, selection
+                v2). None reads the ``AI_CLIP_*`` settings, as before.
 
         Returns:
             AIExecutionResult wrapping a validated ClipSelectionResult.
@@ -192,6 +195,7 @@ class LiteLLMSelectionProvider:
             editing_style=editing_style,
             timestamped=timestamped,
             selection_criteria=selection_criteria,
+            rules=rules,
         )
 
         # Every attempt made, in order: a billed primary whose output was unusable
@@ -206,6 +210,7 @@ class LiteLLMSelectionProvider:
                 video_duration=video_duration,
                 target_count=target_count,
                 segments=segments,
+                rules=rules,
             )
             attempts.append(usage)
             self._log_success("primary", result, usage)
@@ -244,6 +249,7 @@ class LiteLLMSelectionProvider:
                     video_duration=video_duration,
                     target_count=target_count,
                     segments=segments,
+                    rules=rules,
                 )
                 attempts.append(usage)
                 self._log_success("fallback", result, usage)
@@ -273,6 +279,7 @@ class LiteLLMSelectionProvider:
         video_duration: float,
         target_count: Optional[int] = None,
         segments: Optional[Sequence[Mapping[str, Any]]] = None,
+        rules: Optional[ClipRules] = None,
     ) -> Tuple[ClipSelectionResult, ProviderUsage]:
         """
         One provider attempt. On success returns the usage tagged with ``role``.
@@ -288,6 +295,7 @@ class LiteLLMSelectionProvider:
                 video_duration=video_duration,
                 target_count=target_count,
                 segments=segments,
+                rules=rules,
             )
         except Exception as exc:
             if is_task_time_limit(exc):
@@ -340,13 +348,14 @@ class LiteLLMSelectionProvider:
         video_duration: float,
         target_count: Optional[int] = None,
         segments: Optional[Sequence[Mapping[str, Any]]] = None,
+        rules: Optional[ClipRules] = None,
     ) -> Tuple[ClipSelectionResult, ProviderUsage]:
         """
         Calls LiteLLM and parses the structured response.
         """
         response, usage = self._call_llm(model, messages)
         try:
-            result = self._parse_response(response, video_duration, target_count, segments)
+            result = self._parse_response(response, video_duration, target_count, segments, rules)
         except Exception as exc:
             # The call answered, so it was billed: keep its real usage on the error.
             error = self._classify_error(exc)
@@ -505,9 +514,11 @@ class LiteLLMSelectionProvider:
         editing_style: str,
         timestamped: Optional[TimestampedTranscript] = None,
         selection_criteria: Optional[str] = None,
+        rules: Optional[ClipRules] = None,
     ) -> List[Dict[str, str]]:
         """
         Constructs the system and user messages for clip selection.
+        ``rules`` None reads the ``AI_CLIP_*`` settings.
         """
         # Deferred import: security.py imports the OpenAI SDK at module level and
         # must not slow down Celery worker boot or modules that never select clips.
@@ -515,7 +526,7 @@ class LiteLLMSelectionProvider:
 
         grounded = timestamped is not None and not timestamped.is_empty
         style = self._safe_editing_style(editing_style)
-        rules = ClipRules.from_settings()
+        rules = rules or ClipRules.from_settings()
 
         if grounded:
             input_rules = (
@@ -577,6 +588,7 @@ class LiteLLMSelectionProvider:
             f"- All timestamps must be within [0, {video_duration:.2f}] seconds.\n"
             f"{boundary_rules}"
             "- Clips must not overlap.\n"
+            f"{self._extra_selection_rules()}"
             f"- Editing style: {style}.\n\n"
             f"{preference_rules}"
             "OUTPUT\n"
@@ -601,6 +613,10 @@ class LiteLLMSelectionProvider:
             {"role": "user", "content": user_prompt},
         ]
 
+    def _extra_selection_rules(self) -> str:
+        """More RULES lines for the selection prompt. None here: selection v2 adds its own."""
+        return ""
+
     # ------------------------------------------------------------------
     # Response parsing and validation
     # ------------------------------------------------------------------
@@ -611,6 +627,7 @@ class LiteLLMSelectionProvider:
         video_duration: float,
         target_count: Optional[int] = None,
         segments: Optional[Sequence[Mapping[str, Any]]] = None,
+        rules: Optional[ClipRules] = None,
     ) -> ClipSelectionResult:
         """
         Parses LLM JSON output into a validated ClipSelectionResult.
@@ -657,7 +674,7 @@ class LiteLLMSelectionProvider:
             # never kept: it would carry model output (input_value) into logs.
             result = ClipSelectionResult()
 
-        result.clips = self._validate_clips(data["clips"], video_duration, target_count, segments)
+        result.clips = self._validate_clips(data["clips"], video_duration, target_count, segments, rules)
         if not result.clips:
             raise AIEmptySelectionError(
                 message="LLM selection contained no usable clips.",
@@ -672,6 +689,7 @@ class LiteLLMSelectionProvider:
         video_duration: float,
         target_count: Optional[int] = None,
         segments: Optional[Sequence[Mapping[str, Any]]] = None,
+        rules: Optional[ClipRules] = None,
     ) -> List[ViralClip]:
         """
         Keeps the renderable clips: valid, inside the video (end clamped),
@@ -679,7 +697,7 @@ class LiteLLMSelectionProvider:
         ``segments``, also anchored to words and to the target duration
         (AICORE-16). See ``clip_validation``.
         """
-        validated, _ = sanitize_clips(clips, video_duration, target_count, words=segments)
+        validated, _ = sanitize_clips(clips, video_duration, target_count, words=segments, rules=rules)
         return validated
 
     # ------------------------------------------------------------------

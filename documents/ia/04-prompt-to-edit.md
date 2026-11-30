@@ -37,6 +37,7 @@ Prompt-to-Edit (PTE) convierte un pedido en lenguaje natural ("cortá los moment
 | `subtitle_with_emojis` | bool | columna | ninguna etapa: los emojis no están en el MVP |
 | `max_clips` | 1 a `PROJECT_CONFIG_MAX_CLIPS` (20) | `metadata` | selección |
 | `selection_criteria` | texto de hasta 300 caracteres, normalizado | `metadata` | moderación y selección |
+| `clip_length` | `auto`, `short`, `medium`, `long`. Solo con `AI_SELECTION_V2_ENABLED` | `metadata` | selección ([duración de los clips](#duración-de-los-clips-con-selección-v2)) |
 | `render_resolution` | `720p`, `1080p`, `4K` (con plan) | `metadata` | `_pricing_resolution` y render |
 | `use_seo` | bool (con plan) | `metadata` | `seo_requested` y precio de `approve_paper_edit` |
 | `use_ai_thumbnail` | bool (con plan) | `metadata` | precio de `approve_paper_edit` |
@@ -209,7 +210,7 @@ Si la creación eligió `render_layout='active'` por un `speaker_tracking=true` 
 
 **Lo que el producto todavía no hace.** En el ensayo 9, «Quiero clips de 30 segundos, formato cuadrado, subtítulos grandes en amarillo, con música de fondo y el logo de mi marca arriba a la derecha» dejó `ignored` vacío y la pantalla dijo «Aplicamos todo lo que pediste»: el clip duraba 0:48, sin música y sin logo. Ahora `unsupported_entries` suma a `ignored`:
 
-- Lo que nombra el vocabulario fijo (`unsupported_asks`), con su clave en `field`: `background_music`, `brand_logo`, `transitions`, `effects`, `voiceover`, `translation` y `clip_duration`. Un logo pedido en el prompt nunca se aplica: el único logo que el render dibuja es el del brand kit del proyecto ([06](06-render-caras-y-hablante.md#el-brand-kit-en-el-render)), y el prompt no elige ni cambia el kit. La duración de los clips tampoco: el selector usa `AI_CLIP_MIN_SECONDS` y `AI_CLIP_MAX_SECONDS` para todos los proyectos ([03](03-transcripcion-moderacion-seleccion.md)), no hay un ajuste por proyecto. Algo negado («sin música») o de lo que habla el video («cuando habla del logo», «momentos con efecto sorpresa», «la parte de la canción») no se lista: la música y los efectos solo cuentan con una palabra que los pide antes («ponele», «agregá», «con») o «de fondo» después. La duración solo cuenta al lado de «clips», «cortes» o «fragmentos»: «un video de 10 minutos» es el original y «la parte de los primeros 5 minutos» es dónde buscar.
+- Lo que nombra el vocabulario fijo (`unsupported_asks`), con su clave en `field`: `background_music`, `brand_logo`, `transitions`, `effects`, `voiceover`, `translation` y `clip_duration`. Un logo pedido en el prompt nunca se aplica: el único logo que el render dibuja es el del brand kit del proyecto ([06](06-render-caras-y-hablante.md#el-brand-kit-en-el-render)), y el prompt no elige ni cambia el kit. La duración de los clips tampoco: el selector usa `AI_CLIP_MIN_SECONDS` y `AI_CLIP_MAX_SECONDS` para todos los proyectos ([03](03-transcripcion-moderacion-seleccion.md)), no hay un ajuste por proyecto. Con selección v2 sí lo hay y `clip_duration` deja de listarse cuando la duración se pudo leer ([duración de los clips](#duración-de-los-clips-con-selección-v2)). Algo negado («sin música») o de lo que habla el video («cuando habla del logo», «momentos con efecto sorpresa», «la parte de la canción») no se lista: la música y los efectos solo cuentan con una palabra que los pide antes («ponele», «agregá», «con») o «de fondo» después. La duración solo cuenta al lado de «clips», «cortes» o «fragmentos»: «un video de 10 minutos» es el original y «la parte de los primeros 5 minutos» es dónde buscar.
 - **Optativo, apagado por defecto (`AI_PTE_MODEL_NOT_APPLIED`):** lo que informa el modelo en `not_applied`, un campo de `ProjectConfig` que no es un ajuste (frases cortas copiadas del pedido; hasta 6 de 80 caracteres). Está apagado porque nunca corrió contra el modelo real, y un modelo que lista ahí algo que también aplicó haría que la pantalla se contradiga. Apagado, ni el system prompt ni el schema nombran `not_applied`, y si el modelo lo manda igual no se lee. Prendido, `_reported_phrases` solo deja pasar una frase que dice algo nuevo, como `{"field": "other", "reason": "unsupported", "text": "con un marco dorado"}`. Descarta la frase que:
   - no está hecha con palabras del pedido (el modelo la inventó);
   - el vocabulario fijo lee como algo conocido: si el pedido lo dice, ya está listado; si no lo dice, nadie lo pidió;
@@ -290,10 +291,20 @@ flowchart TD
 - `metadata['pte_prompt']`: el prompt limpio.
 - `metadata['pte_explicit']`: lista ordenada de campos explícitos.
 
+### Duración de los clips con selección v2
+
+Con `AI_SELECTION_V2_ENABLED=True`, «clips de 30 segundos» deja de ser algo que el producto no hace:
+
+- El schema que se manda al modelo incluye `clip_length` y el system prompt explica los tres rangos. Apagado, `_request_schema` saca el campo, el system prompt no lo nombra y `lenient_config` no lo lee aunque el modelo lo mande: la llamada es la de antes.
+- `clip_length_hint` (`prompt_hints.py`) lee la duración con palabras fijas y completa lo que el modelo dejó vacío, como `recognised_options`: «clips de 30 segundos» es `short`, «de un minuto» es `medium`, «de 90 segundos» o «clips largos» es `long`. Va al rango más cercano; «de menos de un minuto» al más largo que no lo pasa y «de más de un minuto» al más corto que no baja de ahí. Una cláusula que niega o pregunta, o dos duraciones distintas, no dan nada.
+- `ConfigValidator` lo aplica como cualquier ajuste (no depende del plan) y `_store` lo guarda en `metadata['clip_length']`. Un `clip_length` mandado en el pedido gana (`explicit`).
+- `unsupported_entries` saca `clip_duration` de `ignored` cuando `clip_length` quedó en `applied` o en `ignored`. Si nadie pudo leer la duración («no quiero clips de 30 segundos»), sigue listada: no se adivina.
+- **Precio.** No cambia lo reservado al crear, que es por los segundos del video. Cambia lo que cuesta el render, que se cobra por los segundos de los clips y se muestra en la revisión antes de aprobar ([03](03-transcripcion-moderacion-seleccion.md#duración-que-elige-la-persona)).
+
 **Al iniciar la ingesta** (`_store` y `give_up_prompt`):
 
 - Columnas de `VideoProject` aplicadas: las de `ProjectConfig` que no están en `METADATA_FIELDS`. Se escriben con `UPDATE`, sin `save()`.
-- Claves de `metadata` aplicadas: `max_clips`, `selection_criteria`, `render_resolution`, `use_seo` y `use_ai_thumbnail`.
+- Claves de `metadata` aplicadas: `max_clips`, `selection_criteria`, `render_resolution`, `use_seo`, `use_ai_thumbnail` y, con selección v2, `clip_length`.
 - `metadata['pte']`: `status`, `applied`, `ignored` y, si falló, `error_code`.
 
 **Capacidad** (solo con `AI_CAPACITY_ENABLED`): `pipeline_stage_status[<etapa que viene>]=pending_capacity`, `metadata['capacity_wait']` mientras espera y `metadata['capacity_waited_s']` cuando se concede.

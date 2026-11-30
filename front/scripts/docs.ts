@@ -70,6 +70,9 @@ export function describe(schema: ZodTypeAny, depth = 0, named = true): string {
       return `${describe(def.innerType as ZodTypeAny, depth)} \\| null`;
     case 'ZodDefault':
       return describe(def.innerType as ZodTypeAny, depth);
+    case 'ZodCatch':
+      // `.catch(...)`: the field reads as its fallback when it does not parse; its type is the inner one.
+      return describe(def.innerType as ZodTypeAny, depth);
     case 'ZodEffects':
       return describe(def.schema as ZodTypeAny, depth);
     case 'ZodUnion':

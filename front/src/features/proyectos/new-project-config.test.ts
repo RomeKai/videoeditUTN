@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CLIP_LENGTH_SECONDS, CLIP_LENGTHS, clipLengthOption } from '@/lib/clip-length';
 import {
   DEFAULT_CONFIG,
   MANUAL_CAMERA_DEFAULT,
@@ -100,6 +101,40 @@ describe('buildCreateBody', () => {
 
   it('sin brand kit no manda el campo', () => {
     expect(buildCreateBody(file, config({ brand_kit: null }))).not.toHaveProperty('brand_kit');
+  });
+});
+
+describe('duración de los clips', () => {
+  it('sin el setting del backend, `clip_length` no viaja nunca', () => {
+    for (const clip_length of ['auto', 'short', 'medium', 'long'] as const) {
+      expect(buildCreateBody(file, config({ clip_length }))).not.toHaveProperty('clip_length');
+      expect(buildCreateBody(file, config({ clip_length }), { clipLengthEnabled: false })).not.toHaveProperty('clip_length');
+    }
+    // The body of before, field by field: nothing new without the setting.
+    expect(buildCreateBody(file, config({ clip_length: 'long' }))).toEqual(buildCreateBody(file, config()));
+  });
+
+  it('con el setting, viaja la elección; «Automática» es no mandar nada', () => {
+    const enabled = { clipLengthEnabled: true };
+    expect(buildCreateBody(file, config({ clip_length: 'short' }), enabled)).toMatchObject({ clip_length: 'short' });
+    expect(buildCreateBody(link, config({ clip_length: 'long' }), enabled)).toMatchObject({ clip_length: 'long' });
+    expect(buildCreateBody(file, config({ clip_length: 'auto' }), enabled)).not.toHaveProperty('clip_length');
+  });
+
+  it('el video completo no la manda: no tiene clips que elegir', () => {
+    expect(buildCreateBody(file, config({ project_type: 'single_edit', clip_length: 'long' }), { clipLengthEnabled: true })).not.toHaveProperty('clip_length');
+  });
+
+  it('se recuerda con la última configuración y un valor desconocido vuelve a «Automática»', () => {
+    saveLastConfig('u-dur', config({ clip_length: 'medium' }));
+    expect(loadLastConfig('u-dur')?.clip_length).toBe('medium');
+    expect(sanitizeConfig({ clip_length: 'eterno' })?.clip_length).toBe('auto');
+    expect(sanitizeConfig({})?.clip_length).toBe('auto');
+  });
+
+  it('las opciones dicen sus segundos, los mismos que usa el backend', () => {
+    expect(CLIP_LENGTHS.map(clipLengthOption)).toEqual(['Automática', 'Cortos 15–30 s', 'Medios 30–60 s', 'Largos 60–90 s']);
+    expect(CLIP_LENGTH_SECONDS).toEqual({ auto: { min: 15, max: 60 }, short: { min: 15, max: 30 }, medium: { min: 30, max: 60 }, long: { min: 60, max: 90 } });
   });
 });
 
