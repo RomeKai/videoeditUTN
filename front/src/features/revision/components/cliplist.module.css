@@ -220,6 +220,49 @@
   font-weight: 500;
 }
 
+/* Selection rubric: each criterion with its score and its reason */
+.rubric {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rubricHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--fg);
+}
+.rubricList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rubricItem {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 8px;
+  row-gap: 2px;
+  font-size: 13px;
+  line-height: 18px;
+}
+.rubricLabel {
+  color: var(--fg);
+  font-weight: 500;
+}
+.rubricScore {
+  color: var(--fg);
+}
+.rubricReason {
+  grid-column: 1 / -1;
+  color: var(--fg-muted);
+}
+
 /* Phone */
 .mList {
   list-style: none;

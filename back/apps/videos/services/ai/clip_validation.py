@@ -29,14 +29,35 @@ transcript) only the rules above apply, as before.
      long as the result does not overlap a higher-scored clip.
    - Otherwise the clip is dropped and counted (``duration_unmet``).
 
+Refined boundaries (selection v2, ``ClipRules.refine_boundaries``, off unless
+``AI_SELECTION_V2_ENABLED``): after the rules above, each anchored clip is
+also made to open on a hook and close on a complete thought.
+
+7. Start: a clip that opens in the middle of a sentence moves to the nearest
+   sentence start within ``sentence_snap_seconds``. Then the filler words it
+   opens with ("bueno", "eh", "entonces", "como les decía"...) are trimmed,
+   as long as the start moves at most ``snap_tolerance_seconds`` and the
+   filler is set off from what follows by punctuation or a pause. "Bueno,
+   hoy..." loses "Bueno,"; "Bueno es el que ayuda" loses nothing.
+8. End: a clip that ends in the middle of a sentence moves to a natural
+   boundary: a sentence end (punctuation) within ``sentence_snap_seconds``
+   first, then a pause within it. With neither that near, the end stays
+   where it was (counted as ``open_end``): it never jumps further, which
+   would change the clip's length and its price.
+
+Every boundary of 7 and 8 is the edge of a word, the duration stays inside
+the range and a clip never grows onto a higher-scored one. A clip the steps
+cannot improve inside those limits is left as rule 6 left it.
+
 Survivors keep the order the model returned them in. Only counts are logged,
 never titles, reasoning or any other model output (log privacy, PR #56).
 """
 
 import logging
 import math
-from dataclasses import dataclass
-from typing import Any, Iterable, List, Mapping, Optional, Sequence, Tuple
+import unicodedata
+from dataclasses import dataclass, replace
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pydantic import ValidationError
 
@@ -48,6 +69,8 @@ logger = logging.getLogger(__name__)
 MIN_CLIP_SECONDS = 1.0
 
 _SENTENCE_END = (".", "!", "?", "…")
+# What sets a filler off from what follows it ("Bueno, hoy..."), besides a pause.
+_SET_OFF = (",", ";", ":", *_SENTENCE_END)
 # Below this share of whitespace-free items the transcript is segment-level.
 _WORD_LEVEL_SHARE = 0.9
 _EPSILON = 1e-6
@@ -61,9 +84,15 @@ class ClipRules:
     max_seconds: float = 60.0
     snap_tolerance_seconds: float = 1.0
     pause_seconds: float = 0.5
+    # Selection v2 only (rules 7 and 8 of the module docstring).
+    refine_boundaries: bool = False
+    sentence_snap_seconds: float = 3.0
 
     def __post_init__(self):
-        values = (self.min_seconds, self.max_seconds, self.snap_tolerance_seconds, self.pause_seconds)
+        values = (
+            self.min_seconds, self.max_seconds, self.snap_tolerance_seconds, self.pause_seconds,
+            self.sentence_snap_seconds,
+        )
         if not all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in values):
             raise ValueError("Clip rules must be finite, non-negative numbers.")
         if self.min_seconds <= 0 or self.max_seconds < self.min_seconds:
@@ -80,7 +109,14 @@ class ClipRules:
                 getattr(settings, "AI_CLIP_SNAP_TOLERANCE_SECONDS", cls.snap_tolerance_seconds)
             ),
             pause_seconds=float(getattr(settings, "AI_CLIP_PAUSE_SECONDS", cls.pause_seconds)),
+            sentence_snap_seconds=float(
+                getattr(settings, "AI_CLIP_SENTENCE_SNAP_SECONDS", cls.sentence_snap_seconds)
+            ),
         )
+
+    def refined(self) -> "ClipRules":
+        """The same rules with the hook and complete-thought steps on (selection v2)."""
+        return replace(self, refine_boundaries=True)
 
 
 @dataclass(frozen=True)
@@ -89,6 +125,9 @@ class _Word:
     end: float
     natural_start: bool  # a natural boundary right before the word
     natural_end: bool  # a natural boundary right after the word
+    token: str = ""  # the word in lower case, without accents or punctuation
+    sentence_end: bool = False  # the word closes a sentence (punctuation)
+    set_off: bool = False  # punctuation or a pause separates it from the next word
 
 
 def word_timeline(
@@ -126,9 +165,152 @@ def word_timeline(
             last or text.endswith(_SENTENCE_END) or parsed[i + 1][0] - end >= pause_seconds
         )
     return [
-        _Word(start, end, i == 0 or natural_end[i - 1], natural_end[i])
-        for i, (start, end, _) in enumerate(parsed)
+        _Word(
+            start, end, i == 0 or natural_end[i - 1], natural_end[i],
+            token=_token(text), sentence_end=text.endswith(_SENTENCE_END),
+            set_off=natural_end[i] or text.endswith(_SET_OFF),
+        )
+        for i, (start, end, text) in enumerate(parsed)
     ]
+
+
+def _token(text: str) -> str:
+    """A word as it is compared with the fillers: lower case, no accents, letters and digits only."""
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    return "".join(ch for ch in decomposed if ch.isalnum())
+
+
+# What a speaker says before saying something: a clip that opens with one of
+# these has no hook. Whole words (tokens), longest first when matched. Words
+# that are also content ("este", "nada", "y") are not here. And every one of
+# these is also content in some sentence ("Como decía mi abuela...", "A ver si
+# entendemos", "Entonces fue cuando...", "Bueno es el que ayuda"), so one is
+# trimmed only when it is SET OFF from what follows: its last word carries
+# punctuation or a pause comes after it (``_Word.set_off``).
+_FILLERS = tuple(sorted(
+    (
+        ("bueno",), ("eh",), ("ehh",), ("em",), ("ehm",), ("mm",), ("mmm",), ("um",), ("uh",), ("uhm",),
+        ("entonces",), ("pues",), ("digamos",),
+        ("o", "sea"), ("a", "ver"), ("y", "bueno"), ("pero", "bueno"), ("bueno", "entonces"),
+        ("como", "decia"), ("como", "les", "decia"), ("como", "te", "decia"), ("como", "les", "digo"),
+        ("como", "venia", "diciendo"), ("como", "les", "venia", "diciendo"),
+    ),
+    key=len, reverse=True,
+))
+
+
+def _filler_lengths(words: List[_Word], index: int) -> List[int]:
+    """How many words each filler set off at ``index`` has, longest first."""
+    return [
+        len(filler) for filler in _FILLERS
+        if index + len(filler) <= len(words)
+        and all(words[index + i].token == part for i, part in enumerate(filler))
+        and words[index + len(filler) - 1].set_off
+    ]
+
+
+def _after_fillers(words: List[_Word], index: int, last: int, tolerance: float) -> int:
+    """
+    The index of the first word after the fillers a clip opens with, moving
+    the start at most ``tolerance`` seconds and never past ``last``. A filler
+    of several words goes whole or stays.
+    """
+    origin = words[index].start
+    while True:
+        following = next(
+            (
+                index + length for length in _filler_lengths(words, index)
+                if index + length <= last and words[index + length].start - origin <= tolerance + _EPSILON
+            ),
+            None,
+        )
+        if following is None:
+            return index
+        index = following
+
+
+def _refine_boundaries(
+    clip: ViralClip,
+    words: List[_Word],
+    rules: ClipRules,
+    min_length: float,
+    others: Sequence[ViralClip],
+    video_end: Optional[float],
+) -> Tuple[ViralClip, Dict[str, bool]]:
+    """
+    Rules 7 and 8: the clip opening on a hook and closing on a complete
+    thought, and what was done to it. The clip comes back unchanged when no
+    variant stays inside the duration range without touching ``others``.
+    """
+    done = {"filler_trimmed": False, "sentence_snapped": False, "open_end": False}
+    inside = [
+        i for i, word in enumerate(words)
+        if word.start >= clip.start - _EPSILON and word.end <= clip.end + _EPSILON
+    ]
+    if not inside:
+        return clip, done
+    first, last = inside[0], inside[-1]
+
+    def allowed(start: float, end: float) -> bool:
+        if not (min_length - _EPSILON <= end - start <= rules.max_seconds + _EPSILON):
+            return False
+        if video_end is not None and end > video_end + _EPSILON:
+            return False
+        candidate = clip.model_copy(update={"start": start, "end": end})
+        return not any(_overlaps(candidate, other) for other in others)
+
+    # Start variants, best first: sentence start + fillers trimmed, sentence
+    # start only, fillers trimmed only, as it was.
+    sentence = first
+    if not words[first].natural_start:
+        near = [
+            i for i, word in enumerate(words)
+            if word.natural_start and i <= last
+            and abs(word.start - words[first].start) <= rules.sentence_snap_seconds + _EPSILON
+        ]
+        if near:
+            # Nearest; on a tie the later one (a shorter, tighter opening).
+            sentence = min(near, key=lambda i: (abs(words[i].start - words[first].start), -i))
+    variants: List[Tuple[int, bool, bool]] = []  # (first word, moved to a sentence start, fillers trimmed)
+    for base in (sentence, first):
+        trimmed = _after_fillers(words, base, last, rules.snap_tolerance_seconds)
+        for index, was_trimmed in ((trimmed, trimmed != base), (base, False)):
+            if index not in [variant[0] for variant in variants]:
+                variants.append((index, base != first, was_trimmed))
+
+    for index, moved, was_trimmed in variants:
+        start = words[index].start
+        end, open_end = _complete_end(words, index, last, start, rules, allowed)
+        if end is None:
+            continue
+        done["sentence_snapped"] = moved or abs(end - words[last].end) > _EPSILON
+        done["filler_trimmed"] = was_trimmed
+        done["open_end"] = open_end
+        return clip.model_copy(update={"start": start, "end": end}), done
+    return clip, done
+
+
+def _complete_end(words, first, last, start, rules, allowed) -> Tuple[Optional[float], bool]:
+    """
+    Rule 8 for a clip that starts at ``start``: the end to use and whether it
+    stays open (mid-sentence), or ``(None, False)`` when no end is allowed.
+    """
+    current = words[last]
+    if current.natural_end and allowed(start, current.end):
+        return current.end, False
+    near = [
+        word for word in words[first:]
+        if word.natural_end and allowed(start, word.end)
+        and abs(word.end - current.end) <= rules.sentence_snap_seconds + _EPSILON
+    ]
+    if near:
+        # Sentence ends before pauses, then the nearest; later on a tie.
+        return min(near, key=lambda w: (not w.sentence_end, abs(w.end - current.end), -w.end)).end, False
+    if allowed(start, current.end):
+        # No boundary that near: the end never jumps further (it would change
+        # the clip's length, and price, and could swallow another clip).
+        return current.end, True
+    return None, False
 
 
 def _snap_start(value: float, words: List[_Word], tolerance: float) -> float:
@@ -215,6 +397,11 @@ class ClipSanitationReport:
     extended: int = 0
     trimmed: int = 0
     duration_unmet: int = 0
+    # Refined boundaries only (selection v2).
+    refined: bool = False
+    filler_trimmed: int = 0
+    sentence_snapped: int = 0
+    open_end: int = 0
 
     @property
     def dropped(self) -> int:
@@ -249,6 +436,7 @@ def sanitize_clips(
     target_count: Optional[int] = None,
     words: Optional[Sequence[Any]] = None,
     rules: Optional[ClipRules] = None,
+    taken: Sequence[ViralClip] = (),
 ) -> Tuple[List[ViralClip], ClipSanitationReport]:
     """
     Returns the renderable clips among ``candidates`` (dicts or ViralClip) and a
@@ -256,8 +444,10 @@ def sanitize_clips(
     (legacy callers that could not resolve it); a non-positive ``target_count``
     means no cap. ``words`` (the transcript items with ``start``/``end``/``text``)
     turns on anchored mode when they are word-level; ``rules`` defaults to the
-    ``AI_CLIP_*`` settings.
+    ``AI_CLIP_*`` settings. ``taken`` are clips already chosen (selection v2's
+    top-up): a candidate that overlaps one is dropped, and none grows onto one.
     """
+    taken = list(taken or ())
     report = ClipSanitationReport()
     in_range: List[Tuple[int, ViralClip]] = []
 
@@ -316,7 +506,9 @@ def sanitize_clips(
     ranked = sorted(in_range, key=lambda item: -item[1].virality_score)
     accepted: List[Tuple[int, ViralClip]] = []
     for index, clip in ranked:
-        if any(_overlaps(clip, other) for _, other in accepted):
+        if any(_overlaps(clip, other) for _, other in accepted) or any(
+            _overlaps(clip, other) for other in taken
+        ):
             report.overlapping += 1
             continue
         if cap is not None and len(accepted) >= cap:
@@ -324,7 +516,7 @@ def sanitize_clips(
             continue
         if timeline:
             # Higher scores are fitted first, so they keep priority on the timeline.
-            others = [other for _, other in accepted]
+            others = [other for _, other in accepted] + taken
             fitted, outcome = _fit_duration(clip, timeline, rules, anchored_min, others)
             if fitted is None:
                 report.duration_unmet += 1
@@ -334,6 +526,13 @@ def sanitize_clips(
             elif outcome == "trimmed":
                 report.trimmed += 1
             clip = fitted
+            if rules.refine_boundaries:
+                video_end = float(video_duration) if video_duration and video_duration > 0 else None
+                clip, done = _refine_boundaries(clip, timeline, rules, anchored_min, others, video_end)
+                report.refined = True
+                report.filler_trimmed += done["filler_trimmed"]
+                report.sentence_snapped += done["sentence_snapped"]
+                report.open_end += done["open_end"]
         accepted.append((index, clip))
 
     accepted.sort(key=lambda item: item[0])
@@ -359,5 +558,10 @@ def sanitize_clips(
             report.extended,
             report.trimmed,
             report.duration_unmet,
+        )
+    if report.refined:
+        logger.info(
+            "selection.clips_refined kept=%d filler_trimmed=%d sentence_snapped=%d open_end=%d",
+            report.kept, report.filler_trimmed, report.sentence_snapped, report.open_end,
         )
     return clips, report

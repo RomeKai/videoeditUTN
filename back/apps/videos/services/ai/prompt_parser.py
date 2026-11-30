@@ -45,7 +45,8 @@ from apps.videos.services.ai.contracts import (
 )
 from apps.videos.services.ai.errors import AIContractValidationError, is_task_time_limit
 from apps.videos.services.ai.litellm_selection import LiteLLMSelectionProvider
-from apps.videos.services.ai.prompt_hints import SUBTITLE_COLORS, recognised_options
+from apps.videos.services.ai.clip_length import selection_v2_enabled
+from apps.videos.services.ai.prompt_hints import SUBTITLE_COLORS, clip_length_hint, recognised_options
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,9 @@ def _request_schema() -> Dict[str, Any]:
     schema = copy.deepcopy(_PROJECT_CONFIG_SCHEMA)
     if not model_not_applied_enabled():
         schema.get("properties", {}).pop("not_applied", None)
+    if not selection_v2_enabled():
+        # Selection v2 off: the model is not asked for a clip length.
+        schema.get("properties", {}).pop("clip_length", None)
     return schema
 
 
@@ -108,6 +112,8 @@ def lenient_config(data: Any, video_duration: Optional[float] = None) -> Tuple[P
     for name in ProjectConfig.model_fields:
         if name not in data or data[name] is None:
             continue
+        if name == "clip_length" and not selection_v2_enabled():
+            continue  # not asked for: whatever the model sends there is not read
         try:
             value = ProjectConfig.model_validate({name: data[name]})
         except ValidationError:
@@ -132,7 +138,12 @@ def with_recognised_options(config: ProjectConfig, prompt: str) -> Tuple[Project
     anything about them.
     """
     asked = config.requested()
-    missing = {name: value for name, value in recognised_options(prompt).items() if name not in asked}
+    recognised = recognised_options(prompt)
+    if selection_v2_enabled():
+        clip_length = clip_length_hint(prompt)
+        if clip_length:
+            recognised["clip_length"] = clip_length
+    missing = {name: value for name, value in recognised.items() if name not in asked}
     if config.add_subtitles is False:
         missing.pop("subtitle_color", None)
         missing.pop("subtitle_size", None)
@@ -294,6 +305,13 @@ class PromptParser(LiteLLMSelectionProvider):
             "six words each. Leave it out when every part maps to a field. Never "
             "list there something you did set in another field.\n"
         ) if model_not_applied_enabled() else ""
+        clip_length_rule = (
+            "- 'clip_length' is how long each clip should be: 'short' (15 to 30 seconds), "
+            "'medium' (30 to 60 seconds) or 'long' (60 to 90 seconds). Use the range nearest "
+            "to the length the request names ('clips de 30 segundos' is 'short', 'de un "
+            "minuto' is 'medium', 'clips largos' is 'long'). Leave it out when the request "
+            "names no length for the clips; the length of the source video is not one.\n"
+        ) if selection_v2_enabled() else ""
         colors = ", ".join(f"{name} = {value}" for name, value in SUBTITLE_COLORS.items())
         system_prompt = (
             "You turn a video editing request into project settings for a short-form "
@@ -320,6 +338,7 @@ class PromptParser(LiteLLMSelectionProvider):
             "(for example 'momentos de humor'), in the user's language, without any "
             "other instruction.\n"
             f"- 'max_clips' is at most {PROJECT_CONFIG_MAX_CLIPS}.\n"
+            f"{clip_length_rule}"
             "- 'render_resolution', 'use_seo' and 'use_ai_thumbnail' only record what "
             "the user asked for; the system checks them against the user's plan.\n"
             "- There are no price, plan, quality tier or approval settings: never "
