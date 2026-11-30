@@ -564,7 +564,36 @@ class StopRacesTaskStartTests(CapturedTaskFailures, StopHarness, APITransactionT
 
         return threading.Thread(target=run)
 
+    def assert_exactly_one_won(self, project, clip, rendered, response):
+        """
+        Whatever the order the two threads ran in: the clip was rendered and
+        charged, or stopped and returned, never both and never neither. When the
+        worker won, the stop found the clip rendering or just delivered (200,
+        nothing stopped), or arrived after the render had closed (409
+        ``not_rendering``): the three are the worker winning.
+        """
+        clip.refresh_from_db()
+        txn = self.clip_render(project)
+        stopped = response.data.get("stopped") if response.status_code == 200 else 0
+        if rendered:
+            self.assertIn(response.status_code, (200, 409), response.content[:300])
+            if response.status_code == 409:
+                self.assertEqual(response.data["code"], "not_rendering")
+            else:
+                self.assertEqual(response.data["refunded"], Decimal("0"))
+            self.assertEqual(stopped, 0)
+            self.assertEqual((clip.status, txn.status, txn.amount), (DONE, CHARGED, Decimal("5.00")))
+            self.assertEqual(self.balances(), (Decimal("95.00"), Decimal("0")))
+        else:
+            self.assert_one_won(project, clip, False, response)
+
     def test_at_the_same_time_exactly_one_wins(self):
+        """
+        Not a fixed interleaving: both threads start together and the scheduler
+        decides. Every order must end with exactly one winner
+        (assert_exactly_one_won). The two overlaps of the transactions
+        themselves are the tests with Events below.
+        """
         for _round in range(4):
             project, clip = self.one_queued_clip()
             barrier = threading.Barrier(2)
@@ -590,7 +619,7 @@ class StopRacesTaskStartTests(CapturedTaskFailures, StopHarness, APITransactionT
                 thread.join(30)
 
             self.assertEqual(len(responses), 1)
-            self.assert_one_won(project, clip, bool(rendered), responses[0])
+            self.assert_exactly_one_won(project, clip, bool(rendered), responses[0])
 
     def test_a_stop_that_commits_while_the_worker_is_about_to_claim_wins(self):
         """
