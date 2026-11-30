@@ -1,4 +1,4 @@
-import type { Clip } from '@/api/contracts/projects';
+import type { Clip, ClipRubric } from '@/api/contracts/projects';
 import { scoreBand } from '@/ui/Score';
 import { clamp, MIN_CLIP_SECONDS } from './time';
 import { textOf, wordsInRange, type Word } from './transcript';
@@ -17,6 +17,8 @@ export interface DraftClip {
   /** Null for clips made by the person: they have no score. */
   score: number | null;
   reasoning: string;
+  /** How selection v2 scored the suggestion, criterion by criterion; null without it and for clips made by the person. */
+  rubric: ClipRubric | null;
   included: boolean;
   /** What the suggestion was, to know what changed. */
   original: { title: string; start: number; end: number; included: boolean } | null;
@@ -56,6 +58,7 @@ export function initialDraft(suggestions: ReadonlyArray<Clip>): Draft {
       end: clip.end_time,
       score: clip.virality_score,
       reasoning: clip.ai_reasoning,
+      rubric: clip.selection_rubric ?? null,
       included,
       original: { title: clip.title, start: clip.start_time, end: clip.end_time, included },
     };
@@ -114,7 +117,7 @@ export function draftReducer(draft: Draft, action: DraftAction): Draft {
       const n = draft.clips.reduce((max, clip) => Math.max(max, clip.n), 0) + 1;
       // The caller makes the key (newLocalKey): two clips made at the same spot must not share one.
       const key = draft.clips.some((clip) => clip.key === action.key) ? newLocalKey() : action.key;
-      const clip: DraftClip = { key, clipId: null, n, title: action.title, start, end, score: null, reasoning: '', included: true, original: null };
+      const clip: DraftClip = { key, clipId: null, n, title: action.title, start, end, score: null, reasoning: '', rubric: null, included: true, original: null };
       return { clips: [...draft.clips, clip], selectedKey: key };
     }
     case 'remove': {

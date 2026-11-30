@@ -259,21 +259,35 @@ class SelectionEngine:
         provider: Optional["LiteLLMSelectionProvider"] = None,
         max_clips: Optional[int] = None,
         selection_criteria: Optional[str] = None,
+        clip_length: Optional[str] = None,
     ) -> "AIExecutionResult[ClipSelectionResult]":
         """
         V2 selection returning the full contract plus provider usage metrics
         (model, tokens, latency, cache) for the pilot exports (AICORE-8).
         Always uses the LiteLLM provider: callers asking for metrics opt into V2.
+
+        With ``AI_SELECTION_V2_ENABLED`` the provider is selection v2
+        (``TwoPassSelectionProvider``) and ``clip_length`` (the project's
+        choice) sets the clips' duration range. With it off, ``clip_length``
+        is not read and the call is the one of before.
         """
+        from apps.videos.services.ai.clip_length import rules_for, selection_v2_enabled
+
+        selection_v2 = selection_v2_enabled()
         video_duration = SelectionEngine._resolve_duration(duration, transcription_data)
         # Uses the caller's duration (not the inferred one) so the target count
         # stays identical to the pre-AICORE behavior.
         target_clips = SelectionEngine._target_clip_count(duration, max_clips)
 
         if provider is None:
-            from apps.videos.services.ai.litellm_selection import LiteLLMSelectionProvider
+            if selection_v2:
+                from apps.videos.services.ai.selection_v2 import TwoPassSelectionProvider
 
-            provider = LiteLLMSelectionProvider()
+                provider = TwoPassSelectionProvider()
+            else:
+                from apps.videos.services.ai.litellm_selection import LiteLLMSelectionProvider
+
+                provider = LiteLLMSelectionProvider()
 
         logger.info(
             "selection.started backend=v2 target=%d duration=%.2f level=%s",
@@ -281,6 +295,8 @@ class SelectionEngine:
             video_duration,
             intelligence_level,
         )
+        # Only selection v2 passes rules: off, the call has the arguments of before.
+        per_project = {"rules": rules_for(clip_length)} if selection_v2 else {}
         return provider.select_clips(
             transcript=str(transcription_data.get("full_text", "") or ""),
             video_duration=video_duration,
@@ -288,6 +304,7 @@ class SelectionEngine:
             editing_style=editing_style,
             segments=SelectionEngine._segments_of(transcription_data),
             selection_criteria=selection_criteria,
+            **per_project,
         )
 
     @staticmethod

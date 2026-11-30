@@ -87,6 +87,8 @@ Rutas relativas a `back/apps/videos/` salvo indicación.
 | [services/ai/prompt_hints.py](../../back/apps/videos/services/ai/prompt_hints.py) | `recognised_options`: las opciones que un pedido nombra con palabras fijas (formato, «sin subtítulos», color y tamaño), para completar lo que el modelo dejó afuera. `unsupported_asks`: lo que pide y el producto todavía no hace (música, logo, duración de los clips) |
 | [services/ai/prompt_validator.py](../../back/apps/videos/services/ai/prompt_validator.py) | `apply_prompt_to_project` y `ConfigValidator`: valida contra el plan y aplica (PTE-01b) |
 | [services/ai/rollout.py](../../back/apps/videos/services/ai/rollout.py) | `v2_enabled_for`: switch maestro y allowlist |
+| [services/ai/selection_v2.py](../../back/apps/videos/services/ai/selection_v2.py) | `TwoPassSelectionProvider`: selección en dos pasadas con rúbrica y cantidad garantizada. Solo con `AI_SELECTION_V2_ENABLED` ([03](03-transcripcion-moderacion-seleccion.md#selección-v2-optativa-apagada-por-defecto)) |
+| [services/ai/clip_length.py](../../back/apps/videos/services/ai/clip_length.py) | `rules_for`: la duración de los clips que eligió la persona (`clip_length`), solo con selección v2 |
 | [services/ai/selection_criteria.py](../../back/apps/videos/services/ai/selection_criteria.py) | `normalize_selection_criteria`: preferencia libre del usuario para la selección (PTE-02) |
 | [services/ai/transcript_formatter.py](../../back/apps/videos/services/ai/transcript_formatter.py) | `build_timestamped_transcript`: líneas `[START-END] text` para el LLM |
 | [services/ai/usage_recorder.py](../../back/apps/videos/services/ai/usage_recorder.py) | `record_usages`: filas `AIUsageRecord` insert-only que nunca rompen la etapa |
@@ -117,6 +119,7 @@ Rutas relativas a `back/apps/videos/` salvo indicación.
 | [signals.py](../../back/apps/videos/signals.py) | `generate_seo_for_new_post` (post_save de `ScheduledPost`), `queue_post_seo`, `seo_requested` |
 | [checks.py](../../back/apps/videos/checks.py) | `check_ai_configuration`: chequeo de arranque `videos.E001` a `videos.E006` |
 | [management/commands/export_ai_pilot_metrics.py](../../back/apps/videos/management/commands/export_ai_pilot_metrics.py) | Export de métricas del piloto en CSV o JSONL, sin texto del usuario |
+| [management/commands/compare_selection.py](../../back/apps/videos/management/commands/compare_selection.py) | Selección de antes y selección v2 lado a lado sobre proyectos que ya existen, sin escribir en ellos ni cobrar |
 | [management/commands/evaluate_ai_transcription.py](../../back/apps/videos/management/commands/evaluate_ai_transcription.py) | WER y error de timestamps contra referencias humanas |
 | [management/commands/recover_stuck_renders.py](../../back/apps/videos/management/commands/recover_stuck_renders.py), [settle_stale_reservations.py](../../back/apps/videos/management/commands/settle_stale_reservations.py) | Renders trabados y reservas que quedaron `RESERVED`: reportan y, con `--apply`, arreglan ([07](07-capacidad-costos-y-operacion.md#operación-renders-trabados)) |
 | [management/commands/pipeline_metrics.py](../../back/apps/videos/management/commands/pipeline_metrics.py) | Métricas del pipeline por consola (`--hours`, `--json`) |

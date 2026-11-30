@@ -382,6 +382,14 @@ describe('configuración aplicada', () => {
       'Subtítulos en amarillo',
       'Seguir caras',
     ]);
+    // Selection v2: «clips de 30 segundos» is applied as a clip length.
+    expect(pteAppliedLines({ clip_length: 'short' })).toEqual([{ key: 'clip_length', title: 'Clips cortos', detail: 'De 15–30 s cada uno.' }]);
+    expect(pteAppliedLines({ clip_length: 'long' })[0]).toMatchObject({ title: 'Clips largos', detail: 'De 60–90 s cada uno.' });
+    expect(pteAppliedLines({ clip_length: 'auto' })[0]).toMatchObject({ title: 'Duración de los clips automática', detail: 'De aprox. 15–60 s cada uno.' });
+    expect(pteAppliedLines({ clip_length: 'eterno' })[0]).toEqual({ key: 'clip_length', title: 'Duración de los clips' });
+    expect(pteIgnoredLines([{ field: 'clip_length', reason: 'explicit' }])).toEqual([
+      { key: 'clip_length', title: 'Duración de los clips', detail: 'Ya lo habías elegido a mano, y eso gana.' },
+    ]);
     expect(pteIgnoredLines([{ field: 'render_resolution', reason: 'plan' }, { field: 'aspect_ratio', reason: 'explicit' }, { field: 'musica', reason: 'otra' }])).toEqual([
       { key: 'render_resolution', title: 'Resolución', detail: 'Tu plan no lo incluye.' },
       { key: 'aspect_ratio', title: 'Formato', detail: 'Ya lo habías elegido a mano, y eso gana.' },

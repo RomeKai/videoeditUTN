@@ -2,6 +2,7 @@ import type { Plan, Pricing } from '@/api/contracts/billing';
 import type { Platform } from '@/api/contracts/common';
 import type { ActivityItem, Clip, Project, StageStatus, StageTiming } from '@/api/contracts/projects';
 import { BRAND_KIT_APPLIES, BRAND_KIT_PENDING } from '@/lib/brand-kit';
+import { CLIP_LENGTH_LABEL, clipLengthRange, isClipLength } from '@/lib/clip-length';
 import { groupTranscript, type TranscriptLine } from '@/lib/download';
 import { autoRenderSkippedMessage } from '@/lib/error-messages';
 import { formatDuration, formatMinutes, formatNumber, formatRelative, formatTime, formatTokens, plural } from '@/lib/format';
@@ -573,6 +574,7 @@ const PTE_FIELD_LABEL: Record<string, string> = {
   editing_style: 'Estilo',
   max_clips: 'Cantidad de clips',
   selection_criteria: 'Criterio',
+  clip_length: 'Duración de los clips',
   add_subtitles: 'Subtítulos',
   subtitle_color: 'Color de los subtítulos',
   subtitle_size: 'Tamaño de los subtítulos',
@@ -620,6 +622,10 @@ export function pteAppliedLines(applied: Record<string, unknown>): PteLine[] {
         return { key, title: plural(Number(value), 'clip', 'clips'), detail: 'La cantidad que pediste.' };
       case 'selection_criteria':
         return { key, title: 'Criterio para elegir', detail: `«${String(value)}»` };
+      case 'clip_length':
+        return isClipLength(value)
+          ? { key, title: value === 'auto' ? 'Duración de los clips automática' : `Clips ${CLIP_LENGTH_LABEL[value].toLowerCase()}`, detail: `De ${clipLengthRange(value)} cada uno.` }
+          : { key, title: 'Duración de los clips' };
       case 'subtitle_color':
         return { key, title: `Subtítulos en ${colorName(String(value))}` };
       case 'subtitle_size':

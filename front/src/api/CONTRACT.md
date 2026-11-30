@@ -561,7 +561,7 @@ Valores de la fórmula de precios y los topes de subida, para estimar en el nave
 |---|---|
 | Id | `billing.pricing` |
 | Backend | ✅ existe · `back/apps/payments/views.py · PricingView + services/estimate.py · pricing_values` |
-| Nota | Público, sin token. Los valores de PricingEngine (apps/payments/services/pricing_engine.py), los topes de subida de apps/videos/serializers.py y los settings `AI_SINGLE_EDIT_MAX_DURATION_SECONDS`, `AI_UPLOAD_MAX_DURATION_SECONDS`, `AI_PROMPT_MAX_CHARS` y `TOKEN_PRICE_USD`. Los decimales llegan como texto (`"0.5"`). |
+| Nota | Público, sin token. Los valores de PricingEngine (apps/payments/services/pricing_engine.py), los topes de subida de apps/videos/serializers.py y los settings `AI_SINGLE_EDIT_MAX_DURATION_SECONDS`, `AI_UPLOAD_MAX_DURATION_SECONDS`, `AI_PROMPT_MAX_CHARS` y `TOKEN_PRICE_USD`. Los decimales llegan como texto (`"0.5"`). `clip_length_enabled` es el setting `AI_SELECTION_V2_ENABLED`: con `false` (el default) la web no ofrece «Duración de los clips». |
 | Sesión | Pública |
 | Respuesta 200 | Pricing |
 | Pantallas | C1, A6, G3, G4, D2, D1 (diálogo) |
@@ -1672,7 +1672,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `upload_extensions` | string[] |
 | `selection_criteria_max_chars` | number |
 | `prompt_max_chars` | number |
-| `auto_layout_enabled` (opcional) | boolean |
+| `clip_length_enabled` (opcional) | boolean |
 
 **PurchaseStatus:** "pending" \| "approved" \| "rejected"
 
@@ -1836,6 +1836,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `end_time` | number |
 | `virality_score` | number |
 | `ai_reasoning` | string |
+| `selection_rubric` (opcional) | ClipRubric \\| null |
 | `status` | ClipStatus |
 | `created_at` | IsoDateTime |
 | `layers` | ClipLayer[] |
@@ -1861,6 +1862,8 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `is_ai_generated` | boolean |
 | `prompt_used` | string |
 
+**ClipLength:** "auto" \| "short" \| "medium" \| "long"
+
 **ClipPostRef**
 
 | Campo | Tipo |
@@ -1869,6 +1872,17 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `platform` | Platform |
 | `status` | PostStatus |
 | `publish_at` | IsoDateTime |
+
+**ClipRubric**
+
+| Campo | Tipo |
+|---|---|
+| `version` | number |
+| `total` | number |
+| `max` | number |
+| `criteria` | { hook: RubricCriterion, context: RubricCriterion, payoff: RubricCriterion, emotion: RubricCriterion, shareability: RubricCriterion } |
+| `topic` (opcional) | string |
+| `matches_preference` (opcional) | boolean |
 
 **ClipStatus:** "draft" \| "rendering" \| "completed" \| "published" \| "failed"
 
@@ -1911,6 +1925,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `remove_silences` (opcional) | boolean |
 | `max_clips` (opcional) | number |
 | `selection_criteria` (opcional) | string |
+| `clip_length` (opcional) | ClipLength |
 | `use_seo` (opcional) | boolean |
 | `render_resolution` (opcional) | RenderResolution |
 | `prompt` | string |
@@ -2011,6 +2026,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `remove_silences` (opcional) | boolean |
 | `max_clips` (opcional) | number |
 | `selection_criteria` (opcional) | string |
+| `clip_length` (opcional) | ClipLength |
 | `use_seo` (opcional) | boolean |
 | `render_resolution` (opcional) | RenderResolution |
 
@@ -2081,7 +2097,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 
 **IntelligenceLevel:** "fast" \| "smart"
 
-**Layout:** "fill" \| "fit" \| "blurred" \| "split" \| "pip" \| "versus" \| "active" \| "reaction" \| "cinematic" \| "podcast" \| "trending" \| "auto"
+**Layout:** "fill" \| "fit" \| "blurred" \| "split" \| "pip" \| "versus" \| "active" \| "reaction" \| "cinematic" \| "podcast" \| "trending"
 
 **LinkProbe**
 
@@ -2256,6 +2272,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 |---|---|
 | `max_clips` (opcional) | number |
 | `selection_criteria` (opcional) | string |
+| `clip_length` (opcional) | ClipLength |
 | `render_resolution` (opcional) | RenderResolution |
 | `use_seo` (opcional) | boolean |
 | `source_media` (opcional) | { duration_s: number, width: number, height: number, mime: string } |
@@ -2408,6 +2425,13 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `use_facetracking` (opcional) | boolean |
 | `remove_silences` (opcional) | boolean |
 
+**RubricCriterion**
+
+| Campo | Tipo |
+|---|---|
+| `score` | number |
+| `reason` | string |
+
 **StageStatus:** "pending" \| "running" \| "completed" \| "failed" \| "pending_capacity"
 
 **StageTiming**
@@ -2485,6 +2509,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `end_time` | number |
 | `virality_score` | number |
 | `ai_reasoning` | string |
+| `selection_rubric` (opcional) | ClipRubric \\| null |
 | `status` | ClipStatus |
 | `created_at` | IsoDateTime |
 | `layers` | ClipLayer[] |

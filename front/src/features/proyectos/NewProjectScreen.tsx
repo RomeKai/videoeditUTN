@@ -259,6 +259,8 @@ export function NewProjectScreen() {
   /* ── Effective configuration: what the plan and the source allow ───────── */
   const singleMax = pricing?.single_edit_max_duration_seconds ?? 600;
   const maxCriteria = pricing?.selection_criteria_max_chars ?? 300;
+  // AI_SELECTION_V2_ENABLED: only then does the backend read `clip_length`, so only then is it offered and sent.
+  const clipLengthEnabled = pricing?.clip_length_enabled === true;
   const singleBlock: SingleEditBlock = isLink ? 'link' : duration !== null && duration > singleMax ? 'long' : null;
   const defaultKit = brandKits.find((item) => item.is_default) ?? null;
   const kit = config.brand_kit === undefined ? defaultKit : (brandKits.find((item) => item.id === config.brand_kit) ?? null);
@@ -432,7 +434,7 @@ export function NewProjectScreen() {
       return;
     }
     if (!source || !userId) return;
-    const body = isAi ? buildPromptBody(source, effective.use_seo) : buildCreateBody(source, effective);
+    const body = isAi ? buildPromptBody(source, effective.use_seo) : buildCreateBody(source, effective, { clipLengthEnabled });
     const controller = new AbortController();
     abortRef.current = controller;
     inFlight.current = true;
@@ -771,7 +773,13 @@ export function NewProjectScreen() {
               <div ref={formatRef}>
                 <FormatSection config={effective} set={set} plan={plan} plans={plans} pricing={pricing} duration={duration} isLink={isLink} marked={marked === 'resolution'} />
               </div>
-              {single ? null : <ClipsSection config={effective} set={set} maxCriteria={maxCriteria} error={criteriaError} />}
+              {single ? null : <ClipsSection
+                  config={effective}
+                  set={set}
+                  maxCriteria={maxCriteria}
+                  error={criteriaError}
+                  clipLength={clipLengthEnabled ? { renderRate, resolution: priced } : undefined}
+                />}
               <CustomizeSection
                 config={effective}
                 set={set}

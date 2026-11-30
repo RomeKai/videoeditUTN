@@ -2,7 +2,7 @@
 
 > Archivo generado desde `src/dev/screens.ts` con `npm run contract:doc`. Para sumar una pantalla, agregala ahí y volvé a generarlo.
 
-Cada pantalla de [`documents/producto/mapa-de-pantallas.md`](../documents/producto/mapa-de-pantallas.md) tiene su ruta. Las que todavía no están construidas muestran un cartel con su código; el dominio dueño reemplaza el `page.tsx` y pone su código en `src/features/<dominio>/`.
+Cada pantalla de [`documents/producto/mapa-de-pantallas.md`](../documents/producto/mapa-de-pantallas.md) tiene su ruta, y hoy están todas construidas. Una nueva que todavía no lo esté muestra un cartel con su código (`<ScreenPlaceholder>`); el dominio dueño reemplaza el `page.tsx` y pone su código en `src/features/<dominio>/`.
 
 Los artboards están en el canvas de diseño, un archivo `<nombre>.dc.html` por pantalla. Los `M*` son la misma pantalla en el teléfono y los `R*` son variantes por rol.
 
@@ -58,7 +58,7 @@ Los artboards están en el canvas de diseño, un archivo `<nombre>.dc.html` por 
 | D4 (diálogo) | Borrar proyecto | `<DeleteProjectDialog>` de `@/dialogs`. | `02-Dialogos` | base |
 | D5 (diálogo) | Contenido bloqueado | `<ContentBlockedDialog>` de `@/dialogs`. | `02-Dialogos` | base |
 | D6 (diálogo) | Conectar red social | `<ConnectNetworkDialog>` de `@/dialogs`. | `02-Dialogos` | base |
-| D7 (diálogo) | Invitar miembro | A construir en `src/features/ajustes/` con `<Dialog>`; hooks `useMembers` y `useInviteMembers`. | `02-Dialogos` | ajustes |
+| D7 (diálogo) | Invitar miembro | `<InviteMemberDialog>` de `src/features/ajustes/`, abierto desde Miembros (H2); hooks `useMembers` y `useInviteMembers`. | `02-Dialogos` | ajustes |
 | D8 (diálogo) | Cambios sin guardar | `<UnsavedChangesDialog>` de `@/dialogs` y `useBeforeUnload()`. | `02-Dialogos` | base |
 | D9 (diálogo) | Sesión vencida | `<SessionExpiredDialog>`, montado en el layout raíz. | `02-Dialogos` | base |
 

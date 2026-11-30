@@ -70,6 +70,9 @@ export function describe(schema: ZodTypeAny, depth = 0, named = true): string {
       return `${describe(def.innerType as ZodTypeAny, depth)} \\| null`;
     case 'ZodDefault':
       return describe(def.innerType as ZodTypeAny, depth);
+    case 'ZodCatch':
+      // `.catch(...)`: the field reads as its fallback when it does not parse; its type is the inner one.
+      return describe(def.innerType as ZodTypeAny, depth);
     case 'ZodEffects':
       return describe(def.schema as ZodTypeAny, depth);
     case 'ZodUnion':
@@ -260,7 +263,7 @@ export function renderRoutes(): string {
   out.push('');
   out.push('> Archivo generado desde `src/dev/screens.ts` con `npm run contract:doc`. Para sumar una pantalla, agregala ahí y volvé a generarlo.');
   out.push('');
-  out.push('Cada pantalla de [`documents/producto/mapa-de-pantallas.md`](../documents/producto/mapa-de-pantallas.md) tiene su ruta. Las que todavía no están construidas muestran un cartel con su código; el dominio dueño reemplaza el `page.tsx` y pone su código en `src/features/<dominio>/`.');
+  out.push('Cada pantalla de [`documents/producto/mapa-de-pantallas.md`](../documents/producto/mapa-de-pantallas.md) tiene su ruta, y hoy están todas construidas. Una nueva que todavía no lo esté muestra un cartel con su código (`<ScreenPlaceholder>`); el dominio dueño reemplaza el `page.tsx` y pone su código en `src/features/<dominio>/`.');
   out.push('');
   out.push('Los artboards están en el canvas de diseño, un archivo `<nombre>.dc.html` por pantalla. Los `M*` son la misma pantalla en el teléfono y los `R*` son variantes por rol.');
   out.push('');
