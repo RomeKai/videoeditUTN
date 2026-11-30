@@ -456,7 +456,14 @@ def _check_clip(clip, index=None):
 
 
 def overlong_clip_duration(clip, platform):
-    """The rendered file's duration in seconds, unrounded, if it exceeds the network's limit; None otherwise."""
+    """
+    La duración en segundos, sin redondear, del recorte que leyó el render (``rendered_trim``), si
+    pasa el límite de la red; si no, None.
+
+    No es la duración del archivo: con «Quitar silencios» el archivo dura menos que su recorte.
+    Mirar el recorte es conservador: nunca deja pasar un clip más largo que el límite, y puede
+    rechazar uno que sin sus pausas hubiera entrado.
+    """
     start, end = rendered_trim(clip)
     duration = end - start
     return duration if duration > MAX_DURATION_SECONDS[platform] else None

@@ -127,6 +127,10 @@ Qué no cambia:
 - **Lo que se cobra.** El render se reserva y se liquida igual.
 - **La vista previa**, que no quita silencios (`simplified.silence_removal: false`).
 
+La miniatura sí mira el archivo cortado: cuando el clip quedó sin sus pausas, `render_clip` le pasa a `make_clip_thumbnail` la duración real del archivo (`RenderEngine._file_seconds`, con `get_media_duration`) en lugar de la del recorte. Así un clip que queda en menos de 1 s (`THUMBNAIL_AT_SECONDS`) igual tiene miniatura. Si esa duración no se puede leer, usa la del recorte.
+
+`parse_silences` lee los números de `silencedetect` con exponente: ffmpeg escribe `6.80272e-05` para una pausa que empieza casi en el segundo 0.
+
 **Cuánto tarda** (2026-11-30, 4 CPU compartidas, clip de 30 s en 9:16 con 12 pausas, que queda en 14 s): detectar y cortar tarda 3 s de reloj (7 s de CPU) en 720p (406×720) y 6 s (14 s de CPU) en 1080p (608×1080) con `medium`; con `veryfast` y CRF 20, 2 s y 3 s. Lo de antes tardaba 0,3 s porque copiaba el video sin tocarlo. Un clip de 5 minutos con 199 tramos usa la misma memoria que uno con 4 (unos 320 MB en 720×1280).
 
 Límites conocidos:
@@ -134,7 +138,7 @@ Límites conocidos:
 - El clip se codifica dos veces (la escritura del render y el corte), con la pérdida de calidad de una segunda pasada al mismo CRF.
 - La detección es por volumen: música de fondo o ruido por encima de -30 dB no cuentan como pausa, y una voz muy baja puede contarse como una.
 - Un subtítulo que estaba en pantalla durante una pausa se corta con ella: lo que se ve y lo que se oye siguen juntos, pero el texto puede saltar.
-- La miniatura se saca del segundo 1 del clip (`THUMBNAIL_AT_SECONDS`) según la duración del recorte: en un clip que después del corte dura menos de eso, no hay miniatura.
+- Publicar mira el recorte guardado, no el archivo (`overlong_clip_duration`): un clip que sin sus pausas entraría en el límite de una red se rechaza igual si su recorte lo pasa. Es conservador: nunca deja pasar uno más largo.
 
 Antes este paso usaba `silenceremove` con `-vcodec copy`: acortaba solo el audio y dejaba el video entero. Cada pausa quitada adelantaba el audio un poco más, y el dueño veía un «delay» que crecía a lo largo del clip. En el clip de prueba (10 s, cuatro pitidos con su destello), el cuarto pitido quedaba 4,4 s antes que su destello, y el video duraba 10 s contra 5 s de audio.
 
