@@ -320,6 +320,7 @@ class PricingTests(APITestCase):
             'selection_criteria_max_chars': 300,
             'prompt_max_chars': 1000,
             'clip_length_enabled': False,
+            'guided_zoom_enabled': False,
         })
 
 

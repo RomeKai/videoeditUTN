@@ -4,7 +4,7 @@ import type { RenderResolution } from '../../contracts/common';
 import { newId, type MockDb, type MockProject, type ProjectSim } from '../db';
 import { badRequest, conflict, dec, MockHttpError, notFound, paginate, route } from '../http';
 import { adoptProject } from '../hybrid';
-import { MOCK_SETTINGS, priceOf, PRICING, stageStatusFor } from '../seed';
+import { GUIDED_ZOOM_DISABLED, MOCK_SETTINGS, priceOf, PRICING, stageStatusFor } from '../seed';
 import { planOf, serializeClip, serializeProject, serializeProjectRow } from '../serialize';
 import { startPaidRender } from '../render';
 import { rerenderClips } from '../rerender';
@@ -185,6 +185,11 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
   const clipLengthText = form.get('clip_length');
   if (MOCK_SETTINGS.clipLengthEnabled && typeof clipLengthText === 'string' && clipLengthText !== '' && !isClipLength(clipLengthText)) {
     throw badRequest({ clip_length: [`"${clipLengthText}" no es una elección válida.`] });
+  }
+
+  // «Zoom guiado» with AI_GUIDED_ZOOM_ENABLED off: DRF's 400 on the field that brought it.
+  for (const field of ['render_layout', 'layout']) {
+    if (get(field) === 'guided_zoom' && !MOCK_SETTINGS.guidedZoomEnabled) throw badRequest({ [field]: [GUIDED_ZOOM_DISABLED] });
   }
 
   // A kit of another workspace (or one that is gone): DRF's 400 on the field, as in the PATCH. Empty is no kit.
@@ -526,6 +531,8 @@ export const projectsHandlers = [
     require('project.review');
     const project = own(db, params.id, workspace.id);
     const { brand_kit: brandKitId, ...sent } = body;
+    // Validated like the project's PATCH, before anything is reserved.
+    if (sent.render_layout === 'guided_zoom' && !MOCK_SETTINGS.guidedZoomEnabled) throw badRequest({ render_layout: [GUIDED_ZOOM_DISABLED] });
     // Colors are stored in capitals and compared that way: #ff2d55 for #FF2D55 is no change.
     const style = storedStyle(sent);
     const kit = brandKitId === undefined ? undefined : kitOf(db, brandKitId, workspace.id);
