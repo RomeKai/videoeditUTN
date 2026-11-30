@@ -331,6 +331,7 @@ Es el render de las aprobaciones anteriores a los clips por segmento: una sola e
 | `split` | `GamingLayout` | Con `use_facetracking`, solo en la región elegida y sin cámara manual | Cámara arriba (35 % del alto) según la [cámara](#cámara-región-y-encuadre-manual); gameplay abajo (65 %) según `gameplay_position`. |
 | `versus` | `VersusLayout` | No | Mitad izquierda arriba y mitad derecha abajo, cada una recortada al aspecto de su panel con al menos el 60 % de su alto. La cámara manual encuadra las dos. |
 | `active` | `ActiveSpeakerLayout` | Siempre | Sigue a quien habla. Sin caras, o ante cualquier error, recorte centrado. |
+| `guided_zoom` | `GuidedZoomLayout` | No | El encuadre va al texto en pantalla que se nombra. Opt-in, con `AI_GUIDED_ZOOM_ENABLED`. Ver [zoom guiado](#flujo-zoom-guiado-por-lo-que-se-dice). |
 | `auto` | `AutoLayout` | Siempre | Un layout por escena. Solo con `AI_AUTO_LAYOUT_ENABLED` ([diseño automático por escena](#flujo-diseño-automático-por-escena-layout-auto)). |
 
 - `BaseLayout.tracking_fps` devuelve `sampling_fps(editing_style)`: cada layout que sigue caras muestrea según el estilo de edición (ver la tabla de muestreo más abajo).
@@ -519,6 +520,47 @@ flowchart TD
 5. **Salida.** Una lista `[(inicio, fin, face_id)]`; `speaker_at(timeline)` la convierte en `t → face_id` (desde el final del último turno, la cara de ese turno; fuera del timeline, `None`). `path_following` la usa como cara preferida, con un corte en cada cambio. Registra `speaker.timeline faces=<n> segments=<n>`.
 
 Parámetros del constructor de `SpeakerTrackingEngine` (sin settings, se ajustan con la revisión del piloto): `sample_rate=4.0`, `pair_gap=0.1`, `window=1.0`, `switch_margin=1.5`, `min_activity=1.0`, `min_speech=0.3`, `min_segment=1.5`.
+
+## Flujo: zoom guiado por lo que se dice
+
+Layout `guided_zoom` («Zoom guiado (IA)»), para charlas y tutoriales con diapositivas, código o diagramas: un clip 9:16 no muestra legible una pantalla 16:9 entera, así que el encuadre se mueve al texto en pantalla que el hablante nombra. Cuando dice «el balanceador de carga», el cuadro va a la caja que dice «Balanceador de carga / Load balancer».
+
+**Es opt-in y está apagado por defecto.** Con `AI_GUIDED_ZOOM_ENABLED` en falso:
+
+- la API rechaza el layout con un 400 (`GUIDED_ZOOM_DISABLED`) en la creación, en el alias `layout`, en el PATCH del proyecto y en `rerender` (`VideoProjectSerializer.validate_render_layout` y `_validate_layout_alias`), antes de reservar nada;
+- `GET /api/v1/pricing/` devuelve `guided_zoom_enabled: false` y la web no muestra la opción;
+- un proyecto que ya lo tenía se renderiza con el encuadre por defecto, sin leer la pantalla.
+
+Nunca es el layout por defecto, y Prompt-to-Edit no lo puede elegir: no está en `LayoutValue`.
+
+No llama a ningún LLM. Lee la pantalla con Tesseract en el worker y usa los tiempos por palabra que ya tiene `transcript_data`. Se cobra como cualquier layout, y `rendered_style` / `style_outdated` lo tratan como a cualquier valor de `render_layout`.
+
+El código está en `services/guided_zoom/` y la estrategia en `layouts/guided_zoom.py`. `RenderEngine.compose_clip` le pasa las palabras del clip (`set_spoken_words`, con `_slice_segments`): es el único cambio en el motor de render.
+
+1. **Lectura (`ocr.py`, `render.read_keyframes`).** Un keyframe por segundo del clip (`KEYFRAME_SECONDS`), con un tope de `MAX_KEYFRAMES`: en un clip más largo se espacian. `ocr.read_frame` llama a `tesseract stdin stdout -l spa+eng --psm 11 tsv` y se queda con las palabras con confianza de `MIN_CONFIDENCE` o más, con su caja. Un keyframe casi igual al anterior (la diapositiva sigue) reusa su lectura. Se comparan por zonas (`frame_difference`, una grilla de 8 x 8): una línea que se suma a la misma diapositiva cambia mucho su zona y se vuelve a leer. Cada lectura se guarda en el caché de Django por el hash del frame leído (`frame_key`, 24 horas): un rerender o un clip que se pisa con otro no vuelve a leer.
+2. **Líneas y objetivos (`matching.build_lines`).** Las palabras de una misma fila y cercanas son una línea. El objetivo de una línea es su caja unida con la línea de arriba y la de abajo del mismo bloque: una etiqueta de dos líneas se encuadra entera, y de una lista larga entran tres líneas.
+3. **Coincidencia (`matching.score_lines`).** Los tokens van en minúsculas y sin acentos, sin palabras vacías ni números sueltos; un plural coincide con su singular y dos palabras largas casi iguales también (una mala lectura del OCR). A cada momento cuentan las palabras dichas desde `LOOK_BEHIND_SECONDS` antes hasta `LOOK_AHEAD_SECONDS` después. Pesa más la palabra recién dicha, la que está en pocas líneas de la pantalla y dos palabras seguidas.
+4. **Elección con histéresis (`matching.pick_targets`).** Un objetivo se toma con `MIN_SCORE`. Dura al menos `MIN_DWELL_SECONDS`. Otro lo reemplaza solo si puntúa `SWITCH_RATIO` veces más. Tras `IDLE_SECONDS` sin nombrarlo, o si ya no está en pantalla, vuelve el encuadre por defecto, salvo que otro objetivo llegue antes de `MIN_IDLE_GAP_SECONDS`.
+5. **Cámara (`camera.py`).** `window_for` arma una ventana con el aspecto de salida que contiene el objetivo con margen (`MARGIN`). No acerca más de `MAX_UPSCALE` píxeles de salida por píxel de la fuente (el texto no se pixela) ni más de `MAX_ZOOM` veces el encuadre por defecto, y queda dentro del frame. `build_path` va de una ventana a la otra con un resorte amortiguado (sin rebote ni saltos) y con velocidad máxima (`MAX_PAN_SPEED`, `MAX_ZOOM_SPEED`). Un objetivo que ya entra en la ventana actual, con un zoom parecido, no mueve la cámara.
+6. **Dibujo (`render.render_window`).** Cada frame sale con `cv2.warpAffine` al tamaño exacto del proyecto. Es subpíxel: un paneo lento no tiembla. Los subtítulos se queman después, como en cualquier layout.
+
+**Encuadre por defecto.** Es la fuente entera ajustada al ancho, sobre su copia desenfocada y oscurecida (como `blurred`). Se usa cuando nada coincide, sin transcripción, en la vista previa (`static=True`, que no lee la pantalla), si falta el binario de Tesseract (`guided_zoom.ocr_unavailable`) o si una lectura falla o tarda más de `TIMEOUT_SECONDS` (`guided_zoom.ocr_failed`). El OCR nunca hace fallar un render. Si leer un clip pasa de `OCR_BUDGET_SECONDS`, se sigue con lo leído (`guided_zoom.ocr_budget_exceeded`). Cualquier otro error al armar el recorrido (leer, cruzar o calcular la cámara) también deja el encuadre por defecto, con `guided_zoom.plan_failed error=<clase>`. Lo único que no se traga es el límite de tiempo de la tarea (`reraise_time_limit`): ese corta el render. Con un plan armado queda `guided_zoom.planned keyframes=<n> targets=<n>`.
+
+**Privacidad.** Los logs llevan solo cantidades y clases de error, nunca el texto leído. El caché guarda las palabras en pantalla de cada keyframe por 24 horas (`CACHE_SECONDS`): alcanza para los rerenders de una sesión de trabajo.
+
+**Límites conocidos.**
+
+- No traduce: si el hablante dice «balanceador de carga» y la pantalla solo dice «Load balancer», no coincide.
+- Una palabra sola y poco común alcanza para mover el encuadre: una mención de pasada puede moverlo.
+- Solo lee texto impreso y nítido. No lee manuscrita, texto muy chico ni logos.
+- Una ventana 9:16 angosta sobre una fuente 16:9 muestra la columna entera: también entra lo que está arriba y abajo del objetivo.
+- Mira el texto, no las caras: si hay una cámara del hablante, no la sigue.
+- Leer suma tiempo de render: decodificar un keyframe por segundo (parecido al face tracking) y cerca de 1 s de Tesseract por diapositiva distinta.
+- El paper edit (`render_video_segments`) arma el layout sin pasar por `compose_clip` y no le pasa las palabras: con `guided_zoom` sale con el encuadre por defecto.
+
+### Requisito de sistema: Tesseract
+
+El [Dockerfile](../../back/Dockerfile) instala `tesseract-ocr`, `tesseract-ocr-spa` y `tesseract-ocr-eng` en la etapa `worker` (unos 30 MB), y el CI también. Se usa el binario, sin paquete de Python. Los idiomas de `AI_GUIDED_ZOOM_OCR_LANGS` tienen que estar instalados.
 
 ## Flujo: resolución y formato de salida
 
@@ -738,6 +780,8 @@ Borrar un proyecto no borra los archivos de sus clips ni sus miniaturas: hoy sol
 | `CELERY_VISIBILITY_TIMEOUT` | `14400` (4 h) | Cuándo Redis re-entrega un render sin ack (todo el host muerto). Un mensaje que esperó (countdown, prefetch) puede volver con su worker vivo: el lock del proyecto evita el segundo render. |
 | `RENDER_CLIP_MAX_STARTS` | `3` | Renders de un clip que empezaron y no terminaron (su worker murió), contando el que va a empezar. Pasado este número el clip falla (`render_worker_lost`). Los reintentos transitorios no cuentan. Mínimo 2. |
 | `CLIP_THUMBNAIL_TIMEOUT_SECONDS` | `8` | Cuánto puede tardar ffmpeg en sacar la miniatura de un clip. Pasado ese tiempo el clip se entrega sin miniatura. |
+| `AI_GUIDED_ZOOM_ENABLED` | `False` | Habilita el layout `guided_zoom`. Apagado, la API lo rechaza y la web no lo ofrece. |
+| `AI_GUIDED_ZOOM_OCR_LANGS` | `'spa+eng'` | Idiomas con los que Tesseract lee la pantalla. |
 | `RENDER_CLIP_SOFT_TIME_LIMIT` | `7200` (2 h) | Soft time limit de `render_clip_task`: el clip falla del todo y suelta el claim. |
 | `RENDER_FFMPEG_PRESET` | vacío (`medium`) | Preset de x264 del render de un clip. Uno más rápido usa menos CPU; con el mismo CRF pierde un poco de calidad y cambia el tamaño del archivo ([Cuánto tarda un render](#cuánto-tarda-un-render)). Un valor que x264 no conoce se ignora y se registra `render.unknown_preset`. |
 | `RENDER_FFMPEG_CRF` | vacío (23, el de x264) | Calidad constante del render de un clip, de 16 a 30: menos es mejor y más pesado. Fuera de ese rango, o si no es un entero, se ignora y se registra `render.bad_setting`. |
@@ -775,4 +819,4 @@ Constantes en código, sin setting: `RENDER_CLIP_MAX_RETRIES` y `RENDER_SEGMENTS
 - PR #93, el layout "Speaker dinámico" sigue a quien habla (CORE-02): https://github.com/RomeKai/videoeditUTN/pull/93
 - PR #94, el formato cuadrado sale cuadrado y el render usa la resolución pedida: https://github.com/RomeKai/videoeditUTN/pull/94
 - [Dockerfile](../../back/Dockerfile) (librerías de sistema de MediaPipe)
-- Tests: [test_approve_per_clip.py](../../back/apps/videos/tests/test_approve_per_clip.py), [test_render_tasks.py](../../back/apps/videos/tests/test_render_tasks.py), [test_render_clip_claims.py](../../back/apps/videos/tests/test_render_clip_claims.py), [test_render_video_segments.py](../../back/apps/videos/tests/test_render_video_segments.py), [test_layouts.py](../../back/apps/videos/tests/test_layouts.py), [test_layout_camera.py](../../back/apps/videos/tests/test_layout_camera.py), [test_render_options.py](../../back/apps/videos/tests/test_render_options.py), [test_square_and_resolution.py](../../back/apps/videos/tests/test_square_and_resolution.py), [services/test_face_tracking.py](../../back/apps/videos/tests/services/test_face_tracking.py), [services/test_speaker_detection.py](../../back/apps/videos/tests/services/test_speaker_detection.py), [test_render_recovery.py](../../back/apps/videos/tests/test_render_recovery.py), [test_clip_actions.py](../../back/apps/videos/tests/test_clip_actions.py)
+- Tests: [test_approve_per_clip.py](../../back/apps/videos/tests/test_approve_per_clip.py), [test_render_tasks.py](../../back/apps/videos/tests/test_render_tasks.py), [test_render_clip_claims.py](../../back/apps/videos/tests/test_render_clip_claims.py), [test_render_video_segments.py](../../back/apps/videos/tests/test_render_video_segments.py), [test_layouts.py](../../back/apps/videos/tests/test_layouts.py), [test_layout_camera.py](../../back/apps/videos/tests/test_layout_camera.py), [test_render_options.py](../../back/apps/videos/tests/test_render_options.py), [test_square_and_resolution.py](../../back/apps/videos/tests/test_square_and_resolution.py), [services/test_face_tracking.py](../../back/apps/videos/tests/services/test_face_tracking.py), [services/test_speaker_detection.py](../../back/apps/videos/tests/services/test_speaker_detection.py), [test_render_recovery.py](../../back/apps/videos/tests/test_render_recovery.py), [test_clip_actions.py](../../back/apps/videos/tests/test_clip_actions.py), [guided_zoom/](../../back/apps/videos/tests/guided_zoom/)

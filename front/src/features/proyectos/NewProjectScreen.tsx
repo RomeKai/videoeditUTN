@@ -24,10 +24,10 @@ import { checkFile, checkMedia, extensionsLabel, readMedia } from './media';
 import {
   DEFAULT_CONFIG,
   PRESETS,
+  allowedLayout,
   buildCreateBody,
   buildPromptBody,
   configFromProject,
-  offeredLayout,
   loadLastConfig,
   matchesPreset,
   presetValuesOf,
@@ -265,18 +265,19 @@ export function NewProjectScreen() {
   const defaultKit = brandKits.find((item) => item.is_default) ?? null;
   const kit = config.brand_kit === undefined ? defaultKit : (brandKits.find((item) => item.id === config.brand_kit) ?? null);
   const seoAllowed = plan ? plan.has_seo_optimization : true;
-  const autoLayout = pricing?.auto_layout_enabled ?? false;
+  const autoLayout = pricing?.auto_layout_enabled === true;
+  const guidedZoomEnabled = pricing?.guided_zoom_enabled === true;
   const effective = useMemo<ProjectConfig>(
     () => ({
       ...config,
+      // The opt-in layouts only where the backend offers them: a copied or remembered configuration falls back to the default.
+      render_layout: allowedLayout(config.render_layout, guidedZoomEnabled, autoLayout),
       project_type: singleBlock ? 'repurpose' : config.project_type,
       render_resolution: isLink || !planAllowsResolution(plan, config.render_resolution) ? '720p' : config.render_resolution,
       use_seo: seoAllowed && config.use_seo,
       brand_kit: kit?.id ?? null,
-      // «Automático (IA)» only where the backend offers it: a copied or remembered configuration falls back to the default.
-      render_layout: offeredLayout(config.render_layout, autoLayout),
     }),
-    [config, singleBlock, isLink, plan, seoAllowed, kit, autoLayout],
+    [config, singleBlock, isLink, plan, seoAllowed, kit, guidedZoomEnabled, autoLayout],
   );
   const single = effective.project_type === 'single_edit';
 
@@ -794,6 +795,7 @@ export function NewProjectScreen() {
                 seoCost={seoCost}
                 seoMarked={marked === 'seo'}
                 autoLayout={autoLayout}
+                guidedZoomEnabled={guidedZoomEnabled}
               />
             </>
           )}

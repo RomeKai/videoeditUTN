@@ -7,6 +7,7 @@ import { getProject } from '@/api/contracts/projects';
 import type { MockDb, MockProject } from '@/api/mocks/db';
 import { server } from '@/api/mocks/server';
 import { loadDb, saveDb } from '@/api/mocks/state';
+import { MOCK_SETTINGS } from '@/api/mocks/seed';
 import { serializeProject } from '@/api/mocks/serialize';
 import { renderStyle } from '@/api/mocks/style';
 import {
@@ -23,7 +24,7 @@ import { formatTime } from '@/lib/format';
 import { ActivityScreen } from './ActivityScreen';
 import { ClipsScreen } from './ClipsScreen';
 import { ProjectShell } from './ProjectShell';
-import { RerenderDialog, rerenderClipsOf, rerenderPostsBlock, rerenderSeconds } from './RerenderDialog';
+import { RerenderDialog, rerenderClipsOf, rerenderLayouts, rerenderPostsBlock, rerenderSeconds } from './RerenderDialog';
 import { ResultScreen } from './ResultScreen';
 import { SummaryScreen } from './SummaryScreen';
 import { projectId, renderScreen, signIn } from './test-utils';
@@ -50,6 +51,7 @@ afterEach(() => {
   server.resetHandlers();
   server.events.removeAllListeners();
   vi.clearAllMocks();
+  MOCK_SETTINGS.guidedZoomEnabled = false;
 });
 afterAll(() => server.close());
 
@@ -930,6 +932,50 @@ describe('D5 · Resultado del video completo', () => {
     const { user, id } = open('Tutorial de Notion', 'resultado', 'estudio-norte');
     await user.click(await screen.findByRole('button', { name: /^Publicar/ }));
     expect(nav.push.mock.calls[0]?.[0]).toMatch(new RegExp(`^/proyectos/${id}/resultado\\?publicar=[0-9a-f-]{36}$`));
+  });
+
+  describe('el layout de un render nuevo y «Zoom guiado (IA)»', () => {
+    const layoutSelect = async (edit?: (project: MockProject) => void) => {
+      const { user } = open('Tutorial de Notion', 'resultado', 'estudio-norte', 'lucia', edit);
+      await user.click(await screen.findByRole('button', { name: /Volver a renderizar con otro estilo/ }));
+      const style = await screen.findByRole('dialog', { name: 'Volver a renderizar con otro estilo' });
+      return { user, select: within(style).getByLabelText('Layout') as HTMLSelectElement };
+    };
+
+    it('las opciones salen de las de «Nuevo proyecto», más el layout que el proyecto ya tiene', () => {
+      expect(rerenderLayouts('fill', false)).not.toContain('guided_zoom');
+      expect(rerenderLayouts('fill', true).at(-1)).toBe('guided_zoom');
+      for (const enabled of [false, true]) expect(rerenderLayouts('guided_zoom', enabled).filter((layout) => layout === 'guided_zoom')).toHaveLength(1);
+    });
+
+    it('«Automático (IA)» sale de la misma lista: solo con su flag, o si el proyecto ya lo tiene', () => {
+      expect(rerenderLayouts('fill', false, false)).not.toContain('auto');
+      expect(rerenderLayouts('fill', false, true)[0]).toBe('auto');
+      expect(rerenderLayouts('fill', true, true)).toEqual(expect.arrayContaining(['auto', 'guided_zoom']));
+      for (const enabled of [false, true]) expect(rerenderLayouts('auto', false, enabled).filter((layout) => layout === 'auto')).toHaveLength(1);
+    });
+
+    it('apagado en el backend, no se ofrece', async () => {
+      const { select } = await layoutSelect();
+      expect(within(select).getByRole('option', { name: 'Trending' })).toBeInTheDocument();
+      expect(within(select).queryByRole('option', { name: 'Zoom guiado (IA)' })).not.toBeInTheDocument();
+    });
+
+    it('apagado, un proyecto que ya lo tiene lo muestra como está', async () => {
+      const { select } = await layoutSelect((project) => {
+        project.render_layout = 'guided_zoom';
+      });
+      expect(select.value).toBe('guided_zoom');
+      expect(within(select).getAllByRole('option', { name: 'Zoom guiado (IA)' })).toHaveLength(1);
+    });
+
+    it('prendido, se ofrece y se puede elegir', async () => {
+      MOCK_SETTINGS.guidedZoomEnabled = true;
+      const { user, select } = await layoutSelect();
+      await waitFor(() => expect(within(select).getByRole('option', { name: 'Zoom guiado (IA)' })).toBeInTheDocument());
+      await user.selectOptions(select, 'guided_zoom');
+      expect(select.value).toBe('guided_zoom');
+    });
   });
 
   it('volver a renderizar con otro estilo muestra el costo antes de confirmar', async () => {

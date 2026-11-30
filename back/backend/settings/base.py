@@ -407,6 +407,12 @@ MAX_REQUEST_BYTES = env.int('MAX_REQUEST_BYTES', default=5 * 1024 ** 2)
 # "Editar el video completo" (single_edit): the whole video is one clip rendered
 # by one task, so it is for short videos.
 AI_SINGLE_EDIT_MAX_DURATION_SECONDS = env.int('AI_SINGLE_EDIT_MAX_DURATION_SECONDS', default=600)
+# «Zoom guiado por lo que se dice» (layout guided_zoom, services/guided_zoom):
+# opt-in. While it is off the API refuses the layout and the web app does not
+# offer it (pricing.guided_zoom_enabled). It reads the screen with Tesseract
+# on the worker, with these languages (the worker image installs spa and eng).
+AI_GUIDED_ZOOM_ENABLED = env.bool('AI_GUIDED_ZOOM_ENABLED', default=False)
+AI_GUIDED_ZOOM_OCR_LANGS = env.str('AI_GUIDED_ZOOM_OCR_LANGS', default='spa+eng')
 
 # --- PLANS (PAY-03) ---
 # The plan a new workspace starts on (users/signals.py, via

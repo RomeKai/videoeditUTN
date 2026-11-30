@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { API_URL } from '@/api/config';
 import { server } from '@/api/mocks/server';
-import { PRICING, USER_IDS } from '@/api/mocks/seed';
+import { MOCK_SETTINGS, USER_IDS } from '@/api/mocks/seed';
 import { loadDb } from '@/api/mocks/state';
 import { NewProjectScreen } from './NewProjectScreen';
 import { DEFAULT_CONFIG, saveLastConfig } from './new-project-config';
@@ -13,7 +13,11 @@ import { allowSlowScreens, renderScreen, startScenario } from '@/testing';
 allowSlowScreens();
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
-afterEach(() => server.resetHandlers());
+afterEach(() => {
+  server.resetHandlers();
+  MOCK_SETTINGS.guidedZoomEnabled = false;
+  MOCK_SETTINGS.autoLayoutEnabled = false;
+});
 afterAll(() => server.close());
 
 const video = (name: string, type = 'video/mp4') => new File(['x'.repeat(64)], name, { type });
@@ -212,6 +216,7 @@ describe('C1 · Nuevo proyecto', () => {
   });
 
   it('layout: «Automático (IA)» aparece si /pricing/ dice que está habilitado, y siempre sigue caras', async () => {
+    MOCK_SETTINGS.autoLayoutEnabled = true;
     const user = await open('estudio-norte');
     await user.click(screen.getByRole('button', { name: /^Estilo/ }));
     const auto = screen.getByRole('radio', { name: 'Automático (IA)' });
@@ -226,11 +231,7 @@ describe('C1 · Nuevo proyecto', () => {
     expect(faces).toBeDisabled();
   });
 
-  it.each([
-    ['apagado', { ...PRICING, auto_layout_enabled: false }],
-    ['un backend anterior al campo', (({ auto_layout_enabled: _omitted, ...rest }) => rest)(PRICING)],
-  ])('layout: sin «Automático (IA)» en /pricing/ (%s) no se ofrece ni queda elegido', async (_case, pricing) => {
-    server.use(http.get(`${API_URL}/api/v1/pricing/`, () => HttpResponse.json(pricing)));
+  it('layout: sin «Automático (IA)» en /pricing/ no se ofrece ni queda elegido', async () => {
     // Una configuración recordada con `auto` (de cuando estaba habilitado) vuelve a «Llenar».
     saveLastConfig(USER_IDS.lucia, { ...DEFAULT_CONFIG, render_layout: 'auto' });
     const user = await open('estudio-norte');
@@ -238,6 +239,27 @@ describe('C1 · Nuevo proyecto', () => {
     expect(screen.getByRole('radio', { name: 'Versus' })).toBeInTheDocument();
     expect(screen.queryByRole('radio', { name: 'Automático (IA)' })).not.toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'Llenar' })).toBeChecked();
+  });
+
+  it('layout: «Zoom guiado (IA)» no se ofrece si el backend no lo tiene habilitado', async () => {
+    const user = await open('estudio-norte');
+    await user.click(screen.getByRole('button', { name: /^Estilo/ }));
+
+    expect(screen.getByRole('radio', { name: 'Trending' })).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Zoom guiado (IA)' })).not.toBeInTheDocument();
+  });
+
+  it('layout: con el backend habilitado, «Zoom guiado (IA)» se puede elegir, sin opciones avanzadas', async () => {
+    MOCK_SETTINGS.guidedZoomEnabled = true;
+    const user = await open('estudio-norte');
+    await user.click(screen.getByRole('button', { name: /^Estilo/ }));
+
+    const option = screen.getByRole('radio', { name: 'Zoom guiado (IA)' });
+    expect(option).not.toBeChecked(); // never the default
+    await user.click(option);
+    expect(option).toBeChecked();
+    expect(screen.getByText(/El encuadre va al texto en pantalla que se nombra/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Avanzado/ })).not.toBeInTheDocument();
   });
 
   it('layout: el bloque Avanzado aparece solo con Dividido o Versus', async () => {

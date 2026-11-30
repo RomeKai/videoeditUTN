@@ -18,7 +18,7 @@ import styles from './NewProject.module.css';
 import {
   LAYOUT_HINTS,
   alwaysFollowsFaces,
-  offeredLayouts,
+  availableLayouts,
   MANUAL_CAMERA_DEFAULT,
   MAX_CLIPS,
   PIP_CORNERS,
@@ -625,6 +625,8 @@ export interface CustomizeProps {
   seoMarked: boolean;
   /** `auto_layout_enabled` of /pricing/: whether the layout «Automático (IA)» is offered. */
   autoLayout?: boolean;
+  /** `Pricing.guided_zoom_enabled`: whether the layout «Zoom guiado (IA)» is offered. */
+  guidedZoomEnabled?: boolean;
 }
 
 export function intelligenceSummary(config: ProjectConfig, seoCost: number): string {
@@ -639,7 +641,7 @@ export function intelligenceSummary(config: ProjectConfig, seoCost: number): str
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-export function CustomizeSection({ config, set, presetName, modified, open, onOpen, brandKits, kit, plan, plans, seoCost, seoMarked, autoLayout = false }: CustomizeProps) {
+export function CustomizeSection({ config, set, presetName, modified, open, onOpen, brandKits, kit, plan, plans, seoCost, seoMarked, guidedZoomEnabled = false, autoLayout = false }: CustomizeProps) {
   const toggle = (panel: CustomizePanel) => onOpen(open === panel ? null : panel);
   const kitId = useId();
   const single = config.project_type === 'single_edit';
@@ -699,7 +701,7 @@ export function CustomizeSection({ config, set, presetName, modified, open, onOp
                 columns={7}
                 className={styles.layoutCards}
               >
-                {offeredLayouts(autoLayout).map((layout) => (
+                {availableLayouts(guidedZoomEnabled, autoLayout).map((layout) => (
                   <RadioCard key={layout} value={layout} title={LABELS.render_layout[layout]} media={<LayoutDiagram layout={layout} ratio={config.aspect_ratio} />} />
                 ))}
               </RadioGroup>

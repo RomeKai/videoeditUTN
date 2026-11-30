@@ -118,6 +118,10 @@ export function seedPlans(): Plan[] {
 export const MOCK_SETTINGS = {
   /** AI_SELECTION_V2_ENABLED: off by default, as in the backend. On, the creation reads `clip_length` and the selection scores its clips with the rubric. */
   clipLengthEnabled: false,
+  /** AI_GUIDED_ZOOM_ENABLED: off by default, as in the backend. */
+  guidedZoomEnabled: false,
+  /** AI_AUTO_LAYOUT_ENABLED: off by default, as in the backend. */
+  autoLayoutEnabled: false,
 };
 
 /** Values of PricingEngine and of the upload limits (see contracts/billing.ts · Pricing). */
@@ -134,9 +138,12 @@ export const PRICING = {
   upload_extensions: ['.mp4', '.mov', '.avi'],
   selection_criteria_max_chars: 300,
   prompt_max_chars: 1000,
-  // The mock backend has «Diseño automático por escena» on, so the option can be tried; a test turns it off.
-  auto_layout_enabled: true as boolean,
 } as const;
+
+/** DRF's 400 on `render_layout` while AI_GUIDED_ZOOM_ENABLED is off (serializers.py · GUIDED_ZOOM_DISABLED). */
+export const GUIDED_ZOOM_DISABLED = 'El zoom guiado todavía no está disponible. Elegí otro layout.';
+/** DRF's 400 on `render_layout` while AI_AUTO_LAYOUT_ENABLED is off (services/layout_auto · AUTO_LAYOUT_DISABLED). */
+export const AUTO_LAYOUT_DISABLED = 'El diseño automático por escena no está habilitado.';
 
 export const TOKEN_PACKAGES = {
   packages: [

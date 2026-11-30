@@ -4,16 +4,16 @@ import {
   DEFAULT_CONFIG,
   MANUAL_CAMERA_DEFAULT,
   PRESETS,
+  BASE_LAYOUTS,
+  allowedLayout,
+  availableLayouts,
   buildCreateBody,
   buildPromptBody,
   configFromProject,
   followsFaces,
-  LAYOUTS,
   loadLastConfig,
   manualCameraActive,
   matchesPreset,
-  offeredLayout,
-  offeredLayouts,
   presetValuesOf,
   sanitizeConfig,
   saveLastConfig,
@@ -227,14 +227,15 @@ describe('opciones de los layouts nuevos', () => {
     expect(manualCameraActive(config({ render_layout: 'trending', manual_camera: true, manual_camera_zoom: 1.2 }))).toBe(false);
   });
 
-  it('«Automático (IA)» se ofrece solo si el backend lo tiene prendido', () => {
-    expect(LAYOUTS).not.toContain('auto');
-    expect(offeredLayouts(false)).toEqual(LAYOUTS);
-    expect(offeredLayouts(true)).toEqual(['auto', ...LAYOUTS]);
-    // Una configuración copiada o recordada con `auto` vuelve al layout por defecto donde no se ofrece.
-    expect(offeredLayout('auto', false)).toBe('fill');
-    expect(offeredLayout('auto', true)).toBe('auto');
-    expect(offeredLayout('versus', false)).toBe('versus');
+  it('«Automático (IA)» se ofrece solo si el backend lo tiene prendido, junto con «Zoom guiado (IA)»', () => {
+    expect(availableLayouts(false, false)).toEqual([...BASE_LAYOUTS]);
+    expect(availableLayouts(false, true)).toEqual(['auto', ...BASE_LAYOUTS]);
+    expect(availableLayouts(true, true)).toEqual(['auto', ...BASE_LAYOUTS, 'guided_zoom']);
+    // Una configuración copiada con `auto` vuelve al layout por defecto donde no se ofrece.
+    expect(allowedLayout('auto', true, false)).toBe(DEFAULT_CONFIG.render_layout);
+    expect(allowedLayout('auto', false, true)).toBe('auto');
+    expect(allowedLayout('guided_zoom', false, true)).toBe(DEFAULT_CONFIG.render_layout);
+    expect(allowedLayout('versus', false, false)).toBe('versus');
     expect(DEFAULT_CONFIG.render_layout).not.toBe('auto');
   });
 
@@ -242,5 +243,38 @@ describe('opciones de los layouts nuevos', () => {
     expect(followsFaces(config({ render_layout: 'auto', use_facetracking: false }))).toBe(true);
     expect(buildCreateBody(file, config({ render_layout: 'auto', use_facetracking: false })).use_facetracking).toBe(true);
     expect(manualCameraActive(config({ render_layout: 'auto', manual_camera: true, manual_camera_zoom: 1.2 }))).toBe(false);
+  });
+});
+
+describe('Zoom guiado (IA)', () => {
+  it('se ofrece al final de los layouts solo si el backend lo tiene habilitado', () => {
+    expect(availableLayouts(false)).not.toContain('guided_zoom');
+    expect(availableLayouts(false)).toHaveLength(11);
+    expect(availableLayouts(true).at(-1)).toBe('guided_zoom');
+    expect(availableLayouts(true).slice(0, -1)).toEqual(availableLayouts(false));
+  });
+
+  it('nunca es el layout por defecto ni el de un punto de partida', () => {
+    expect(DEFAULT_CONFIG.render_layout).toBe('fill');
+    expect(PRESETS.map((preset) => preset.values.render_layout)).not.toContain('guided_zoom');
+  });
+
+  it('apagado, un proyecto copiado que lo tenía vuelve al layout por defecto', () => {
+    expect(allowedLayout('guided_zoom', false)).toBe('fill');
+    expect(allowedLayout('guided_zoom', true)).toBe('guided_zoom');
+    expect(allowedLayout('blurred', false)).toBe('blurred');
+  });
+
+  it('una configuración guardada en el navegador no lo trae de vuelta', () => {
+    expect(sanitizeConfig({ ...DEFAULT_CONFIG, render_layout: 'guided_zoom' })?.render_layout).toBe('fill');
+    expect(sanitizeConfig({ ...DEFAULT_CONFIG, render_layout: 'blurred' })?.render_layout).toBe('blurred');
+  });
+
+  it('viaja como cualquier layout, sin opciones propias', () => {
+    const body = buildCreateBody(file, config({ render_layout: 'guided_zoom' }));
+    expect(body.render_layout).toBe('guided_zoom');
+    expect(body).not.toHaveProperty('trending_color');
+    expect(body).not.toHaveProperty('pip_corner');
+    expect(body).not.toHaveProperty('manual_camera_x');
   });
 });

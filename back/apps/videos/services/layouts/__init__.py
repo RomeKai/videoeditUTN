@@ -7,6 +7,7 @@ from .cinematic import CinematicLayout
 from .pip import PipLayout
 from .podcast import PodcastLayout
 from .trending import TrendingLayout
+from .guided_zoom import GuidedZoomLayout
 
 LAYOUT_REGISTRY = {
     'fill': FillLayout,
@@ -20,6 +21,7 @@ LAYOUT_REGISTRY = {
     'cinematic': CinematicLayout,
     'podcast': PodcastLayout,
     'trending': TrendingLayout,
+    'guided_zoom': GuidedZoomLayout,
 }
 
 

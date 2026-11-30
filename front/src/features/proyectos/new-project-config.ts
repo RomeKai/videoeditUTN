@@ -59,6 +59,9 @@ export interface ProjectConfig {
 export const MANUAL_CAMERA_DEFAULT = { x: 0.5, y: 0.2, zoom: 1 } as const;
 export const MAX_CLIPS = { min: 1, max: 20, default: 8 } as const;
 export const WORDS_PER_LINE = { min: 1, max: 8 } as const;
+/** Always offered. A stored form never brings back `guided_zoom`: it depends on a backend setting. */
+export const BASE_LAYOUTS = ['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending'] as const satisfies readonly Layout[];
+
 export const TRENDING_TEXT_MAX = 60;
 export const PIP_CORNERS: readonly PipCorner[] = ['bottom-right', 'bottom-left', 'top-right', 'top-left'];
 
@@ -285,6 +288,25 @@ export function manualCameraActive(config: ProjectConfig): boolean {
   );
 }
 
+/** Layouts the backend takes only with a setting on: offered when `Pricing` says so. */
+export const GUIDED_ZOOM_LAYOUT: Layout = 'guided_zoom';
+
+export const AUTO_LAYOUT: Layout = 'auto';
+
+/**
+ * The layouts a screen offers, in order (C1 and the rerender dialog). «Automático (IA)» goes first and «Zoom guiado (IA)»
+ * last, each only when the backend has it on (`Pricing.auto_layout_enabled`, `Pricing.guided_zoom_enabled`).
+ */
+export function availableLayouts(guidedZoomEnabled: boolean, autoLayoutEnabled = false): Layout[] {
+  return [...(autoLayoutEnabled ? [AUTO_LAYOUT] : []), ...BASE_LAYOUTS, ...(guidedZoomEnabled ? [GUIDED_ZOOM_LAYOUT] : [])];
+}
+
+/** `layout`, or the default one when it cannot be chosen (a copied project had an opt-in layout that is off now). */
+export function allowedLayout(layout: Layout, guidedZoomEnabled: boolean, autoLayoutEnabled = false): Layout {
+  const off = (layout === GUIDED_ZOOM_LAYOUT && !guidedZoomEnabled) || (layout === AUTO_LAYOUT && !autoLayoutEnabled);
+  return off ? DEFAULT_CONFIG.render_layout : layout;
+}
+
 export const LAYOUT_HINTS: Record<Layout, string> = {
   fill: 'Llenar: el video ocupa todo el cuadro y se recorta a los costados.',
   fit: 'Ajustar: el video entra completo, con bandas arriba y abajo.',
@@ -297,21 +319,9 @@ export const LAYOUT_HINTS: Record<Layout, string> = {
   cinematic: 'Cinemático: una franja 2.35:1 con bandas negras, como en el cine.',
   podcast: 'Podcast: dos personas, una en cada mitad, y cada una seguida por separado.',
   trending: 'Trending: el video con un borde de gradiente que gira y un texto arriba.',
+  guided_zoom: 'Zoom guiado (IA): para charlas con diapositivas, código o diagramas. El encuadre va al texto en pantalla que se nombra.',
   auto: 'Automático (IA): cada escena con el layout que le conviene. Una persona llena el cuadro, dos van una en cada mitad y las pantallas se ven enteras.',
 };
-
-/** The layouts of the picker, in its order. `auto` is not here: it is offered only when the backend says so. */
-export const LAYOUTS: Layout[] = ['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending'];
-
-/** The layouts a screen may offer: `auto` first, and only with `auto_layout_enabled` of /pricing/. */
-export function offeredLayouts(autoLayoutEnabled: boolean): Layout[] {
-  return autoLayoutEnabled ? ['auto', ...LAYOUTS] : LAYOUTS;
-}
-
-/** The layout of a configuration where `auto` may not be offered (a copied project, the remembered one): then `fill`, the default. */
-export function offeredLayout(layout: Layout, autoLayoutEnabled: boolean): Layout {
-  return layout === 'auto' && !autoLayoutEnabled ? 'fill' : layout;
-}
 
 /** Configuration of an existing project, for "Crear de nuevo" and "Duplicar configuración". */
 export function configFromProject(project: Project): ProjectConfig {
@@ -381,7 +391,7 @@ export function sanitizeConfig(raw: unknown): ProjectConfig | null {
     selection_criteria: '',
     intelligence_level: isOneOf(['fast', 'smart'] as const, value.intelligence_level) ? value.intelligence_level : base.intelligence_level,
     editing_style: isOneOf(['dynamic', 'minimalist', 'vlog', 'hormozi'] as const, value.editing_style) ? value.editing_style : base.editing_style,
-    render_layout: isOneOf(['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending'] as const, value.render_layout) ? value.render_layout : base.render_layout,
+    render_layout: isOneOf(BASE_LAYOUTS, value.render_layout) ? value.render_layout : base.render_layout,
     gameplay_position: isOneOf(positions, value.gameplay_position) ? value.gameplay_position : base.gameplay_position,
     camera_selection_position: isOneOf(positions, value.camera_selection_position) ? value.camera_selection_position : base.camera_selection_position,
     manual_camera: bool('manual_camera'),

@@ -54,8 +54,11 @@ export type AspectRatio = z.infer<typeof AspectRatio>;
  * `auto` is «Diseño automático por escena» (back/apps/videos/services/layout_auto): each scene of a clip gets its own
  * layout. Only with `auto_layout_enabled` in /pricing/ (setting AI_AUTO_LAYOUT_ENABLED); without it the creation, the
  * PATCH and the rerender answer 400 on `render_layout` (code `auto_layout_disabled`). A prompt never chooses it.
+ *
+ * `guided_zoom` («Zoom guiado (IA)»): the frame goes to the text on screen that is being named. Opt-in:
+ * the backend takes it only with `AI_GUIDED_ZOOM_ENABLED` (`Pricing.guided_zoom_enabled`); otherwise a 400 on the field.
  */
-export const Layout = z.enum(['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending', 'auto']);
+export const Layout = z.enum(['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending', 'guided_zoom', 'auto']);
 export type Layout = z.infer<typeof Layout>;
 
 export const Position = z.enum(['left', 'center', 'right']);

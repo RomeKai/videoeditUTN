@@ -4,7 +4,7 @@ import type { RenderResolution } from '../../contracts/common';
 import { newId, type MockDb, type MockProject, type ProjectSim } from '../db';
 import { badRequest, conflict, dec, MockHttpError, notFound, paginate, route } from '../http';
 import { adoptProject } from '../hybrid';
-import { MOCK_SETTINGS, priceOf, PRICING, stageStatusFor } from '../seed';
+import { AUTO_LAYOUT_DISABLED, GUIDED_ZOOM_DISABLED, MOCK_SETTINGS, priceOf, PRICING, stageStatusFor } from '../seed';
 import { planOf, serializeClip, serializeProject, serializeProjectRow } from '../serialize';
 import { startPaidRender } from '../render';
 import { rerenderClips } from '../rerender';
@@ -187,6 +187,12 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
     throw badRequest({ clip_length: [`"${clipLengthText}" no es una elección válida.`] });
   }
 
+  // «Zoom guiado» with AI_GUIDED_ZOOM_ENABLED off: DRF's 400 on the field that brought it.
+  for (const field of ['render_layout', 'layout']) {
+    if (get(field) === 'guided_zoom' && !MOCK_SETTINGS.guidedZoomEnabled) throw badRequest({ [field]: [GUIDED_ZOOM_DISABLED] });
+    if (get(field) === 'auto' && !MOCK_SETTINGS.autoLayoutEnabled) throw badRequest({ [field]: [AUTO_LAYOUT_DISABLED] });
+  }
+
   // A kit of another workspace (or one that is gone): DRF's 400 on the field, as in the PATCH. Empty is no kit.
   const brandKitId = get('brand_kit');
   const brandKit = brandKitId === null ? null : kitOf(db, brandKitId, workspace.id);
@@ -202,8 +208,6 @@ function createProject(context: Parameters<Parameters<typeof route<typeof contra
 
   const speakerTracking = truthy(form.get('speaker_tracking'));
   const layout = (get('render_layout') ?? get('layout') ?? (speakerTracking ? 'active' : 'fill')) as MockProject['render_layout'];
-  // VideoProjectSerializer.validate_render_layout: `auto` only with AI_AUTO_LAYOUT_ENABLED.
-  if (layout === 'auto' && !PRICING.auto_layout_enabled) throw badRequest({ render_layout: ['El diseño automático por escena no está habilitado.'] });
   const number = (key: string, fallback: number) => (get(key) === null ? fallback : Number(get(key)));
   const bool = (key: string, fallback: boolean) => (form.get(key) === null ? fallback : truthy(form.get(key)));
   const maxClips = get('max_clips');
@@ -528,6 +532,10 @@ export const projectsHandlers = [
     require('project.review');
     const project = own(db, params.id, workspace.id);
     const { brand_kit: brandKitId, ...sent } = body;
+    // Validated like the project's PATCH, before anything is reserved.
+    if (sent.render_layout === 'guided_zoom' && !MOCK_SETTINGS.guidedZoomEnabled) throw badRequest({ render_layout: [GUIDED_ZOOM_DISABLED] });
+    // A project that already has `auto` keeps it (VideoProjectSerializer.validate_render_layout).
+    if (sent.render_layout === 'auto' && !MOCK_SETTINGS.autoLayoutEnabled && project.render_layout !== 'auto') throw badRequest({ render_layout: [AUTO_LAYOUT_DISABLED] });
     // Colors are stored in capitals and compared that way: #ff2d55 for #FF2D55 is no change.
     const style = storedStyle(sent);
     const kit = brandKitId === undefined ? undefined : kitOf(db, brandKitId, workspace.id);

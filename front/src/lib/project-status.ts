@@ -250,6 +250,7 @@ export const LABELS = {
     cinematic: 'Cinemático',
     podcast: 'Podcast',
     trending: 'Trending',
+    guided_zoom: 'Zoom guiado (IA)',
     auto: 'Automático (IA)',
   },
   intelligence_level: { fast: 'Rápido', smart: 'Inteligente' },
