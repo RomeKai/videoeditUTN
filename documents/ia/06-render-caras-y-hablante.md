@@ -516,6 +516,19 @@ Los píxeles son los mismos que calcula MoviePy, y el archivo también: `alpha_c
 - Una fuente 4K cuesta 2,5 veces una de 1080p para el mismo clip de 720p (38 s contra 15 s de CPU en un clip de 12 s): se decodifica entera y se achica después. Un link baja la mejor calidad que haya (`ytdlp_safe.download_video`).
 - `render_video_segments` (el paper edit de antes) escribe sin pasar por `for_encoding`.
 
+## Vista previa de un clip
+
+Antes de pagar un render, el usuario puede mirar un clip con el layout y los subtítulos del proyecto: una vista previa gratis, chica y temporal (PTE-03). La pide `ClipPreviewView` ([views.py](../../back/apps/videos/views.py)) y la arma [services/clip_preview.py](../../back/apps/videos/services/clip_preview.py). No es el `preview_url` del clip ya renderizado ([más abajo](#ver-el-clip-en-la-app-preview_url-y-thumbnail_url)).
+
+- **`POST clips/:id/preview/`** encola `render_clip_preview_task` (cola `celery`) y responde 202. Si el clip ya tiene una en curso, devuelve esa con 200: dos clics encolan un solo render (`request_preview`, con la fila del clip bloqueada). Nunca reserva tokens ni llama a un proveedor de IA (`cost_tokens: 0`).
+- **`GET clips/:id/preview/`** devuelve la más nueva que no venció, con `status` (`pending`, `rendering`, `ready`, `failed`), `url` cuando está lista, `expires_at`, `error_code` y `simplified` (`height`, `face_tracking: false`, `silence_removal: false`). Sin ninguna vigente, 404.
+- **Permiso:** `project.view` para los dos métodos. Cualquier rol la pide, también un Lector: es la forma de ver un clip antes de su render.
+- **Rechazos:** 409 si el proyecto todavía no tiene el video fuente; 409 en un video completo («El video completo se renderiza entero: no tiene vista previa.»); 429 si el espacio ya tiene `PREVIEW_MAX_ACTIVE_PER_WORKSPACE` en curso.
+- **Qué simplifica** (`render_preview`): alto `PREVIEW_HEIGHT` con la proporción del render final, 15 cuadros por segundo, preset `ultrafast`, la fuente decodificada ya a ese tamaño (`_decode_height`), sin seguimiento de caras ni de hablante (`static=True`) y sin quitar silencios. Los encuadres y los subtítulos son los del render.
+- **Dónde queda:** `previews/<clip>/<preview>.mp4`, en R2 o en `MEDIA_ROOT`, separada de los renders finales. La `url` es temporal y nunca dura más que la vista previa (`preview_url`).
+- **Vencimiento:** `PREVIEW_TTL_SECONDS` después de estar lista. La API deja de servirla en el momento; la fila y el archivo los borra `cleanup_expired_previews` (beat, cada 15 min) y también cada pedido nuevo, de a 50, para que el almacenamiento no crezca sin beat.
+- **Fallos:** la tarea no se reintenta. Un error queda `failed` con la clase de la excepción en `error_code`, y el usuario pide otra. Eventos: `preview.requested`, `preview.ready`, `preview.failed`, `preview.cleanup` y `preview.cleanup_failed`.
+
 ## Descargas de clips
 
 Un clip renderizado (`completed` o `published`, con `s3_object_key`) se baja con un link temporal; varios, en un .zip. Las dos vistas están en [views_project_data.py](../../back/apps/videos/views_project_data.py) y la lógica en [services/clip_download.py](../../back/apps/videos/services/clip_download.py). Las pueden pedir todos los roles, Lector incluido (`clip.download`), y un clip o proyecto de otro workspace da 404.
@@ -669,6 +682,9 @@ Borrar un proyecto no borra los archivos de sus clips ni sus miniaturas: hoy sol
 | `RENDER_FFMPEG_PRESET` | vacío (`medium`) | Preset de x264 del render de un clip. Uno más rápido usa menos CPU; con el mismo CRF pierde un poco de calidad y cambia el tamaño del archivo ([Cuánto tarda un render](#cuánto-tarda-un-render)). Un valor que x264 no conoce se ignora y se registra `render.unknown_preset`. |
 | `RENDER_FFMPEG_CRF` | vacío (23, el de x264) | Calidad constante del render de un clip, de 16 a 30: menos es mejor y más pesado. Fuera de ese rango, o si no es un entero, se ignora y se registra `render.bad_setting`. |
 | `RENDER_FAST_COMPOSITE` | `True` | `False` vuelve a la composición de MoviePy: los mismos cuadros, varias veces más lenta. |
+| `PREVIEW_HEIGHT` | `360` | Alto de la [vista previa](#vista-previa-de-un-clip) de un clip. |
+| `PREVIEW_TTL_SECONDS` | `3600` | Cuánto dura una vista previa después de estar lista. |
+| `PREVIEW_MAX_ACTIVE_PER_WORKSPACE` | `3` | Vistas previas en curso a la vez por espacio; la siguiente recibe 429. |
 | `RENDER_CLIP_SECONDS_PER_SECOND` | `4.0` | Peor caso de segundos de render por segundo de clip. La aprobación rechaza (400) un segmento más largo que `RENDER_CLIP_SOFT_TIME_LIMIT` dividido por esto: 1800 s por defecto. |
 | `RENDER_CLIP_TIME_LIMIT` | soft + `300` | Hard time limit del render de un clip. Celery hace ack de ese mensaje: el clip lo toma `recover_stuck_renders`. Menor que `CELERY_VISIBILITY_TIMEOUT`. |
 | `RENDER_SEGMENTS_SOFT_TIME_LIMIT` | `10800` (3 h) | Soft time limit del render del paper edit: fallo final con reembolso. |

@@ -431,6 +431,24 @@ No son de IA, pero se configuran en el mismo entorno. El detalle de los de redes
 
 Los demás límites de intentos (`THROTTLE_*`, `LOGIN_FAILURES_*`), los de email y los de pagos están comentados en `back/.env.example`.
 
+## Operación: métricas, logs y alertas
+
+Tres piezas de INFRA-02 para ver cómo anda el pipeline sin entrar a la base.
+
+- **Métricas del pipeline.** `python manage.py pipeline_metrics` (`--hours`, 24 por defecto; `--json`) y `GET /api/v1/ops/pipeline-metrics/?hours=24` (`PipelineMetricsView`, solo staff: `IsAdminUser`; `hours` entre 1 y 2160, si no 400). Los dos leen `collect` ([services/pipeline_metrics.py](../../back/apps/videos/services/pipeline_metrics.py)) sobre los proyectos creados en la ventana, hasta 5000: por etapa y para el proxy web, cuántas corridas y su duración p50, p95 y máxima (de `metadata['stage_durations']`; `render_dispatched` es el render entero, del despacho al cierre); proyectos por estado; fallas por `pipeline_error_code`; y `failure_rate` (fallidos sobre terminados). Solo cuentas, duraciones y códigos: ni títulos, ni transcripts, ni usuarios.
+- **Logs en JSON.** Con `LOG_FORMAT=json` cada línea es un objeto JSON (`JsonFormatter`, [structured_logging.py](../../back/apps/core/structured_logging.py)): `ts`, `level`, `logger`, `event` (el prefijo `dominio.evento` de la [tabla de eventos](#operación-eventos-de-log)), `message`, `service` (`LOG_SERVICE`) y cada campo de `extra`. Dentro de una tarea de Celery suma `task_name` y `task_id` (`CeleryTaskContextFilter`), para seguir una corrida. No agrega datos del pedido.
+- **Alerta por tarea que falla seguido.** [task_alerts.py](../../back/apps/core/task_alerts.py) cuenta en Redis los fallos finales seguidos de cada tarea, por nombre y entre todos los workers; los reintentos no cuentan y un éxito lo vuelve a cero. Al llegar a `TASK_FAILURE_ALERT_THRESHOLD`, y en cada múltiplo, escribe el log CRITICAL `alert.task_failing` (tarea, cantidad y clase del error) y manda un email a `ADMIN_EMAILS` si está cargado. El contador vence después de un día sin fallos. Un error de Redis o del email se loguea y no rompe la tarea.
+
+| Setting | Default | Efecto |
+|---------|---------|--------|
+| `LOG_FORMAT` | `text` con `DEBUG`, si no `json` | Formato de los logs |
+| `LOG_LEVEL` | `INFO` | Nivel mínimo |
+| `LOG_SERVICE` | vacío | Etiqueta de cada línea (`web`, `worker`, `beat`) |
+| `TASK_FAILURE_ALERT_THRESHOLD` | `3` | Fallos seguidos de una tarea que disparan la alerta. `0` la apaga |
+| `ADMIN_EMAILS` | `[]` | Direcciones que reciben las alertas, separadas por coma |
+| `CELERY_WORKER_MAX_TASKS_PER_CHILD` | `50` | Cada proceso del worker se reemplaza después de esa cantidad de tareas: MoviePy y FFmpeg dejan memoria que no vuelve |
+| `CELERY_WORKER_MAX_MEMORY_PER_CHILD` | `0` (apagado) | En KiB. Un proceso que la pasó se reemplaza al terminar su tarea, nunca en el medio. |
+
 ## Operación: eventos de log
 
 Los eventos tienen nombre estable y llevan ids, códigos y números, nunca texto del usuario. Se buscan por prefijo.
@@ -464,6 +482,8 @@ Los eventos tienen nombre estable y llevan ids, códigos y números, nunca texto
 | `account_email.` | `sent`, `skipped` (`reason`: `no_account` o `verified`), `send_failed` (la clase del error), `not_queued` (la cola no respondió: 502), `unknown_kind`. `kind` es `resend_verification` o `password_reset` | [users/tasks.py](../../back/apps/users/tasks.py), [users/views_auth.py](../../back/apps/users/views_auth.py) |
 | `probe_link.` | `ok`, `rejected` (`code`), `failed` (`provider`, `code`, clase del error), `dns_failed`. Con el id del usuario, nunca el link | [link_probe.py](../../back/apps/videos/services/link_probe.py) |
 | `clips_zip.` / `clip_download.` | `built` (clips, bytes, duración), `lock_fallback`, `lock_unavailable`, `lock_not_owned`, `lock_release_failed`, `size_failed`, `read_failed`, `store_failed`, `client_failed`, `storage_failed`, `no_disk`, `timeout`, `delete_failed`, `cleanup_failed`; `clip_download.failed` | [clip_download.py](../../back/apps/videos/services/clip_download.py), [views_project_data.py](../../back/apps/videos/views_project_data.py) |
+| `preview.` | `requested`, `ready`, `failed` (la clase del error), `cleanup` (`deleted`) y `cleanup_failed`: la vista previa gratis de un clip ([06](06-render-caras-y-hablante.md#vista-previa-de-un-clip)) | [clip_preview.py](../../back/apps/videos/services/clip_preview.py) |
+| `alert.` | `task_failing` (CRITICAL: una tarea falló varias veces seguidas, [ver arriba](#operación-métricas-logs-y-alertas)) | [task_alerts.py](../../back/apps/core/task_alerts.py) |
 | `render.` (velocidad) | `fast_composite_unavailable` y `fast_composite_failed` (con la clase del error: el clip, o ese compuesto, se arma con MoviePy, más lento y con los mismos cuadros), `unknown_preset`, `bad_setting` (con el nombre del setting, nunca su valor: se usa el valor por defecto) | [fast_composite.py](../../back/apps/videos/services/fast_composite.py), [moviepy_utils.py](../../back/apps/videos/utils/moviepy_utils.py) |
 | `face_tracker.` | `mediapipe_unavailable`, `detector_unavailable`, `detector_failed`, `tracked`, `no_faces`, `failed`, `all_frames_failed` | [face_tracker.py](../../back/apps/videos/services/face_tracker.py) |
 | `speaker.` / `layout.` | `speaker.timeline`, `speaker.audio_failed`, `speaker.frames_failed`, `layout.active_speaker`, `layout.active_speaker_failed` | [speaker_engine.py](../../back/apps/videos/services/speaker_engine.py), [layouts/pro.py](../../back/apps/videos/services/layouts/pro.py) |
