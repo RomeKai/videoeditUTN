@@ -10,7 +10,7 @@
 ## Contexto
 
 OneCreator necesita publicar clips directamente a redes sociales (TikTok, YouTube Shorts, Instagram Reels). El codebase actual tiene:
-- `AyrshareClient` en `integrations/ayrshare_api.py` — un servicio intermediario que abstrae múltiples redes (desde 2026-11-27, `AyrshareProvider` detrás de la capa de proveedores `integrations/social/`: ver [05, SEO y publicación](../ia/05-seo-y-publicacion.md#capa-de-proveedores). Cambiar de intermediario, o agregar uno, es otro proveedor de esa capa; no cambia esta decisión)
+- `AyrshareClient` en `integrations/ayrshare_api.py` (archivo que ya no existe) — un servicio intermediario que abstrae múltiples redes (desde 2026-11-27, `AyrshareProvider` detrás de la capa de proveedores `integrations/social/`: ver [05, SEO y publicación](../ia/05-seo-y-publicacion.md#capa-de-proveedores). Cambiar de intermediario, o agregar uno, es otro proveedor de esa capa; no cambia esta decisión)
 - Stubs de `social_auth.py`, `youtube_api.py`, `twitch_api.py`
 
 La decisión es: ¿construimos OAuth directo con cada plataforma o usamos un intermediario como Ayrshare?
@@ -67,6 +67,19 @@ Datos verificados en la documentación oficial, para decidir con evidencia. Los 
 5. **Implicancia para la recomendación preliminar:** usar Ayrshare para TikTok e Instagram en el MVP evita la auditoría de TikTok y la verificación de Meta, pero tiene un costo recurrente por perfil. Elegir OAuth directo traslada ese costo a tiempo de revisión y mantenimiento.
 
 **Pendiente para cerrar el ADR:** registrar las apps y medir los plazos reales, confirmar el precio vigente de Ayrshare con su equipo comercial o en su página de precios, y decidir el alcance del MVP (¿solo YouTube?).
+
+---
+
+## Estado actual (2026-11-29)
+
+El ADR sigue `proposed`: nadie cerró la decisión entre directo e intermediario. Esto es lo que hay en `dev`, para que el texto de arriba no se lea como el estado del código.
+
+- **Lo que publica hoy es un intermediario.** La capa `back/apps/integrations/social/` tiene dos proveedores, `AyrshareProvider` y `UploadPostProvider`. `SOCIAL_PROVIDER` (default `ayrshare`) elige el de los perfiles nuevos; cada espacio publica por el proveedor de su `SocialProfile`. Es la opción B, con dos intermediarios intercambiables en lugar de uno.
+- **La web y la API están completas sobre esa capa:** conectar y desconectar redes (`social-accounts/`), y crear, programar, editar, cancelar y reintentar publicaciones (`scheduled-posts/`). El detalle está en [05, SEO y publicación](../ia/05-seo-y-publicacion.md).
+- **El costo por perfil del hallazgo 4 quedó como un tope:** `SOCIAL_MAX_PROFILES` (default 10) frena «Conectar» en un espacio nuevo con 409 `social_profiles_limit`, y `clean_social_profiles` borra los perfiles sin redes después de `SOCIAL_UNLINKED_PROFILE_DAYS` días.
+- **La ruta directa (opción A o C) está escrita y apagada.** `direct.py` y `services/publishing.py` publican por las APIs de YouTube, TikTok e Instagram, pero solo con `SOCIAL_DIRECT_ACCOUNT_SOURCE` cargado, y la fuente de cuentas OAuth (DIST-01) no está en el repo. Se probó con dobles, no contra las redes. Ver el [runbook de publicación directa](../runbooks/publicacion-directa.md).
+- **Los stubs del contexto siguen ahí** (`social_auth.py`, `youtube_api.py`, `twitch_api.py`) y nada los usa para publicar.
+- **Sigue pendiente** lo mismo que arriba: los plazos reales de las revisiones de TikTok y Meta ([runbook](../runbooks/social-app-review.md)) y el precio vigente del intermediario.
 
 ---
 

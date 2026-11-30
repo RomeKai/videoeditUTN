@@ -1,0 +1,62 @@
+/* The whole thumbnail of a rendered clip opens it big. It sits under the hover tray and the corner menu. */
+.thumbButton {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: #fff;
+  cursor: zoom-in;
+}
+.thumbButton > span {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.thumbButton:hover > span,
+.thumbButton:focus-visible > span {
+  opacity: 1;
+}
+.thumbButton:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (hover: none) {
+  /* No hover on touch screens: the mark is always there, so the thumbnail reads as something to open. */
+  .thumbButton > span {
+    opacity: 1;
+  }
+}
+
+.stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-width: min(320px, 100%);
+}
+/* Text next to a video sized by the window: it wraps to the dialog's width instead of widening it. */
+.note {
+  width: 0;
+  min-width: 100%;
+}
+.narrow {
+  max-width: 440px;
+}
+.wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 120px;
+  color: var(--fg-muted);
+}

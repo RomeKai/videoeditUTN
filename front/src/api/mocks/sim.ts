@@ -460,7 +460,7 @@ function tickRender(db: MockDb, project: MockProject, now: number): void {
       clip.s3_object_key = `clips/${project.id}/${clip.id}.mp4`;
       clip.error_code = null;
       // The style this render read goes with its file (RenderEngine.render_clip).
-      clip._renderedStyle = renderStyle(project);
+      clip._renderedStyle = renderStyle(project, db.brandKits);
     }
   });
   if (finishedNow < pending.length) return;
@@ -585,6 +585,51 @@ function refundedRenderText(project: MockProject, paid: PaidRender, description:
   return `No se pudo renderizar: no se generó ningún clip. ${refund}`;
 }
 
+/** What `render_finished` says of a render someone stopped (project_activity.py · `stopped_render_text`). */
+function stoppedRenderText(project: MockProject, stopped: number, fresh: number, errors: number, returned: number, kept = 0): string {
+  const refund = returned > 0 ? ` Te devolvimos ${formatTokens(round2(returned))}.` : '';
+  if (project.project_type === 'single_edit') return `Render detenido: ${kept > 0 ? 'quedó el video anterior' : 'el video quedó sin renderizar'}.${refund}`;
+  const parts = [plural(stopped, 'clip sin renderizar', 'clips sin renderizar')];
+  if (fresh > 0) parts.push(plural(fresh, 'clip listo', 'clips listos'));
+  if (errors > 0) parts.push(`${errors} con error`);
+  const counted = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} y ${parts[parts.length - 1]}`;
+  return `Render detenido: ${counted}.${refund}`;
+}
+
+/**
+ * «Detener render» (views_clips.py · ProjectRenderStopView). The clips still in the queue (`draft` with
+ * `render_queued`) go to `failed`, the state no worker takes, and are never charged; the ones already
+ * `rendering` finish and are charged. The one reservation of the render is settled once, by what was
+ * delivered: now when nothing is left rendering (`refunded`), or when the last clip ends
+ * (`refundPending`, the share of the stopped seconds).
+ */
+export function stopRender(db: MockDb, project: MockProject, userId: string, now: number): { stopped: number; finishing: number; refunded: number; refundPending: number } {
+  const paid = project._paidRender;
+  const queued = project.clips.filter((clip) => clip.status === 'draft' && clip.render_queued === true);
+  const finishing = project.clips.filter((clip) => clip.status === 'rendering').length;
+  for (const clip of queued) {
+    // A clip that had a file goes back to it right away (`_restore_rerendered_clips` runs in the stop's close).
+    const before = paid?.previous[clip.id];
+    clip.status = before ? before.status : 'failed';
+    if (before) clip.s3_object_key = before.key;
+    clip.error_code = null;
+    delete clip.render_queued;
+  }
+  if (!paid || queued.length === 0) return { stopped: queued.length, finishing, refunded: 0, refundPending: 0 };
+  paid.stopped = { clipIds: [...(paid.stopped?.clipIds ?? []), ...queued.map((clip) => clip.id)], by: paid.stopped?.by ?? userId };
+  const transaction = db.transactions.find((item) => item.id === paid.reservation);
+  const amount = transaction?.status === 'RESERVED' ? transaction.amount : 0;
+  if (finishing > 0) {
+    const seconds = (clips: MockClip[]) => clips.reduce((sum, clip) => sum + Math.max(0, clip.end_time - clip.start_time), 0);
+    const reserved = seconds(project.clips.filter((clip) => paid.clipIds.includes(clip.id)));
+    return { stopped: queued.length, finishing, refunded: 0, refundPending: reserved > 0 ? round2(amount * Math.min(1, seconds(queued) / reserved)) : 0 };
+  }
+  finishPaidRender(db, project, paid, now);
+  const after = db.transactions.find((item) => item.id === paid.reservation);
+  const charged = after?.status === 'COMPLETED' ? after.amount : 0;
+  return { stopped: queued.length, finishing: 0, refunded: round2(Math.max(0, amount - charged)), refundPending: 0 };
+}
+
 /**
  * Closes a paid render (`finalize_project_render` for CLIP_RENDER): its reservation is charged by
  * the seconds delivered (`_clip_render_charge`: amount × delivered / reserved) and the rest goes
@@ -600,6 +645,8 @@ function finishPaidRender(db: MockDb, project: MockProject, paid: PaidRender, no
     const seconds = Math.max(0, clip.end_time - clip.start_time);
     reserved += seconds;
     const before = paid.previous[clip.id];
+    // A clip a stop took out of the queue was not rendered: the file it has is the one it had.
+    if (paid.stopped?.clipIds.includes(clip.id)) continue;
     if (clip.status === 'completed') {
       delivered += seconds;
       // A published clip is still published: only its file changed.
@@ -625,6 +672,21 @@ function finishPaidRender(db: MockDb, project: MockProject, paid: PaidRender, no
   const charge = reserved <= 0 || delivered >= reserved ? amount : round2(amount * (delivered / reserved));
   const returned = settleReservationPartially(db, paid.reservation, charge, now);
   const description = transaction?.description ?? '';
+  if (paid.stopped) {
+    // Someone stopped it (`stopped_render_text`, `notify_render_stopped`): it says so, with who, never that it
+    // failed or just ended; the bell only tells what the clips that were already rendering left.
+    const stoppedIds = new Set(paid.stopped.clipIds);
+    const fresh = clips.filter((clip) => !stoppedIds.has(clip.id) && (clip.status === 'completed' || clip.status === 'published')).length;
+    const errors = clips.filter((clip) => !stoppedIds.has(clip.id) && clip.status === 'failed').length;
+    const kept = [...stoppedIds].filter((id) => paid.previous[id]).length;
+    const text = stoppedRenderText(project, stoppedIds.size, fresh, errors, returned, kept);
+    addActivity(db, project, 'render_finished', text, now, { actorId: paid.stopped.by });
+    if (amount - returned > 0) addActivity(db, project, 'tokens_charged', renderChargeLabel(description), now, { amount: -round2(amount - returned), transactionId: paid.reservation });
+    if (returned > 0) addActivity(db, project, 'tokens_refunded', 'Devolución por lo que no se generó', now, { amount: round2(returned), transactionId: paid.reservation });
+    // Only a clip that failed is left to tell: no render ended (`render_stopped_message`).
+    if (fresh > 0 || errors > 0) notify(db, project.workspace, { type: 'render_finished', title: `${project.title}: ${fresh > 0 ? 'terminó el render' : 'no se pudo renderizar'}`, body: text, project_id: project.id }, now);
+    return;
+  }
   // Returned whole: that render delivered nothing, whatever the project has from before.
   const nothing = amount > 0 && returned >= amount;
   // Charged in part with nothing left in error: what it could not generate got back the file it had (the bell's words).

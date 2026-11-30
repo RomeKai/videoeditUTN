@@ -195,7 +195,7 @@ describe('C1 · Nuevo proyecto', () => {
     expect(screen.getByText('22 / 1000')).toBeInTheDocument();
   });
 
-  it('el brand kit se elige sin cambiar el costo y avisa que todavía no se aplica a los clips', async () => {
+  it('el brand kit se elige sin cambiar el costo y dice qué aplica a los clips', async () => {
     const user = await open('estudio-norte');
     await pick(user, video('podcast-ep42-72min.mp4'));
     const side = await summary();
@@ -204,7 +204,7 @@ describe('C1 · Nuevo proyecto', () => {
     await user.click(screen.getByRole('button', { name: /^Estilo/ }));
     const kit = screen.getByRole('combobox', { name: 'Brand kit' });
     expect(kit).toHaveValue(loadDb().brandKits.find((item) => item.is_default)?.id);
-    expect(kit).toHaveAccessibleDescription(/^Por ahora el brand kit se guarda con el proyecto, pero todavía no se aplica a los clips\. Elegirlo no cambia el costo\./);
+    expect(kit).toHaveAccessibleDescription(/^El brand kit aplica la fuente, los colores de los subtítulos y el logo a los clips\. La intro y el outro todavía no\. Elegirlo no cambia el costo\./);
 
     for (const name of ['Gaming nocturno', 'Sin brand kit']) {
       await user.selectOptions(kit, name);

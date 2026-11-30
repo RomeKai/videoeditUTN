@@ -1,9 +1,11 @@
 # Runbook: la demo en la nube
 
 > **Para:** quien prepara la máquina de la demo y la presenta.
-> **Ensayado:** 2026-11-29, en una sandbox y no en AWS: los tres archivos de compose con Caddy, HTTPS con la CA propia de Caddy (`localhost`), 2 CPU y 8 GB. Qué se probó y qué no está en [la última sección](#qué-se-verificó-y-qué-no).
+> **Estado:** desde el 2026-11-29 corre en AWS: una EC2 m7i-flex.large en us-east-2, con Elastic IP, un dominio de DuckDNS y Caddy con un certificado de Let's Encrypt. Antes se ensayó en una sandbox (2 CPU y 8 GB, HTTPS con la CA propia de Caddy). Qué se probó, dónde, y qué no, está en [la última sección](#qué-se-verificó-y-qué-no).
+> **Si la demo ya está andando:** lo del día está en [durante la demo](#8-durante-la-demo) y [si algo falla](#9-si-algo-falla).
 > **Qué levanta:** la [demo híbrida](demo.md) entera (Postgres, Valkey, Django, worker, beat, la web y el nginx) en una sola máquina de AWS, con **Caddy** adelante: HTTPS con un certificado de verdad y un usuario y una contraseña para entrar. Queda en **https://&lt;tu dominio&gt;**, y entra cualquiera que tenga el link y esa contraseña.
 > **Cuánto tarda:** una hora la primera vez, con la consola de AWS. El build de las imágenes tarda unos 10 minutos.
+> **La arquitectura y el porqué de cada pieza:** [Arquitectura cloud](../cloud/arquitectura-cloud.md).
 
 Es la misma demo de [demo.md](demo.md): lo que es real y lo que es mock, el recorrido y los consejos para presentar valen igual. Este runbook solo cambia **dónde corre**, con tres diferencias: Redes y Publicar pueden ser **reales** si le das al instalador una key de Ayrshare ([Redes y Publicar de verdad](#redes-y-publicar-de-verdad)), la cuenta puede quedar sin los datos de ejemplo ([Una cuenta sin ejemplos](#una-cuenta-sin-ejemplos)), y la web no muestra el botón del matraz. Por qué hace falta HTTPS: los mocks de la web son un service worker, y el navegador solo los arranca en `localhost` o con HTTPS.
 
@@ -13,7 +15,7 @@ Es la misma demo de [demo.md](demo.md): lo que es real y lo que es mock, el reco
 
 | Qué | Recomendado | La otra opción |
 |---|---|---|
-| Región de AWS | **us-east-1** (Norte de Virginia): la más barata | **sa-east-1** (São Paulo): más cerca de Argentina, la web responde un poco más rápido, pero la máquina cuesta alrededor de 1,6 veces más |
+| Región de AWS | Una de Estados Unidos: **us-east-1** (Norte de Virginia) o **us-east-2** (Ohio). Cuestan más o menos lo mismo y son las más baratas. Es una sugerencia: sirve cualquiera. La máquina de la demo está en us-east-2 | **sa-east-1** (São Paulo): más cerca de Argentina, la web responde un poco más rápido, pero la máquina cuesta alrededor de 1,6 veces más |
 | Dominio | Uno tuyo, con un subdominio como `demo.tudominio.com` | Sin dominio propio, uno gratis de **DuckDNS** (`algo.duckdns.org`) |
 | Quién entra | Vos y a quien le pases el link, el usuario y la contraseña | — |
 
@@ -23,11 +25,11 @@ Todos entran a la web con **la misma cuenta de la demo** y ven y cambian los mis
 
 En [la consola de AWS](https://console.aws.amazon.com):
 
-1. Arriba a la derecha, elegí la región: **US East (N. Virginia) us-east-1** (o la que decidiste). Todo lo que sigue se hace en esa región.
+1. Arriba a la derecha, elegí la región que decidiste (por ejemplo **US East (Ohio) us-east-2**). Todo lo que sigue se hace en esa región: una máquina creada en otra no aparece en la lista hasta que cambiás la región ahí mismo.
 2. Buscá **EC2** → **Instances** → **Launch instances**.
    - **Name:** `onecreator-demo`.
    - **Application and OS Images:** **Ubuntu** → **Ubuntu Server 24.04 LTS (HVM), SSD Volume Type**, arquitectura **64-bit (x86)**.
-   - **Instance type:** **m7i-flex.large** (2 vCPU, 8 GiB). Si la cuenta está en el plan gratuito nuevo de AWS, aparece como *Free tier eligible* y se paga con los créditos. Si no, cuesta unos US$0,10 por hora en us-east-1.
+   - **Instance type:** **m7i-flex.large** (2 vCPU, 8 GiB). Si la cuenta está en el plan gratuito nuevo de AWS, aparece como *Free tier eligible* y se paga con los créditos. Si no, cuesta unos US$0,10 por hora en us-east-1 o us-east-2.
    - **Key pair (login):** **Create new key pair** → nombre `onecreator-demo`, tipo **ED25519**, formato **.pem** → **Create key pair**. Se baja `onecreator-demo.pem`: guardalo, sin él no entrás a la máquina.
    - **Network settings:** dejá **Create security group** y marcá:
      - **Allow SSH traffic from** → **My IP**;
@@ -99,6 +101,19 @@ El script de Docker deja el servicio prendido al arrancar: si la máquina se rei
 >
 > También pregunta por una `AYRSHARE_API_KEY`, que es opcional: con ella Redes y Publicar son reales (Enter solo la saltea). Opciones: `--sin-redes`, `--sin-ejemplos` y `--con-ejemplos`. Están en [Redes y Publicar de verdad](#redes-y-publicar-de-verdad) y [Una cuenta sin ejemplos](#una-cuenta-sin-ejemplos).
 >
+> Elige solo cuántos procesos tiene el worker según la máquina (`--workers=N` lo fija a mano) y deja el encode rápido del render. Está en [Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido).
+>
+> Todas las opciones, que se pueden combinar:
+>
+> | Opción | Qué hace | ¿Se recuerda en las corridas siguientes? |
+> |---|---|---|
+> | `--sin-redes` | Saca la key de Ayrshare: Redes y Publicar vuelven a los mocks | Sí (la key ya no está) |
+> | `--sin-ejemplos` / `--con-ejemplos` | Deja la cuenta sin los proyectos `[DEMO]`, o los vuelve a crear | Sí |
+> | `--tiktok-publico` / `--tiktok-privado` | Con redes reales: TikTok con todas las privacidades, o solo «Solo yo» (lo que deja si no pedís nada) | Sí |
+> | `--workers=N` / `--workers=auto` | Fija los procesos del worker (de 1 a 16), o vuelve al cálculo | Sí |
+>
+> Una opción que no conoce corta sin tocar nada. Lo que el instalador no maneja en `back/.env` (por ejemplo [`MODERATION_MAX_RPM`](#si-la-key-de-openai-es-del-plan-gratis)) lo deja como está.
+>
 > **Bajalo de nuevo cada vez** (el `curl` de arriba): el instalador actualiza el repo, pero el que corre es la copia de `~/instalar.sh`, y una copia vieja no conoce las opciones nuevas.
 
 
@@ -137,6 +152,8 @@ set_env AI_FALLBACK_LLM_MODEL gemini/gemini-3.1-flash-lite
 set_env AI_TRANSCRIPTION_LANGUAGE es
 set_env USE_R2 False
 set_env MAINTENANCE_MODE False
+set_env RENDER_FFMPEG_PRESET veryfast
+set_env RENDER_FFMPEG_CRF 20
 for k in GEMINI_API_KEY GROQ_API_KEY OPENAI_API_KEY; do read -rsp "$k: " v; echo; set_env "$k" "$v"; done
 ```
 
@@ -146,7 +163,7 @@ Después, el segundo: deja el archivo solo para tu usuario y comprueba que las t
 cd ~/videoeditUTN
 chmod 600 back/.env
 for k in GEMINI_API_KEY GROQ_API_KEY OPENAI_API_KEY; do grep -qE "^$k=(your-|gsk-your|sk-your|$)" back/.env && echo "$k: FALTA" || echo "$k: ok"; done
-grep -E '^(AI_CORE_V2_ENABLED|TRANSCRIPTION_BACKEND|AI_DEFAULT_LLM_MODEL|AI_FALLBACK_LLM_MODEL|AI_TRANSCRIPTION_LANGUAGE|USE_R2|MAINTENANCE_MODE)=' back/.env
+grep -E '^(AI_CORE_V2_ENABLED|TRANSCRIPTION_BACKEND|AI_DEFAULT_LLM_MODEL|AI_FALLBACK_LLM_MODEL|AI_TRANSCRIPTION_LANGUAGE|USE_R2|MAINTENANCE_MODE|RENDER_FFMPEG_PRESET|RENDER_FFMPEG_CRF)=' back/.env
 ```
 
 Las tres tienen que decir `ok`. Si alguna dice `FALTA`, volvé a pegar el primer bloque.
@@ -162,7 +179,23 @@ Qué queda y por qué:
 | `AI_TRANSCRIPTION_LANGUAGE` | `es` | La demo fija el castellano; vacío = detecta el idioma. El instalador lo escribe siempre |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY` | Las tuyas | Elegir los clips, transcribir y moderar. Sin la de OpenAI todo proyecto nuevo termina en error (la moderación falla cerrado) |
 | `USE_R2` | `False` | Los archivos quedan en el disco de la máquina y los sirve el nginx |
+| `RENDER_FFMPEG_PRESET` y `RENDER_FFMPEG_CRF` | `veryfast` y `20` | El encode del render con menos de la mitad de CPU y una calidad medida igual o apenas mayor que la del código (`medium` y 23), en un archivo un 30 % más grande ([Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido)). El instalador los escribe si no hay un preset puesto a mano |
+| `MODERATION_MAX_RPM` | No lo escribe el instalador. `3` si la key de OpenAI es del plan gratis | [Abajo](#si-la-key-de-openai-es-del-plan-gratis) |
 | `AYRSHARE_*` y el resto | Como vienen | Redes y publicaciones son mocks en la demo híbrida. Para que sean reales, usá el instalador: [Redes y Publicar de verdad](#redes-y-publicar-de-verdad) |
+
+### Si la key de OpenAI es del plan gratis
+
+La moderación (OpenAI) revisa la transcripción en bloques, un pedido por bloque, antes de elegir los clips, y también el texto de cada publicación. Una key del plan gratis de OpenAI deja pasar 3 pedidos por minuto. Pasado ese límite el backend espera lo que pide OpenAI y reintenta (hasta 120 s por chequeo, `MODERATION_RATE_LIMIT_MAX_WAIT_SECONDS`); si no alcanza, reintenta la tarea, y si se le acaban los reintentos el proyecto termina en error y devuelve los tokens.
+
+Con `MODERATION_MAX_RPM=3` el backend espacia los pedidos **antes** de mandarlos: como mucho 3 por minuto entre todos los procesos del worker. Un video largo tarda más en moderarse, pero no choca con el límite. El instalador no escribe esta variable ni `AI_CAPACITY_ENABLED`, y conserva lo que encuentre: se agrega a mano, una vez.
+
+```bash
+cd ~/videoeditUTN
+grep -q '^MODERATION_MAX_RPM=' back/.env || echo 'MODERATION_MAX_RPM=3' >> back/.env
+demo up -d --force-recreate web worker beat    # no con un render en curso: lo corta
+```
+
+Con una key paga no hace falta: sin la línea no hay tope. Un valor que no es un número no deja arrancar a `web` ([si algo falla](#9-si-algo-falla)).
 
 ### `.env` de la raíz
 
@@ -204,6 +237,7 @@ Tiene que decir `compose OK` **sin** ningún aviso `The "..." variable is not se
 | `BASIC_AUTH_USER` y `BASIC_AUTH_HASH` | El usuario (`demo`) y el hash de la contraseña de la web. La contraseña no queda escrita en ningún lado: anotala vos |
 | `BASIC_AUTH_COOKIE_TOKEN` | Al azar. La API no puede pedir usuario y contraseña (la web ya manda su propio `Authorization` en cada pedido): pide una cookie con este valor, que Caddy le da al navegador cuando pasa el usuario y la contraseña |
 | `POSTGRES_PASSWORD` | Al azar. **Antes del primer `up`**: la base se crea con ella y no la cambia después |
+| `DEMO_WORKER_CONCURRENCY` | Opcional: cuántos procesos tiene el worker (sin la línea, 2). El instalador la escribe siempre, calculada para la máquina, y conserva un número puesto a mano ([Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido)) |
 
 ## 6. Levantar y sembrar
 
@@ -243,7 +277,7 @@ Si las cinco cosas andan, la máquina está lista. Seguí con [antes de la prese
 
 | Para | Comando |
 |---|---|
-| Ver si está todo arriba | `demo ps` |
+| Ver si está todo arriba | `demo ps`: los ocho servicios «Up», y `db`, `redis` y `web` con «(healthy)» |
 | El certificado y los pedidos que rechaza Caddy | `demo logs caddy --tail 50` |
 | Django (errores, migraciones) | `demo logs web --tail 50` |
 | El worker (procesar, render, los emails de la consola) | `demo logs worker --tail 50` |
@@ -252,10 +286,58 @@ Si las cinco cosas andan, la máquina está lista. Seguí con [antes de la prese
 | Sacar los proyectos `[DEMO]` y las notificaciones de ejemplo | `demo exec web python manage.py seed_demo --clear-examples` |
 | Una publicación que no sale (con redes reales) | `demo logs worker --tail 50` y Publicaciones, que muestra el motivo |
 | Memoria y CPU de cada servicio | `docker stats --no-stream` |
+| Qué está trabado y hace cuánto, sin tocar nada | `demo exec web python manage.py recover_stuck_renders` (con `--apply` hace lo mismo que `beat` cada 15 min) |
+
+### Cómo saber si está sana
+
+```bash
+cd ~/videoeditUTN
+demo ps                      # los ocho servicios: db, redis, web, worker, beat, front, proxy y caddy
+demo logs web --tail 50      # si web no dice "(healthy)"
+```
+
+- **`web` «(healthy)»** quiere decir que Django responde `GET /api/v1/status/` dentro del contenedor. Docker lo prueba cada 10 s. Recién arrancado dice «(health: starting)»: corre las migraciones antes de atender.
+- **`worker` y `beat` arrancan después de `web`**: en el primer `up` esperan a que esté «healthy». Si `web` no llega, ellos tampoco aparecen, y nada se procesa ni se renderiza.
+- `front`, `proxy` y `caddy` no tienen chequeo: alcanza con «Up». Por fuera, la prueba es el `curl` del [paso 7](#7-comprobar).
+
+### Si `web` queda «unhealthy» o reiniciándose
+
+`web` corre `python manage.py migrate` y después `runserver`. Si `migrate` falla, el contenedor termina y Docker lo vuelve a levantar: `demo ps` lo muestra «Restarting» o «(unhealthy)», y la web no carga datos (el proxy contesta 502). **El motivo está siempre al final de `demo logs web --tail 50`.** Las causas, de la más común a la menos:
+
+| Qué dice el final del log | Qué pasa | Qué hacer |
+|---|---|---|
+| `ImproperlyConfigured: <VARIABLE>=… is not a valid rate`, `… has values that are not TikTok privacy levels`, o `… must be a positive number` | Un valor mal escrito en `back/.env`: un límite (`THROTTLE_*`, `LOGIN_FAILURES_*`), `SOCIAL_TIKTOK_PRIVACY_LEVELS` o `INVITATION_MAX_AGE_SECONDS`. El mensaje nombra la variable | Corregí esa línea de `back/.env` y `demo up -d --force-recreate web` |
+| `ValueError: invalid literal for int()` o `could not convert string to float` | Una variable numérica con algo que no es un número (`MODERATION_MAX_RPM=tres`, `NUM_PROXIES`, un timeout). El mensaje **no** nombra la variable: unas líneas más arriba, el traceback muestra la línea de `backend/settings/base.py` que la lee | Lo mismo. Si no sabés cuál tocaste, compará con el ejemplo: `diff <(grep -v '^#' back/.env.example \| sort) <(grep -v '^#' back/.env \| sort)` muestra los valores (también las keys: no lo pegues en ningún lado) |
+| `json.decoder.JSONDecodeError` | `AI_CAPACITY_LIMITS` o `AI_SEO_CAPTION_MAX_CHARS` no es un JSON válido (una comilla o una llave de menos, o el valor cortado en dos líneas) | Dejalo en una sola línea, como en `back/.env.example` |
+| `password authentication failed` | `POSTGRES_PASSWORD` del `.env` de la raíz no es la contraseña con la que se creó la base | Volvé a poner la anterior, o `demo down -v` (borra la base), `demo up -d` y `seed_demo` de nuevo |
+| Un error de una migración | La base quedó de una versión más nueva que el código, o una migración no pudo aplicar | Copiá el error. En la demo, si la base no importa: `demo down -v`, `demo up -d` y `seed_demo` |
+| Nada raro, y sigue «(health: starting)» | Todavía está migrando (la primera vez) o la máquina está sin memoria | Esperá uno o dos minutos; `docker stats --no-stream` y `free -m` |
+
+Dos cosas que **no** frenan a `web`, aunque estén mal: un `RENDER_FFMPEG_PRESET` que x264 no conoce (el render usa `medium` y deja `render.unknown_preset` en `demo logs worker`) y una key de IA mala (falla recién el proyecto que la usa).
+
+Corregido `back/.env`, alcanza con recrear `web`. `worker` y `beat` leen el mismo archivo: si el valor también les importa, `demo up -d --force-recreate web worker beat`, sin un render en curso.
+
+### Si la máquina se reinicia
 
 Si la máquina se reinicia (o la apagás y la prendés), todo vuelve solo en uno o dos minutos: cada servicio tiene `restart: unless-stopped`. Comprobalo con `demo ps`.
 
-El worker corre 2 procesos, así un render no espera a que termine el análisis de otro video. Si muere por memoria (`demo logs worker` muestra `Killed` o `exited with code 137`), bajalo a uno: `DEMO_WORKER_CONCURRENCY=1 demo up -d worker`.
+Lo que estaba **corriendo** en ese momento no siempre vuelve enseguida. Lo que estaba en cola sin empezar sí: corre apenas vuelve el worker.
+
+| Qué estaba pasando | Qué se ve después | Cuándo se arregla solo |
+|---|---|---|
+| Un video procesándose (transcripción, moderación, selección) | El proyecto sigue en «Procesando» | `beat` lo revisa cada 15 min (`recover_stuck_renders`) y lo vuelve a encolar cuando lleva **30 min** sin novedades. Retoma desde la última etapa terminada |
+| Un clip renderizándose | El clip sigue en «Renderizando» y el proyecto no cierra | La misma revisión, cada 15 min, lo vuelve a encolar cuando el proyecto lleva **3 h 20 min** sin que empiece un render (`RENDER_STUCK_AFTER_SECONDS`, 12.000 s). Es a propósito: un render puede tardar hasta 2 h, y antes de ese plazo no se puede saber si sigue vivo. Celery, por su lado, vuelve a entregar la tarea a las 4 h (`CELERY_VISIBILITY_TIMEOUT`) |
+| Una publicación saliendo | Publicaciones la muestra en curso | `beat` revisa las publicaciones cada 5 min y retoma la que lleva 15 min o más sin terminar |
+
+Para la demo eso quiere decir: **después de un reinicio con un render en curso, no esperes ese clip.** Usá otro proyecto (el que dejaste preparado o los `[DEMO]`), o creá el proyecto de nuevo. «Detener render» no lo destraba: saca de la cola los clips que todavía no empezaron, y uno que quedó «Renderizando» no se toca. Para ver qué encontró la revisión: `demo exec web python manage.py recover_stuck_renders` (solo informa; `idle_min` son los minutos sin novedades y `recent` quiere decir que todavía no pasó el plazo).
+
+### Detener un render
+
+Mientras un proyecto renderiza, su encabezado tiene **«Detener render»**. Saca de la cola los clips que todavía no empezaron y devuelve sus tokens; los que ya se están renderizando terminan y se cobran. Sirve en la demo si alguien mandó a renderizar muchos clips y la cola tapa lo que querés mostrar. El botón aparece deshabilitado, con el motivo, cuando no puede detener nada: no queda ningún clip en cola, o es el primer render de un video completo (ese no se detiene). Un clip detenido queda en error y tiene «Reintentar», que cobra ese render.
+
+### Los procesos del worker
+
+El worker corre 2 procesos en la máquina de 2 vCPU (el instalador elige cuántos: [Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido)), así un render no espera a que termine el análisis de otro video. Si muere por memoria (`demo logs worker` muestra `Killed` o `exited with code 137`), bajalo a uno: `bash ~/instalar.sh <tu dominio> <tu email> --workers=1`, o sin reconstruir, `DEMO_WORKER_CONCURRENCY=1 demo up -d worker` (vale hasta el próximo `up`).
 
 ## 9. Si algo falla
 
@@ -267,8 +349,11 @@ El worker corre 2 procesos, así un render no espera a que termine el análisis 
 | Videos o miniaturas que no cargan, y la consola dice *Mixed Content* | Django armó las URLs con `http://` | `DEMO_PUBLIC_URL` tiene que empezar con `https://` (en el `.env` de la raíz) y `docker-compose.cloud.yml` tiene que estar en el alias. Después, `demo up -d --build` |
 | «Tu sesión venció» apenas entrás, o la API responde «Entrá primero a la web…» | Ese navegador no tiene la cookie que deja el usuario y la contraseña de Caddy (por ejemplo, la página se abrió desde la caché) | Abrí `https://<tu dominio>/` y recargá: Chrome vuelve a pedir el usuario y la contraseña, o los manda solo |
 | **413** al subir un video | El archivo pesa más de 2 GB: el tope de la demo (el nginx). Caddy no pone tope | Usá un video más liviano |
+| Un archivo de un brand kit no sube | Pasa su tope: la fuente (`.ttf` u `.otf`), 5 MB; el logo (una imagen, mejor un PNG con transparencia, de hasta 4096 px de lado y 16 megapíxeles), 2 MB; la intro y el outro, 50 MB cada uno | Achicá el archivo. Qué aplica el render y qué no está en [demo.md](demo.md#4-el-recorrido) |
 | `demo config` avisa `The "..." variable is not set` | A `BASIC_AUTH_HASH` le faltan las comillas simples | Volvé a generar el `.env` de la raíz (paso 5) |
-| `web` no llega a «healthy» y `demo logs web` dice `password authentication failed` | Cambiaste `POSTGRES_PASSWORD` después del primer `up`: la base sigue con la primera | Volvé a poner la anterior, o `demo down -v` (borra la base) y `demo up -d` y `seed_demo` de nuevo |
+| `demo ps` muestra `web` «(unhealthy)» o «Restarting», y `worker` y `beat` no aparecen | `web` no pudo arrancar: casi siempre un valor mal escrito en `back/.env`, o `POSTGRES_PASSWORD` cambiada después del primer `up` (la base sigue con la primera) | `demo logs web --tail 50` y la tabla de [si `web` queda «unhealthy»](#si-web-queda-unhealthy-o-reiniciándose) |
+| Con una key de OpenAI del plan gratis, un proyecto nuevo se demora en «Procesando» antes de elegir los clips, o termina en error | La moderación choca con el límite de esa key: 3 pedidos por minuto | [`MODERATION_MAX_RPM=3`](#si-la-key-de-openai-es-del-plan-gratis) |
+| Después de un reinicio, un clip no sale de «Renderizando» | El render que estaba en curso se perdió con el worker | No lo esperes: [si la máquina se reinicia](#si-la-máquina-se-reinicia) |
 | `no space left on device` | Se llenó el disco de 30 GB (las imágenes y lo que guarda el build ocupan unos 16) | `df -h /`. `docker builder prune -af` libera lo que guardó el build (el próximo `--build` tarda como el primero) |
 | Con redes reales, `/ajustes/redes` dice «No pudimos leer las redes conectadas» o conectar falla | Ayrshare rechazó la key o no responde | `demo logs web --tail 50` (busca `social.request_failed`). Con una key mala: corré el instalador de nuevo y pegá la buena, o `--sin-redes` para volver a los mocks |
 | Conectar una red responde que no queda lugar para más perfiles | Ya hay 2 perfiles creados desde esta máquina (`SOCIAL_MAX_PROFILES=2`), o tu plan de Ayrshare no tiene más lugares | Borrá el perfil que sobra en el admin de Django (Integrations › Perfiles de redes) y en el panel de Ayrshare |
@@ -329,9 +414,47 @@ La key queda en `back/.env`: **las corridas siguientes del instalador siguen con
 
 Sin el instalador: `demo exec web python manage.py seed_demo --clear-examples`.
 
+## Que los clips salgan más rápido
+
+Un render usa CPU todo el tiempo: decodifica la fuente, arma cada cuadro y lo codifica. En la máquina de 2 vCPU el worker corre 2 procesos, y cada proceso renderiza un clip a la vez: con 4 clips en la cola, dos esperan.
+
+**Lo que ya hace el instalador** (correlo de nuevo para tomarlo: `bash ~/instalar.sh <tu dominio> <tu email>`, con el `curl` del [atajo](#4-el-código) antes):
+
+| Qué | Cómo queda | Para cambiarlo |
+|---|---|---|
+| El render compone los subtítulos y la marca de agua solo donde van | Siempre, con el código nuevo. El video que sale es el mismo, byte por byte | `RENDER_FAST_COMPOSITE=False` en `back/.env` lo apaga |
+| El encode de x264 | `RENDER_FFMPEG_PRESET=veryfast` y `RENDER_FFMPEG_CRF=20` en `back/.env`: la calidad medida es igual o apenas mayor que con `medium` y 23 (lo que usa el código sin esas líneas), con menos de la mitad de CPU en el encoder y un archivo un 30 % más grande | Editá `back/.env` y `demo up -d worker`. Un preset que pongas a mano se conserva en las corridas siguientes |
+| Los procesos del worker | `DEMO_WORKER_CONCURRENCY` en el `.env` de la raíz: el menor entre los vCPU y la memoria en GiB dividida 4 (redondeada), entre 1 y 6. En la m7i-flex.large, 2 | `--workers=N` lo fija (se conserva en las corridas siguientes, igual que un número que escribas en el `.env`); `--workers=auto` vuelve al cálculo |
+
+Medido con un clip de 30 s, con subtítulos, en 2 CPU (segundos de CPU; el detalle está en [06](../ia/06-render-caras-y-hablante.md#cuánto-tarda-un-render)):
+
+| Clip | Antes | Ahora |
+|---|---|---|
+| 720p, plan pago (sin marca de agua) | 45 | 28 |
+| 1080p, plan pago | 66 | 31 |
+| 1080p, con marca de agua | 96 | 31 |
+
+La cuenta de la demo está en el plan Pro, sin marca de agua: sus clips salen en algo más de la mitad del tiempo que antes en 720p y en la mitad en 1080p. No se midió en una m7i-flex.large: sus 2 vCPU son los dos hilos de un mismo núcleo, y dos renders a la vez rinden menos que el doble de uno.
+
+**Para ir más rápido en la demo**, de lo que más rinde a lo que menos:
+
+1. **Renderizá antes.** Dejá el proyecto que vas a mostrar con sus clips ya renderizados, y en vivo renderizá uno solo, corto. Un render ya hecho no se vuelve a hacer.
+2. **Una máquina más grande**, si la cuenta de AWS la deja elegir (el plan gratuito nuevo solo deja los tipos marcados *Free tier eligible*; una cuenta paga nueva tiene un tope de vCPU que se ve en **Service Quotas** → **Amazon EC2** → *Running On-Demand Standard instances*):
+   - **m7i-flex.2xlarge** (8 vCPU, 32 GiB): 6 procesos, 6 clips a la vez. **c7i.2xlarge** (8 vCPU, 16 GiB) o **m7i-flex.xlarge** (4 vCPU, 16 GiB): 4. El precio por hora sale en la pantalla al elegirla: más o menos proporcional a los vCPU.
+   - La cuenta es de 4 GiB por proceso: un render llega a 1,4 GiB con una fuente de 1080p en 16:9 y a 3,5 GiB con una **4K en 16:9**. Si vas a renderizar fuentes 4K en una máquina grande, bajá los procesos a mano para que cada uno tenga 4 GiB libres de verdad (`--workers=3` en 16 GiB), o el worker muere por memoria (`Killed` en `demo logs worker`).
+   - Cómo: EC2 → Instances → `onecreator-demo` → **Instance state** → **Stop instance**; cuando diga *Stopped*, **Actions** → **Instance settings** → **Change instance type** → elegí el tipo → **Change**; **Instance state** → **Start instance**. Con la IP fija del paso 1, el dominio sigue apuntando bien.
+   - Entrá por SSH y corré el instalador de nuevo: calcula los procesos para la máquina nueva y lo dice («worker: 4 procesos (8 vCPU y … MiB…»). Sin ese paso el worker sigue con 2.
+   - Después de la demo, volvé al tipo de antes con los mismos pasos, o apagala.
+3. **720p** en el proyecto de la demo (es el valor por defecto de la pantalla de creación): un clip de 1080p tiene 2,25 veces más píxeles.
+4. **Una fuente de 1080p o menos.** Una fuente 4K tarda 2,5 veces más para el mismo clip, porque se decodifica entera. Un link baja la mejor calidad que haya: si el video está en 4K, subí un archivo de 1080p en lugar de pegar el link.
+5. **Sin «seguir caras» ni el layout «Quien habla»** en lo que se renderice en vivo: decodifican el clip una vez más para buscar las caras (un tercio más de tiempo).
+6. **Clips cortos**: el tiempo es proporcional a la duración.
+
+Para ver cuánto tardó cada render: `demo logs worker | grep 'render_clip_task.*succeeded in'`. Y mientras renderiza, `docker stats --no-stream`: el worker tiene que estar cerca de 100 % por vCPU.
+
 ## 10. Después de la demo: apagar y qué cuesta
 
-Precios de us-east-1, aproximados (en sa-east-1, más). Con el plan gratuito nuevo de AWS, salen de los créditos.
+Precios de us-east-1 y us-east-2, aproximados (en sa-east-1, más): confirmalos en la consola. Con el plan gratuito nuevo de AWS, salen de los créditos.
 
 | Qué | Cuánto | Mientras… |
 |---|---|---|
@@ -339,6 +462,7 @@ Precios de us-east-1, aproximados (en sa-east-1, más). Con el plan gratuito nue
 | El disco (30 GB gp3) | unos US$2,4 por mes | existe, prendida o apagada |
 | La IP fija (Elastic IP) | US$0,005 por hora (US$3,6 por mes) | existe, asociada o no |
 
+- **Antes de apagar:** mirá que no haya un render en curso ni una publicación programada (con redes reales, sale a su hora solo si la máquina está prendida).
 - **Apagar (Stop):** EC2 → Instances → `onecreator-demo` → **Instance state** → **Stop instance**. Deja de cobrar la máquina; el disco y la IP se siguen cobrando. Al prenderla (**Start instance**) vuelve con la misma IP y la demo arranca sola.
 - **Terminar (Terminate), cuando ya no la necesites:** **Instance state** → **Terminate (delete) instance**. Borra la máquina y su disco, con la base, los videos y tus keys. Después **liberá la IP**: Elastic IPs → seleccionala → **Actions** → **Release Elastic IP addresses**. Sin ese paso la IP se sigue cobrando.
 - El dominio: borrá el registro A, o el subdominio en DuckDNS.
@@ -348,6 +472,8 @@ Precios de us-east-1, aproximados (en sa-east-1, más). Con el plan gratuito nue
 Caddy rechaza las rutas con un tramo `..` (400) y las variantes con mayúsculas o barras de más de las rutas abiertas, como `/Admin/x` o `//admin/x` (404). Caddy compara las rutas sin mirar mayúsculas y ya limpias; el nginx y Django, no: sin esas dos reglas, `/api/../admin/x` llegaba a Django sin la cookie, y `/MEDIA/x` llegaba a la web sin usuario ni contraseña.
 
 ## Qué se verificó y qué no
+
+**En AWS, desde el 2026-11-29.** La demo corre en una EC2 m7i-flex.large de us-east-2 con Ubuntu, Docker, Elastic IP, un dominio de DuckDNS y Caddy con un certificado de Let's Encrypt. Con eso quedaron probados en la máquina real: crear la instancia y la IP fija, el DNS de DuckDNS, el build y el `up` con los tres archivos de compose, y que Caddy saca un certificado de verdad. **No hay un registro de que cada comprobación de la lista de abajo se haya repetido ahí**: esas son del ensayo en la sandbox, y siguen valiendo como lo que se probó con ese detalle.
 
 Ensayado el 2026-11-29 en una sandbox (no en AWS), con los tres archivos de compose y estos valores: `CLOUD_DOMAIN=localhost` (Caddy usa su propia CA), los puertos de Caddy en 9280 y 9443, la demo en 9281, y Docker limitado a 2 CPU y 8 GB. `back/.env` y el `.env` de la raíz se armaron con los comandos del paso 5, con keys de IA falsas.
 
@@ -372,14 +498,23 @@ Sumado el 2026-11-29 (redes reales, cuenta sin ejemplos, matraz y rutas torcidas
 - **`seed_demo`**: los tests de `--clear-examples`, de la notificación del proyecto que no existía y de las reglas para conectar una red.
 - **La web**: los tests del botón del matraz y de la lista con `social`.
 
+Sumado el 2026-11-29 (velocidad del render), sin Docker ni AWS:
+
+- **El render**, por el camino de producción (`RenderEngine.compose_clip`, la marca de agua y `write_videofile` con los argumentos de `render_clip`), fijado a 2 CPU, solo y de a dos: los tiempos de [Que los clips salgan más rápido](#que-los-clips-salgan-más-rápido). El H.264 de antes y el de ahora (con el preset del código) tienen el mismo hash en los nueve renders comparados; `veryfast` con CRF 20 se comparó con `medium` y 23 por SSIM y PSNR contra un render sin pérdida.
+- **El instalador**, con dobles de `nproc` y `free`: 2 vCPU y 8 GiB dan 2 procesos; 8 y 16, 4; 8 y 32, 6; 4 y 32, 4; una máquina enorme, 6; 4 GiB, 1. Un número puesto a mano en el `.env` o con `--workers=N` se conserva, `--workers=auto` vuelve al cálculo y un valor inválido corta sin tocar nada. Deja `veryfast` y CRF 20 si no hay un preset, y conserva uno puesto a mano.
+
 Sin verificar:
+
+- **Cambiar el tipo de instancia y una máquina más grande**: no se ensayó. Los tiempos del render tampoco se midieron en una m7i-flex.large ni en una más grande: salen de una sandbox de 4 CPU compartida, fijando 2.
+- **Un reinicio de la máquina de AWS con un render en curso**: los plazos de [si la máquina se reinicia](#si-la-máquina-se-reinicia) salen del código (`CELERY_BEAT_SCHEDULE`, `RENDER_STUCK_AFTER_SECONDS`, `ingestion_stuck_after()`) y de sus tests, no de un reinicio de verdad.
+- **Las causas de [`web` «unhealthy»](#si-web-queda-unhealthy-o-reiniciándose)**: cada valor mal escrito se probó con `manage.py check` fuera de Docker (el mismo error corta `migrate`); cómo lo muestra `demo ps` sale de leer el compose.
+- **`MODERATION_MAX_RPM=3` con una key gratis de OpenAI de verdad**: el espaciado tiene tests; contra OpenAI no se midió.
 
 - **Redes reales de punta a punta en esta máquina**: conectar una red y publicar con la key de verdad. Desde el entorno de desarrollo no se llama a Ayrshare. Ese mismo día salió una publicación privada de TikTok por Ayrshare desde otro entorno, con el mismo backend; lo nuevo acá es el instalador, la lista de la web y que Ayrshare baje el clip por Caddy. **Probalo el día anterior.**
 - **La prueba de la key de Ayrshare del instalador** (`GET https://api.ayrshare.com/api/user`) contra la Ayrshare de verdad: si responde otra cosa que 200 con una key buena, el instalador avisa y, al tercer intento, sigue igual con esa key.
 - **El build de la web sin el matraz dentro de Docker**: se comprobó el argumento en `docker compose config` y el componente en los tests.
 
-- **Todo lo de AWS** (la consola, el security group, la Elastic IP, los precios: confirmalos en la consola) y **DuckDNS**.
-- **Un certificado de verdad** (Let's Encrypt o ZeroSSL con un dominio real): en el ensayo Caddy usó su propia CA. La configuración es la de siempre de Caddy, pero el primer `up` en AWS es la prueba.
-- **`get.docker.com` en Ubuntu 24.04**: el ensayo usó un Docker ya instalado.
+- **`get.docker.com` en Ubuntu 24.04**: la máquina de AWS tiene Docker, pero no quedó anotado si se instaló con ese script.
+- **Los precios** y los nombres de los botones de la consola de AWS: cambian; confirmalos ahí. **Un dominio propio** (se usó DuckDNS) y **ZeroSSL** como respaldo del certificado.
 - **El análisis con IA en vivo**: las keys eran falsas. Con keys reales, probá el video de la demo el día anterior, como dice [demo.md](demo.md#5-antes-de-la-presentación).
 - **Otros navegadores** que Chrome (Chromium del ensayo).

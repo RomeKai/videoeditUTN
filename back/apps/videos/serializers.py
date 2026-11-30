@@ -1,4 +1,5 @@
 import math
+import re
 
 from django.db import models, transaction
 from drf_spectacular.utils import extend_schema_field
@@ -84,6 +85,16 @@ _NOT_SENT_BOOLEANS = {
 
 
 LOGO_NOT_AN_IMAGE = "El logo no es una imagen válida. Subí una imagen PNG."
+LOGO_BROKEN = "El logo está dañado o incompleto y no se puede leer. Exportalo de nuevo y subilo otra vez."
+FONT_NOT_A_FONT = "La fuente no se puede leer. Subí un archivo .ttf u .otf válido."
+COLOR_NOT_HEX = "Tiene que ser un color hexadecimal de seis dígitos, como #FF2D55."
+
+
+def _brand_kit_color(self, value):
+    """A color of the kit: ``#RRGGBB``, stored in capitals."""
+    if not isinstance(value, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', value.strip()):
+        raise serializers.ValidationError(COLOR_NOT_HEX, code='invalid_color')
+    return normalize_color(value)
 
 
 def _brand_kit_file_cap(field, what):
@@ -107,26 +118,78 @@ class BrandKitSerializer(serializers.ModelSerializer):
     class Meta:
         model = BrandKit
         fields = '__all__'
-        read_only_fields = ('id', 'user', 'workspace')
+        read_only_fields = ('id', 'user', 'workspace', 'font_unusable', 'logo_unusable')
         extra_kwargs = {
             # A file that is not an image (or a broken one): DRF's text is in English. In the
             # words of the other file errors of the kit («El logo pesa más de 2 MB.»).
             'watermark_logo': {'error_messages': {'invalid_image': LOGO_NOT_AN_IMAGE}},
         }
 
-    # Stored in capitals (models.normalize_color): the same color is the same text.
-    def validate_primary_color(self, value):
-        return normalize_color(value)
+    def validate(self, attrs):
+        # A file uploaded again (it was just validated) or removed is no longer the one a
+        # render could not draw.
+        if 'primary_font' in attrs:
+            attrs['font_unusable'] = False
+        if 'watermark_logo' in attrs:
+            attrs['logo_unusable'] = False
+        return attrs
 
-    def validate_secondary_color(self, value):
-        return normalize_color(value)
+    # Stored in capitals (models.normalize_color): the same color is the same text. Only
+    # #RRGGBB: it is what the render draws the subtitles with.
+    validate_primary_color = _brand_kit_color
+    validate_secondary_color = _brand_kit_color
+    validate_accent_color = _brand_kit_color
 
-    def validate_accent_color(self, value):
-        return normalize_color(value)
+    _primary_font_cap = _brand_kit_file_cap('primary_font', 'La fuente')
+    _secondary_font_cap = _brand_kit_file_cap('secondary_font', 'La fuente')
+    _logo_cap = _brand_kit_file_cap('watermark_logo', 'El logo')
 
-    validate_primary_font = _brand_kit_file_cap('primary_font', 'La fuente')
-    validate_secondary_font = _brand_kit_file_cap('secondary_font', 'La fuente')
-    validate_watermark_logo = _brand_kit_file_cap('watermark_logo', 'El logo')
+    def validate_primary_font(self, value):
+        return self._readable_font(self._primary_font_cap(value))
+
+    def validate_secondary_font(self, value):
+        return self._readable_font(self._secondary_font_cap(value))
+
+    @staticmethod
+    def _readable_font(value):
+        """A font the render can draw with: PIL opens it as it does at render time."""
+        if value:
+            from PIL import ImageFont
+
+            try:
+                value.seek(0)
+                ImageFont.truetype(value, 24).getbbox("Ag")
+            except Exception:
+                raise serializers.ValidationError(FONT_NOT_A_FONT, code='invalid_font')
+            finally:
+                value.seek(0)
+        return value
+
+    def validate_watermark_logo(self, value):
+        """An image small enough to open at render time (brand_kit_render.logo_too_large)."""
+        value = self._logo_cap(value)
+        if value:
+            from PIL import Image
+
+            from .services.brand_kit_render import LOGO_MAX_SIDE, logo_too_large
+
+            try:
+                value.seek(0)
+                with Image.open(value) as image:  # reads the header only
+                    too_large = logo_too_large(*image.size)
+                    if not too_large:
+                        # The pixels too, as the render does: a valid header over data cut
+                        # short would be stored and never drawn. At most 16 MP here.
+                        image.load()
+            except Exception:
+                raise serializers.ValidationError(LOGO_BROKEN, code='invalid_image')
+            finally:
+                value.seek(0)
+            if too_large:
+                raise serializers.ValidationError(
+                    f"El logo es demasiado grande: como mucho {LOGO_MAX_SIDE} px de lado.", code='logo_too_large',
+                )
+        return value
     validate_intro_video = _brand_kit_file_cap('intro_video', 'El video')
     validate_outro_video = _brand_kit_file_cap('outro_video', 'El video')
 
@@ -223,7 +286,8 @@ class VideoClipSerializer(serializers.ModelSerializer):
     style_outdated = serializers.SerializerMethodField(help_text=(
         "True for a completed or published clip whose file was rendered with another style than the one "
         "the project has now: a PATCH of the project changed what the render reads (layout, subtitles, "
-        "framing...) and the clip was not rendered again. The file is still the old style until then."
+        "framing, or a brand kit with another font, subtitle colors or logo), or its brand kit was edited, "
+        "and the clip was not rendered again. The file is still the old style until then."
     ))
     # What the clip card counts (Publicados, Programados): every publication of the clip.
     posts = serializers.SerializerMethodField(help_text=(
@@ -292,6 +356,8 @@ class VideoClipSerializer(serializers.ModelSerializer):
 # (how each one closed, ``render_outcomes``, and what the last one renders):
 # the list is polled every few seconds.
 PROJECT_LIST_OMITTED_FIELDS = ('transcript_data', 'ai_rationale_log')
+# Declared fields the list leaves out too (`exclude` only takes the model's): read on the project's own screens.
+PROJECT_LIST_OMITTED_DECLARED = ('rerender',)
 PROJECT_LIST_OMITTED_METADATA = ('full_text', 'render_outcomes', 'clip_render_scope')
 
 
@@ -316,9 +382,9 @@ class ProjectRenderingError(APIException):
 
 
 # What a PATCH may change while the project renders: what no render reads. The
-# title, and the brand kit: no render, layout or subtitle reads it yet
-# (documents/ia/06). The day a render reads the kit, it leaves this set.
-CHANGES_WHILE_RENDERING = frozenset({'title', 'brand_kit'})
+# title only: the brand kit is read by the render (its font, subtitle colors and
+# logo, documents/ia/06), so it waits like the rest of the style.
+CHANGES_WHILE_RENDERING = frozenset({'title'})
 
 
 class VideoProjectSerializer(serializers.ModelSerializer):
@@ -349,6 +415,11 @@ class VideoProjectSerializer(serializers.ModelSerializer):
         "While the project is processing: seconds until it is ready for the review (the estimate for its "
         "duration minus what its finished stages took). Null otherwise, for a whole-video edit and without "
         "history to estimate from."
+    ))
+    rerender = serializers.SerializerMethodField(help_text=(
+        "Lo que renderizaría ahora `POST rerender/`: `{ clip_ids, seconds }`, con la misma regla que la vista "
+        "(los clips entregados, los fallidos y los borradores que un render pagó y no entregó; en un video "
+        "completo, su clip). La web estima el costo con esto. No viene en la lista."
     ))
     retry = serializers.SerializerMethodField(help_text=(
         "While the processing retries after a transient error: {attempt, max_attempts, next_attempt_at}. "
@@ -436,6 +507,9 @@ class VideoProjectSerializer(serializers.ModelSerializer):
         from .services.project_summary import eta_seconds
         return eta_seconds(obj, self.context)
 
+    def get_rerender(self, obj) -> dict:
+        return {'clip_ids': [], 'seconds': 0.0}  # filled by to_representation, from the clips it already serialized
+
     def get_retry(self, obj) -> dict | None:
         from .services.project_summary import retry_state
         return retry_state(obj)
@@ -453,6 +527,9 @@ class VideoProjectSerializer(serializers.ModelSerializer):
             )
         if 'render_outdated' in data:
             data['render_outdated'] = any(clip.get('style_outdated') for clip in data.get('clips') or ())
+        if 'rerender' in data:
+            from .services.project_summary import rerender_scope
+            data['rerender'] = rerender_scope(instance, data.get('clips') or ())
         return data
 
     def to_internal_value(self, data):
@@ -716,6 +793,12 @@ class VideoProjectListSerializer(VideoProjectSerializer):
     class Meta(VideoProjectSerializer.Meta):
         fields = None
         exclude = PROJECT_LIST_OMITTED_FIELDS
+
+    def get_fields(self):
+        fields = super().get_fields()
+        for name in PROJECT_LIST_OMITTED_DECLARED:
+            fields.pop(name, None)
+        return fields
 
     def to_representation(self, instance):
         data = super().to_representation(instance)

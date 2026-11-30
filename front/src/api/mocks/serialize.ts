@@ -7,6 +7,7 @@ import type { Member } from '../contracts/workspaces';
 import { workspaceDay, type MockClip, type MockDb, type MockMember, type MockPost, type MockProject, type MockTransaction, type MockUser, type MockWorkspace } from './db';
 import { dec } from './http';
 import { generateTranscript, PRICING } from './seed';
+import { renderSeconds, rerenderClips } from './rerender';
 import { roleIn, walletOf } from './sim';
 import { styleOutdated } from './style';
 
@@ -18,9 +19,13 @@ export function serializeClip(db: MockDb, clip: MockClip): Clip {
   void _renderFails;
   void _renderedStyle;
   const project = db.projects.find((item) => item.id === clip.project);
+  // As VideoClipSerializer.get_preview_url: a rendered clip with a file has a link to play it. There is no
+  // real media in the mocks: a `mock:` URL, which <VideoPlayer> shows as its placeholder frame.
+  const rendered = (clip.status === 'completed' || clip.status === 'published') && Boolean(clip.s3_object_key);
   return {
     ...rest,
-    style_outdated: project ? styleOutdated(project, clip) : false,
+    preview_url: clip.preview_url ?? (rendered ? `mock://clips/${clip.id}.mp4` : null),
+    style_outdated: project ? styleOutdated(project, clip, db.brandKits) : false,
     posts: db.posts
       .filter((post) => post.video_clip === clip.id)
       .map((post) => ({ id: post.id, platform: post.platform, status: post.status, publish_at: post.publish_at })),
@@ -32,7 +37,8 @@ export function serializeClip(db: MockDb, clip: MockClip): Clip {
  * and `metadata.full_text`.
  */
 export function serializeProjectRow(db: MockDb, project: MockProject): ProjectListItem {
-  const { transcript_data: _transcript, ai_rationale_log: _log, metadata, ...row } = serializeProject(db, project, { full: false });
+  const { transcript_data: _transcript, ai_rationale_log: _log, rerender: _rerender, metadata, ...row } = serializeProject(db, project, { full: false });
+  void _rerender;
   void _transcript;
   void _log;
   const { full_text: _text, ...rest } = metadata;
@@ -47,12 +53,14 @@ export function serializeProject(db: MockDb, project: MockProject, { full }: { f
   void _paidRender;
   void _reservations;
   const duration = project.duration_seconds ?? 0;
-  const serialized = clips.map((clip) => ({ ...serializeClip(db, clip), style_outdated: styleOutdated(project, clip) }));
+  const serialized = clips.map((clip) => ({ ...serializeClip(db, clip), style_outdated: styleOutdated(project, clip, db.brandKits) }));
   return {
     ...rest,
     clips: serialized,
     // As VideoProjectSerializer: from the clips it already serialized.
     render_outdated: serialized.some((clip) => clip.style_outdated),
+    // As VideoProjectSerializer.get_rerender: what the rerender handler would render now.
+    rerender: { clip_ids: rerenderClips(project).map((clip) => clip.id), seconds: renderSeconds(rerenderClips(project)) },
     transcript_data: full && _transcriptSeed !== null ? generateTranscript(_transcriptSeed, duration) : null,
   };
 }

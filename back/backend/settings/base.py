@@ -296,6 +296,18 @@ MODERATION_NON_BLOCKING_CATEGORIES = env.list(
     'MODERATION_NON_BLOCKING_CATEGORIES',
     default=['harassment', 'violence', 'self-harm', 'illicit'],
 )
+# Rate limit of the Moderation API. A 429 that is not `insufficient_quota` is waited out inside
+# the check (the provider's retry-after, 20 s without it, 60 s at most per wait) and the same
+# block retried, up to this many seconds of waiting per check; then it fails closed as before and
+# the task retries. Keep it well below PIPELINE_SOFT_TIME_LIMIT and the 600 s lock of the SEO
+# task. 0 = never wait.
+MODERATION_RATE_LIMIT_MAX_WAIT_SECONDS = env.float('MODERATION_RATE_LIMIT_MAX_WAIT_SECONDS', default=120.0)
+# Optional proactive pacing: at most this many moderation calls per minute across the workers
+# (counted in the cache). Empty or 0 = no pacing. A free-tier OpenAI key allows 3.
+MODERATION_MAX_RPM = int(env('MODERATION_MAX_RPM', default='') or 0)
+# A block that passed is remembered (keyed hash of text + model + policy, never the text) so a
+# retry checks only the blocks that are left. 0 = do not remember.
+MODERATION_PASSED_BLOCK_TTL_SECONDS = env.int('MODERATION_PASSED_BLOCK_TTL_SECONDS', default=3600)
 
 # AI Core V2 Model Configuration
 AI_DEFAULT_LLM_MODEL = env('AI_DEFAULT_LLM_MODEL', default='gemini/gemini-3.8-flash')
@@ -624,6 +636,18 @@ RENDER_SEGMENTS_SOFT_TIME_LIMIT = env.int('RENDER_SEGMENTS_SOFT_TIME_LIMIT', def
 RENDER_SEGMENTS_TIME_LIMIT = env.int(
     'RENDER_SEGMENTS_TIME_LIMIT', default=RENDER_SEGMENTS_SOFT_TIME_LIMIT + 300,
 )
+# The final encode of a render (apps/videos/utils/moviepy_utils.py: render_encode_options).
+# Empty is what the render always used: preset 'medium' and libx264's constant quality
+# (CRF 23). A machine with few CPUs (the cloud demo) sets a faster preset with
+# a lower CRF: about the same quality in a somewhat larger file, for much less CPU per clip.
+# RENDER_FFMPEG_PRESET: a libx264 preset ('veryfast', 'faster', 'fast'...).
+# RENDER_FFMPEG_CRF: 16 to 30; lower is better and larger.
+RENDER_FFMPEG_PRESET = env.str('RENDER_FFMPEG_PRESET', default='')
+RENDER_FFMPEG_CRF = env.str('RENDER_FFMPEG_CRF', default='')
+# The subtitles, the watermark and the panes of a layout are composed only where they change
+# the frame, with the same pixels MoviePy computes (apps/videos/services/fast_composite.py).
+# False goes back to MoviePy's own path, several times slower per frame.
+RENDER_FAST_COMPOSITE = env.bool('RENDER_FAST_COMPOSITE', default=True)
 # Most starts of one clip render (render_clip_task) whose delivery never ended,
 # counting the one about to start. A clip that always kills its worker (an OOM
 # in MoviePy) is redelivered by acks_late; past this many it fails instead of

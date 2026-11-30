@@ -4,7 +4,7 @@
 
 Este es el contrato de integración entre el frontend (`front/`) y el backend Django (`back/`). Cada endpoint está descripto una sola vez, con esquemas [zod](https://zod.dev); de ahí salen los tipos de TypeScript, los hooks (`src/api/hooks/`), los mocks (`src/api/mocks/`) y este documento.
 
-**82 endpoints:** 79 existen hoy en el backend, 3 existen en parte y 0 son propuestos para los huecos de la [sección 8 del mapa de pantallas](../../../documents/producto/mapa-de-pantallas.md#8-huecos-de-backend).
+**83 endpoints:** 80 existen hoy en el backend, 3 existen en parte y 0 son propuestos para los huecos de la [sección 8 del mapa de pantallas](../../../documents/producto/mapa-de-pantallas.md#8-huecos-de-backend).
 
 ## Cómo leerlo
 
@@ -112,6 +112,7 @@ Este es el contrato de integración entre el frontend (`front/`) y el backend Dj
 | POST | `/api/v1/projects/:id/approve-paper-edit/` | Aprueba los segmentos elegidos, reserva el costo del render y lo despacha. | ✅ existe | D2 |
 | POST | `/api/v1/projects/:id/redispatch/` | Vuelve a despachar el pipeline de un proyecto que falló, desde la última etapa terminada. Si lo que falta se había devuelto, lo reserva de nuevo por el mismo monto. | ✅ existe | D1 |
 | POST | `/api/v1/projects/:id/rerender/` | Renderiza todos los clips de nuevo con otro estilo (layout, subtítulos). Cobra el render. | ✅ existe | D1, D4, D5 |
+| POST | `/api/v1/projects/:id/render/stop/` | Detiene el render en curso: los clips que todavía están en cola no se renderizan ni se cobran; los que ya se están renderizando terminan y se cobran. | ✅ existe | D1, D3, D5 |
 | GET | `/api/v1/projects/:id/activity/` | Quién hizo qué en el proyecto y sus movimientos de tokens, del más nuevo al más viejo. | ✅ existe | D1f |
 | POST | `/api/v1/projects/:id/clips/download/` | Arma un .zip con los clips listos (todos, o los de `clip_ids`) y devuelve la URL temporal. | ✅ existe | D3 |
 | GET | `/api/v1/clips/:id/` | Un clip con sus datos, sus capas y dónde está publicado. | ✅ existe | D4, E1 |
@@ -811,7 +812,7 @@ Detalle del proyecto con el estado del pipeline, la metadata, la transcripción 
 |---|---|
 | Id | `projects.detail` |
 | Backend | ⚠️ existe en parte · `back/apps/videos/views.py · VideoProjectViewSet.retrieve + VideoProjectSerializer` |
-| Nota | Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas, más la espera hasta el próximo intento si está reintentando). `retry` mientras reintenta después de un error transitorio (`{attempt, max_attempts, next_attempt_at}`: «Reintentando (2 de 4)…»), `null` si no. Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. `render_outdated` (y `style_outdated` en cada clip) avisa que un PATCH por la API cambió el estilo sin renderizar: los clips entregados todavía tienen el anterior. |
+| Nota | Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas, más la espera hasta el próximo intento si está reintentando). `retry` mientras reintenta después de un error transitorio (`{attempt, max_attempts, next_attempt_at}`: «Reintentando (2 de 4)…»), `null` si no. Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. `rerender` (`{ clip_ids, seconds }`) dice qué renderizaría ahora `rerender/`, con la regla de la vista: la web estima el costo con eso. `render_outdated` (y `style_outdated` en cada clip) avisa que un PATCH por la API cambió el estilo sin renderizar: los clips entregados todavía tienen el anterior. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 200 | Project |
 | Errores | **404** No existe o es de otro workspace. La UI muestra K1. |
@@ -825,7 +826,7 @@ Renombra el proyecto o cambia su brand kit. Gratis: no renderiza ni reserva nada
 |---|---|
 | Id | `projects.update` |
 | Backend | ✅ existe · `back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update` |
-| Nota | El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver el 409 ni ese 400 del video. El brand kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: cambiarlo no vuelve a renderizar nada. Un PATCH por la API que cambia lo que lee el render (layout, subtítulos, encuadre) tampoco renderiza: la respuesta trae `render_outdated: true` y cada clip entregado `style_outdated: true` hasta que se rendericen. Los colores se guardan en mayúsculas (`#ff2d55` → `#FF2D55`). El cuerpo puede pesar hasta 5 MB (413 `request_too_large`), como cualquier pedido sin archivo. |
+| Nota | El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver ese 400 del video. Mientras el proyecto renderiza solo cambia el título: el brand kit espera como el resto del estilo (409 `{ detail }`), porque el render lo lee (su fuente, los colores de los subtítulos y el logo). Guardar un kit es gratis y no renderiza nada; si lo que el render aplica cambia, o con un PATCH por la API que cambia lo que lee el render (layout, subtítulos, encuadre), la respuesta trae `render_outdated: true` y cada clip entregado `style_outdated: true` hasta que se rendericen. Los colores se guardan en mayúsculas (`#ff2d55` → `#FF2D55`). El cuerpo puede pesar hasta 5 MB (413 `request_too_large`), como cualquier pedido sin archivo. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido | UpdateProjectRequest |
 | Respuesta 200 | Project |
@@ -900,8 +901,22 @@ Renderiza todos los clips de nuevo con otro estilo (layout, subtítulos). Cobra 
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido | RerenderRequest |
 | Respuesta 202 | PaidActionResponse |
-| Errores | **400** Un campo del estilo inválido (por campo, como el PATCH del proyecto), o un clip más largo de lo que un render termina.<br>**400** `{ error, code: "brand_kit_not_rendered" }`: el pedido trae `brand_kit` y nada de lo que el render lee cambia. El brand kit todavía no se aplica a los clips: no se reserva nada y no se guarda; se cambia gratis con `PATCH projects/:id/`.<br>**402** Saldo insuficiente: `{ error, required }`. La UI abre D2.<br>**403** El plan no permite la resolución o la suma de segundos (`code: "resolution"` / `"duration"`). La UI abre D3.<br>**409** `{ error, code }`: el proyecto está procesando o renderizando (`project_processing`, `project_rendering`, `clip_rendering`), espera la revisión (`awaiting_approval`), tiene un render sin liquidar (`render_unsettled`), un clip con publicaciones pendientes (`posts_pending`) o no tiene clips (`no_clips`). |
+| Errores | **400** Un campo del estilo inválido (por campo, como el PATCH del proyecto), o un clip más largo de lo que un render termina.<br>**400** `{ error, code: "brand_kit_not_rendered" }`: el pedido trae `brand_kit` y nada de lo que el render lee cambia: ni el estilo, ni lo que el render aplica del kit (su fuente, los dos colores de los subtítulos y el logo). Saldría el mismo video: no se reserva nada y no se guarda; se cambia gratis con `PATCH projects/:id/`. Un kit con otra fuente, otros colores u otro logo sí es un cambio de estilo: 202 y se cobra como cualquier otro.<br>**402** Saldo insuficiente: `{ error, required }`. La UI abre D2.<br>**403** El plan no permite la resolución o la suma de segundos (`code: "resolution"` / `"duration"`). La UI abre D3.<br>**409** `{ error, code }`: el proyecto está procesando o renderizando (`project_processing`, `project_rendering`, `clip_rendering`), espera la revisión (`awaiting_approval`), tiene un render sin liquidar (`render_unsettled`), un clip con publicaciones pendientes (`posts_pending`) o no tiene clips (`no_clips`). |
 | Pantallas | D1, D4, D5 |
+
+#### `POST /api/v1/projects/:id/render/stop/`
+
+Detiene el render en curso: los clips que todavía están en cola no se renderizan ni se cobran; los que ya se están renderizando terminan y se cobran.
+
+| | |
+|---|---|
+| Id | `projects.stopRender` |
+| Backend | ✅ existe · `back/apps/videos/views_clips.py · ProjectRenderStopView` |
+| Nota | Los clips en cola (`draft` con `render_queued`) pasan a `failed`, el estado que ningún worker toma: su mensaje, si sigue en la cola, no renderiza nada. Los que ya están `rendering` no se tocan. No hay un cobro ni una devolución nuevos: el render tiene una sola reserva, que se liquida una vez por los segundos entregados cuando no queda nada renderizando. Si no quedaba nada, se liquida en este pedido (`refunded`); si quedan clips terminando, al terminar el último (`refund_pending` es un estimado: la parte de los segundos detenidos). Un clip que ya tenía archivo (un «renderizar de nuevo») vuelve a ese archivo; uno que nunca se renderizó queda `failed` y se renderiza después con «Reintentar» o «Renderizar todo de nuevo», pagando ese render. La actividad dice «Render detenido: N clips sin renderizar. Te devolvimos X tokens.» con quien lo detuvo (en un video completo, «Render detenido: quedó el video anterior. …»); la campana no avisa de un render detenido entero. |
+| Sesión | JWT · `X-Workspace-Id` |
+| Respuesta 200 | StopRenderResponse |
+| Errores | **403** El rol no puede renderizar (lector).<br>**409** `{ error, code: "not_rendering" }`: el proyecto no se está renderizando (ya terminó, o un segundo click después de detenerlo). La UI avisa y refresca.<br>**409** `{ error, code: "whole_video_first_render" }`: es el primer render de un video completo, que paga su reserva de creación junto con el procesamiento (todo o nada): no se detiene. La UI muestra el botón deshabilitado con ese motivo. Un video completo que se renderiza de nuevo sí se detiene. |
+| Pantallas | D1, D3, D5 |
 
 #### `GET /api/v1/projects/:id/activity/`
 
@@ -1060,7 +1075,7 @@ Brand kits del workspace.
 |---|---|
 | Id | `brandKits.list` |
 | Backend | ✅ existe · `back/apps/videos/views.py · BrandKitViewSet.list + BrandKitSerializer` |
-| Nota | Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. Ningún render, layout ni subtítulo lee el kit de un proyecto todavía: se guarda con el proyecto, elegirlo o cambiarlo es gratis (`projects.update`) y cada pantalla que lo elige o lo muestra lo avisa (`lib/brand-kit.ts`). |
+| Nota | Desde el PR #125 la vista lee `X-Workspace-Id` y devuelve solo los kits del workspace activo (404 si el usuario no es miembro activo de ese workspace). La UI igual compara `workspace` antes de tocar el default de otro kit: es una defensa que no cuesta nada. Propuesto, todavía no existe: `watermark_position` (esquina de la marca de agua, F2). Mientras la respuesta no lo traiga, la UI no muestra el selector de esquina y el logo va abajo a la derecha. El render aplica la fuente principal, los colores de texto y de fondo y el logo del kit del proyecto; guardarlo en un proyecto es gratis (`projects.update`) y cada pantalla que lo elige o lo muestra dice qué aplica (`lib/brand-kit.ts`). `font_unusable` y `logo_unusable` dicen que el archivo guardado no se puede dibujar: la pantalla pide subirlo de nuevo. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 200 | BrandKit[] |
 | Pantallas | F1, C1, B2, D5 |
@@ -1077,7 +1092,7 @@ Crea un brand kit (multipart por las fuentes, el logo y los videos).
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido (multipart) | BrandKitInput |
 | Respuesta 201 | BrandKit |
-| Errores | **400** Validación por campo (nombre vacío, color que no es hex, archivo inválido, archivo más pesado que su tope).<br>**413** El pedido pesa más que los archivos del kit juntos (112 MB) más 1 MB: `{ error, code: "file_too_large", limit_bytes }`, sin leer el cuerpo. Cada archivo tiene su tope (fuentes 5 MB, logo 2 MB, intro y outro 50 MB): pasado de ese, es un 400 en su campo con el texto de la web. La web revisa los dos antes de subir.<br>**403** El rol no puede crear ni editar brand kits (Lector). |
+| Errores | **400** Validación por campo (nombre vacío, color que no es `#RRGGBB`, fuente que no se puede leer, logo que no es una imagen o de más de 4096 px de lado o 16 MP, archivo más pesado que su tope).<br>**413** El pedido pesa más que los archivos del kit juntos (112 MB) más 1 MB: `{ error, code: "file_too_large", limit_bytes }`, sin leer el cuerpo. Cada archivo tiene su tope (fuentes 5 MB, logo 2 MB, intro y outro 50 MB): pasado de ese, es un 400 en su campo con el texto de la web. La web revisa los dos antes de subir.<br>**403** El rol no puede crear ni editar brand kits (Lector). |
 | Pantallas | F1, F2 |
 
 #### `GET /api/v1/brand-kits/:id/`
@@ -1105,7 +1120,7 @@ Edita un brand kit. Con `is_default: true` pasa a ser el default del workspace.
 | Sesión | JWT · `X-Workspace-Id` |
 | Pedido (multipart) | { name?: string, description?: string, primary_color?: HexColor, secondary_color?: HexColor, accent_color?: HexColor, primary_font?: unknown \\| "", secondary_font?: unknown \\| "", watermark_logo?: unknown \\| "", intro_video?: unknown \\| "", outro_video?: unknown \\| "", is_default?: boolean, watermark_position?: WatermarkPosition } |
 | Respuesta 200 | BrandKit |
-| Errores | **400** Validación por campo, también un archivo más pesado que su tope.<br>**413** El pedido pesa más que los archivos del kit juntos (112 MB) más 1 MB: `{ error, code: "file_too_large", limit_bytes }`, sin leer el cuerpo. Cada archivo tiene su tope (fuentes 5 MB, logo 2 MB, intro y outro 50 MB): pasado de ese, es un 400 en su campo con el texto de la web. La web revisa los dos antes de subir.<br>**403** El rol no puede crear ni editar brand kits (Lector).<br>**404** No existe o es de otro workspace. |
+| Errores | **400** Validación por campo, como al crear.<br>**413** El pedido pesa más que los archivos del kit juntos (112 MB) más 1 MB: `{ error, code: "file_too_large", limit_bytes }`, sin leer el cuerpo. Cada archivo tiene su tope (fuentes 5 MB, logo 2 MB, intro y outro 50 MB): pasado de ese, es un 400 en su campo con el texto de la web. La web revisa los dos antes de subir.<br>**403** El rol no puede crear ni editar brand kits (Lector).<br>**404** No existe o es de otro workspace.<br>**409** `{ detail, error, code: "brand_kit_rendering" }`: un proyecto que usa el kit se está renderizando y el pedido cambia algo que el render dibuja (fuente principal, color de texto o de fondo, logo) o lo borra. El nombre, la descripción, el acento, la intro, el outro y el default cambian igual. |
 | Pantallas | F1, F2 |
 
 #### `DELETE /api/v1/brand-kits/:id/`
@@ -1119,7 +1134,7 @@ Borra un brand kit. Los proyectos que lo usaban quedan sin kit (SET_NULL).
 | Nota | Borrar el kit default deja al workspace sin default: ningún otro kit se promueve solo. |
 | Sesión | JWT · `X-Workspace-Id` |
 | Respuesta 204 | NoContent |
-| Errores | **403** El rol no puede crear ni editar brand kits (Lector). |
+| Errores | **403** El rol no puede crear ni editar brand kits (Lector).<br>**409** `{ detail, error, code: "brand_kit_rendering" }`: un proyecto que usa el kit se está renderizando y el pedido cambia algo que el render dibuja (fuente principal, color de texto o de fondo, logo) o lo borra. El nombre, la descripción, el acento, la intro, el outro y el default cambian igual. |
 | Pantallas | F1, F2 |
 
 #### `POST /api/v1/brand-kits/:id/duplicate/`
@@ -1958,6 +1973,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
 | `eta_seconds` (opcional) | number \\| null |
 | `retry` (opcional) | ProjectRetry \\| null |
+| `rerender` (opcional) | { clip_ids: Id[], seconds: number } |
 | `duration_seconds` (opcional) | number \\| null |
 | `cost_details` | CostDetails |
 | `message` | string |
@@ -2056,6 +2072,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
 | `eta_seconds` (opcional) | number \\| null |
 | `retry` (opcional) | ProjectRetry \\| null |
+| `rerender` (opcional) | { clip_ids: Id[], seconds: number } |
 | `duration_seconds` (opcional) | number \\| null |
 | `cost_details` | CostDetails |
 | `message` | string |
@@ -2164,6 +2181,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
 | `eta_seconds` (opcional) | number \\| null |
 | `retry` (opcional) | ProjectRetry \\| null |
+| `rerender` (opcional) | { clip_ids: Id[], seconds: number } |
 | `duration_seconds` (opcional) | number \\| null |
 
 **ProjectCost**
@@ -2367,6 +2385,7 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `stage_timings` (opcional) | { [clave]: StageTiming } |
 | `eta_seconds` (opcional) | number \\| null |
 | `retry` (opcional) | ProjectRetry \\| null |
+| `rerender` (opcional) | { clip_ids: Id[], seconds: number } |
 | `duration_seconds` (opcional) | number \\| null |
 | `cost_details` (opcional) | CostDetails |
 
@@ -2398,6 +2417,17 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `started_at` | IsoDateTime \\| null |
 | `finished_at` | IsoDateTime \\| null |
 | `duration_s` | number \\| null |
+
+**StopRenderResponse**
+
+| Campo | Tipo |
+|---|---|
+| `message` | string |
+| `stopped` | number |
+| `finishing` | number |
+| `refunded` | Decimal |
+| `refund_pending` | Decimal |
+| `project_status` | ProjectStatus |
 
 **SubtitlePosition:** "top" \| "center" \| "bottom"
 
@@ -2497,6 +2527,8 @@ Si la plataforma está en mantenimiento y hasta cuándo.
 | `is_default` | boolean |
 | `created_at` | IsoDateTime |
 | `watermark_position` (opcional) | WatermarkPosition |
+| `font_unusable` (opcional) | boolean |
+| `logo_unusable` (opcional) | boolean |
 
 **BrandKitInput**
 

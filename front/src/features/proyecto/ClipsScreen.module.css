@@ -111,10 +111,16 @@ button.onDark:hover {
   transition: opacity 0.12s;
   z-index: 2;
 }
+/* …and it stays while its «…» menu is open: the menu is in the top layer, outside the tile for the pointer. */
 .tile:hover .tray,
-.tile:focus-within .tray {
+.tile:focus-within .tray,
+.tray:has([aria-expanded='true']) {
   opacity: 1;
   pointer-events: auto;
+}
+/* With the «…» menu open, the tooltips of the tray would be drawn over it (both are in the top layer). */
+.tray:has([aria-expanded='true']) [role='tooltip'] {
+  display: none;
 }
 .hoverVideo {
   position: absolute;

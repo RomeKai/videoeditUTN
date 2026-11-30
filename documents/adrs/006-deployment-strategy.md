@@ -132,6 +132,16 @@ docker compose -f docker-compose.prod.yml logs worker | grep "ready"
 - [ ] Retirar Whisper/PyTorch de la imagen (AICORE-10, #44) para achicar la imagen y la RAM del worker.
 - [ ] Workflow de CD (INFRA-03, #33): build de imágenes, push a GHCR y deploy por SSH a staging (`dev`) y producción (`main`, con aprobación).
 
+### Estado actual (2026-11-29)
+
+El ADR sigue `proposed`: producción no está desplegada. Lo que sí corre es la **demo en la nube**, y conviene no confundirla con lo que este ADR decide.
+
+- **Qué existe.** Una sola máquina de AWS EC2 (Ubuntu 24.04; el runbook recomienda `m7i-flex.large`, 2 vCPU y 8 GiB) con Docker Compose: `docker-compose.yml` + `docker-compose.demo.yml` + [`docker-compose.cloud.yml`](../../docker-compose.cloud.yml), y Caddy adelante ([`docker/cloud/Caddyfile`](../../docker/cloud/Caddyfile)) con HTTPS y usuario y contraseña. La instala [`docker/cloud/instalar.sh`](../../docker/cloud/instalar.sh), que también elige los procesos del worker y el encode del render. El paso a paso es el [runbook de la demo en la nube](../runbooks/demo-en-la-nube.md), y la arquitectura está en `documents/cloud/arquitectura-cloud.md` (llega con el PR #239).
+- **En qué coincide con la decisión.** Una máquina sin GPU, Docker Compose y un reverse proxy con TLS automático (Caddy, una de las dos opciones que nombra este ADR). El worker solo renderiza; la transcripción es remota.
+- **En qué no.** El proveedor es AWS y no Hetzner ni DigitalOcean. Y no es producción: corre con `runserver` y `DEBUG=True`, con la cuenta de la demo, sin gunicorn, sin staging y sin deploy automático. `docker-compose.prod.yml` (la PoC de arriba) no es lo que se levantó, y sigue sin correrse de punta a punta.
+- **CD.** No hay workflow de deploy: `.github/workflows/` solo tiene `ci.yml`. El PR #156 (CD por SSH, INFRA-03) sigue abierto.
+- **Pendientes.** Los de la lista de arriba siguen abiertos. En `prod.py`, `SECURE_SSL_REDIRECT`, las cookies seguras y WhiteNoise siguen comentados; `back/docker/nginx.conf` y `supervisor.conf` siguen en el repo; y el `Dockerfile` todavía instala PyTorch.
+
 ### Recomendación preliminar original (2026-09, reemplazada)
 
 > Staging en Railway y producción en Fly.io con GPU Machine para la transcripción. Se descartó porque ADR-008 sacó la transcripción del worker: la GPU ya no hace falta.
@@ -142,6 +152,7 @@ docker compose -f docker-compose.prod.yml logs worker | grep "ready"
 
 - [docker-compose.yml actual](../../docker-compose.yml)
 - [docker-compose.prod.yml (PoC)](../../docker-compose.prod.yml)
+- [docker-compose.cloud.yml (demo en la nube)](../../docker-compose.cloud.yml) y su [runbook](../runbooks/demo-en-la-nube.md)
 - [Dockerfile](../../back/Dockerfile)
 - [Fly.io GPU Machines](https://fly.io/docs/gpus/)
 - [Railway](https://railway.app/)

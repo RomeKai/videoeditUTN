@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type R
 import { cx } from '@/lib/cx';
 import { focusableElements, useDismiss } from './overlay';
 import styles from './Popover.module.css';
+import { useAnchoredTopLayer } from './top-layer';
 
 export interface PopoverTriggerProps {
   ref: Ref<HTMLButtonElement>;
@@ -61,6 +62,12 @@ export function Popover({
   useDismiss(open, [triggerRef, panelRef], (reason) => {
     setOpen(false);
     if (reason === 'escape') triggerRef.current?.focus();
+  });
+
+  // Top layer: a scroll area or a clipped box around the trigger does not cut the panel.
+  useAnchoredTopLayer(open, triggerRef, panelRef, { side, align }, () => {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
   });
 
   useEffect(() => {

@@ -46,7 +46,7 @@ describe('panel de origen por dominio (modo híbrido)', () => {
     expect(within(row('Planes, billetera, movimientos, compras y precios')).getByText(`0 de ${total('billing')} endpoints van al backend.`)).toBeInTheDocument();
     expect(row('Proyectos')).toHaveAttribute('data-route', 'mixed');
     expect(within(row('Proyectos')).getByText('Mixto')).toBeInTheDocument();
-    expect(within(row('Proyectos')).getByText(/2 de 13 endpoints van al backend/)).toBeInTheDocument();
+    expect(within(row('Proyectos')).getByText(new RegExp(`2 de ${total('projects')} endpoints van al backend`))).toBeInTheDocument();
     expect(row('Brand kits')).toHaveAttribute('data-route', 'real');
   });
 
@@ -56,8 +56,12 @@ describe('panel de origen por dominio (modo híbrido)', () => {
     const count = existing('projects');
     expect(count).toBeGreaterThan(0);
     // Mixed while part of the domain is still proposed; once all of it exists the row is just real.
-    const all = count === 13;
-    expect(within(row('Proyectos')).getByText(all ? '13 de 13 endpoints van al backend.' : new RegExp(`${count} de 13 endpoints van al backend: los que el contrato marca como existentes\\.`))).toBeInTheDocument();
+    const all = count === total('projects');
+    expect(
+      within(row('Proyectos')).getByText(
+        all ? `${count} de ${count} endpoints van al backend.` : new RegExp(`${count} de ${total('projects')} endpoints van al backend: los que el contrato marca como existentes\\.`),
+      ),
+    ).toBeInTheDocument();
     expect(within(row('Notificaciones')).getByText(`${existing('notifications')} de 3 endpoints van al backend.`)).toBeInTheDocument();
   });
 

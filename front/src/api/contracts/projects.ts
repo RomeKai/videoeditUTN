@@ -194,9 +194,10 @@ export const Clip = z.object({
   /**
    * True for a `completed` or `published` clip whose file was rendered with another style than the one
    * the project has now: a PATCH of the project changed what the render reads (layout, subtitles,
-   * framing) and the clip was not rendered again. Read-only (VideoClipSerializer.get_style_outdated).
-   * The web app never sends those fields in a PATCH (UpdateProjectRequest), so it only sees `true` in a
-   * project changed through the API. Optional for backends from before it existed.
+   * framing, or a brand kit with another font, subtitle colors or logo), or its brand kit was edited or
+   * deleted, and the clip was not rendered again. Read-only (VideoClipSerializer.get_style_outdated).
+   * From the web app: after «Cambiar» the brand kit of a project, or after editing a kit its projects
+   * use. Optional for backends from before it existed.
    */
   style_outdated: z.boolean().optional(),
   /** Proposed (gap 11): why the render failed (class name). The retry is paid whatever the reason (clips.retry). */
@@ -388,6 +389,13 @@ export const Project = z.object({
    * still at the stage that failed). Null when it is not retrying. Optional for older backends.
    */
   retry: ProjectRetry.nullable().optional(),
+  /**
+   * What `POST /projects/{id}/rerender/` would render now, by the rule of the view (project_summary.rerender_clips):
+   * every clip of a whole video; in a clips project, the delivered and the failed ones and the drafts a render
+   * paid for and never delivered (their `render_queued` is false once the project ended), never a suggestion.
+   * `seconds` is what the view prices. Only in the detail. Optional for backends from before it existed.
+   */
+  rerender: z.object({ clip_ids: z.array(Id), seconds: z.number().nonnegative() }).optional(),
   /** Proposed, not sent yet: source duration in seconds, whatever the origin (today it is spread over metadata). */
   duration_seconds: z.number().nullable().optional(),
 });
@@ -395,10 +403,10 @@ export type Project = z.infer<typeof Project>;
 
 /**
  * A row of the projects list (VideoProjectListSerializer): the project without the transcript (`transcript_data`
- * and `metadata.full_text`) and without `ai_rationale_log`. Only the project's own screens read them, from
+ * and `metadata.full_text`), without `ai_rationale_log` and without `rerender`. Only the project's own screens read them, from
  * `GET /projects/:id/`; with a long video they are most of the weight of a project.
  */
-export const ProjectListItem = Project.omit({ transcript_data: true, ai_rationale_log: true });
+export const ProjectListItem = Project.omit({ transcript_data: true, ai_rationale_log: true, rerender: true });
 export type ProjectListItem = z.infer<typeof ProjectListItem>;
 
 /** Filter of the projects list (map B2). */
@@ -590,8 +598,9 @@ export type ActivityItem = z.infer<typeof ActivityItem>;
 
 /**
  * New style for "Renderizar todo de nuevo" / "Volver a renderizar con otro estilo". `brand_kit` is saved with the
- * style and never changes the price; sent with nothing else that changes, it is a 400 `brand_kit_not_rendered`:
- * no render reads the kit yet, and the project's PATCH changes it for free.
+ * style and never changes the price. The render applies the kit's font, subtitle colors and logo: a kit that draws
+ * something else is a change of style like any other. One that draws the same (another name, accent, intro...),
+ * sent with nothing else that changes, is a 400 `brand_kit_not_rendered`; the project's PATCH saves it for free.
  */
 export const RerenderRequest = z
   .object({
@@ -618,6 +627,22 @@ export const PaidActionResponse = z.object({
   final_cost: Decimal,
   transaction_id: Id,
 });
+
+/** `POST projects/:id/render/stop/`: what the stop did, and what happened to the tokens. */
+export const StopRenderResponse = z.object({
+  message: z.string(),
+  /** Clips that were still in the queue: they are not rendered and not charged. */
+  stopped: z.number().int().nonnegative(),
+  /** Clips a worker had already taken: they finish and are charged. */
+  finishing: z.number().int().nonnegative(),
+  /** Tokens already back in the balance (the render closed with this stop). */
+  refunded: Decimal,
+  /** Estimate of what comes back when the clips that are rendering finish. 0 when nothing is pending. */
+  refund_pending: Decimal,
+  /** The project's status after the stop: still `rendering` while a clip finishes. */
+  project_status: ProjectStatus,
+});
+export type StopRenderResponse = z.infer<typeof StopRenderResponse>;
 
 const paymentErrors = [
   { status: 402, when: 'Saldo insuficiente: `{ error, required }`. La UI abre el diálogo D2.' },
@@ -718,7 +743,7 @@ export const getProject = defineEndpoint({
   backend: {
     status: 'partial',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.retrieve + VideoProjectSerializer',
-    note: 'Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas, más la espera hasta el próximo intento si está reintentando). `retry` mientras reintenta después de un error transitorio (`{attempt, max_attempts, next_attempt_at}`: «Reintentando (2 de 4)…»), `null` si no. Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. `render_outdated` (y `style_outdated` en cada clip) avisa que un PATCH por la API cambió el estilo sin renderizar: los clips entregados todavía tienen el anterior.',
+    note: 'Trae `cost` (la reserva de creación: reservado, cobrado o devuelto), `stage_timings` (las etapas terminadas, con `started_at` y `finished_at` en `null` en las que terminaron antes de que se guardara; y la etapa que arrancó y no terminó, la que está en curso o donde falló el proyecto, con `started_at` de `metadata.stage_started_at`, `duration_s` en `null` y `finished_at` solo si el proyecto falló: `pipeline_error_at`) y `uploaded_by_detail` (sin el email). `eta_seconds` mientras se procesa (el estimado de Nuevo proyecto menos lo que tardaron las etapas terminadas, más la espera hasta el próximo intento si está reintentando). `retry` mientras reintenta después de un error transitorio (`{attempt, max_attempts, next_attempt_at}`: «Reintentando (2 de 4)…»), `null` si no. Falta `duration_seconds` (la duración sale de `metadata.source_media`). Cada clip trae `preview_url` y `thumbnail_url`, y el proyecto `thumbnail_url` (la miniatura de su primer clip que tenga una): son URLs temporales (1 h, se firman de nuevo en cada respuesta) y vienen en `null` cuando no hay render o no hay miniatura. `rerender` (`{ clip_ids, seconds }`) dice qué renderizaría ahora `rerender/`, con la regla de la vista: la web estima el costo con eso. `render_outdated` (y `style_outdated` en cada clip) avisa que un PATCH por la API cambió el estilo sin renderizar: los clips entregados todavía tienen el anterior.',
   },
   screens: ['D1', 'D1e', 'D1f', 'D3', 'D4', 'D5'],
 });
@@ -744,7 +769,7 @@ export const updateProject = defineEndpoint({
   backend: {
     status: 'exists',
     source: 'back/apps/videos/views.py · VideoProjectViewSet.partial_update (ModelViewSet) + VideoProjectSerializer.update',
-    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver el 409 ni ese 400 del video. El brand kit se guarda con el proyecto, pero ningún render, layout ni subtítulo lo lee todavía: cambiarlo no vuelve a renderizar nada. Un PATCH por la API que cambia lo que lee el render (layout, subtítulos, encuadre) tampoco renderiza: la respuesta trae `render_outdated: true` y cada clip entregado `style_outdated: true` hasta que se rendericen. Los colores se guardan en mayúsculas (`#ff2d55` → `#FF2D55`). El cuerpo puede pesar hasta 5 MB (413 `request_too_large`), como cualquier pedido sin archivo.',
+    note: 'El PATCH acepta más campos del serializer, nunca el video (`source_file`, `video_url`); el frontend solo manda `title` o `brand_kit`, así que no debería ver ese 400 del video. Mientras el proyecto renderiza solo cambia el título: el brand kit espera como el resto del estilo (409 `{ detail }`), porque el render lo lee (su fuente, los colores de los subtítulos y el logo). Guardar un kit es gratis y no renderiza nada; si lo que el render aplica cambia, o con un PATCH por la API que cambia lo que lee el render (layout, subtítulos, encuadre), la respuesta trae `render_outdated: true` y cada clip entregado `style_outdated: true` hasta que se rendericen. Los colores se guardan en mayúsculas (`#ff2d55` → `#FF2D55`). El cuerpo puede pesar hasta 5 MB (413 `request_too_large`), como cualquier pedido sin archivo.',
   },
   screens: ['B2', 'D1', 'D5'],
 });
@@ -841,7 +866,7 @@ export const rerenderProject = defineEndpoint({
     { status: 400, when: 'Un campo del estilo inválido (por campo, como el PATCH del proyecto), o un clip más largo de lo que un render termina.' },
     {
       status: 400,
-      when: '`{ error, code: "brand_kit_not_rendered" }`: el pedido trae `brand_kit` y nada de lo que el render lee cambia. El brand kit todavía no se aplica a los clips: no se reserva nada y no se guarda; se cambia gratis con `PATCH projects/:id/`.',
+      when: '`{ error, code: "brand_kit_not_rendered" }`: el pedido trae `brand_kit` y nada de lo que el render lee cambia: ni el estilo, ni lo que el render aplica del kit (su fuente, los dos colores de los subtítulos y el logo). Saldría el mismo video: no se reserva nada y no se guarda; se cambia gratis con `PATCH projects/:id/`. Un kit con otra fuente, otros colores u otro logo sí es un cambio de estilo: 202 y se cobra como cualquier otro.',
     },
     { status: 402, when: 'Saldo insuficiente: `{ error, required }`. La UI abre D2.' },
     { status: 403, when: 'El plan no permite la resolución o la suma de segundos (`code: "resolution"` / `"duration"`). La UI abre D3.' },
@@ -856,6 +881,28 @@ export const rerenderProject = defineEndpoint({
     note: 'Un video completo es su único clip; en un proyecto de clips, los que se entregaron o fallaron y los `draft` que un render pagó y nunca entregó (nunca un sugerido de la revisión). Reserva `render_cost` de la suma de sus segundos y guarda el estilo en la misma transacción. `render_resolution` no cambia (se cobró al crear). Se cobra lo entregado (CLIP_RENDER). `brand_kit` junto con otro cambio se guarda con el estilo y no cambia el costo: el precio sale de los segundos y la resolución. La web no lo manda: el brand kit se cambia aparte, gratis.',
   },
   screens: ['D1', 'D4', 'D5'],
+});
+
+export const stopProjectRender = defineEndpoint({
+  id: 'projects.stopRender',
+  method: 'POST',
+  path: '/api/v1/projects/:id/render/stop/',
+  summary: 'Detiene el render en curso: los clips que todavía están en cola no se renderizan ni se cobran; los que ya se están renderizando terminan y se cobran.',
+  response: StopRenderResponse,
+  errors: [
+    { status: 403, when: 'El rol no puede renderizar (lector).' },
+    { status: 409, when: '`{ error, code: "not_rendering" }`: el proyecto no se está renderizando (ya terminó, o un segundo click después de detenerlo). La UI avisa y refresca.' },
+    {
+      status: 409,
+      when: '`{ error, code: "whole_video_first_render" }`: es el primer render de un video completo, que paga su reserva de creación junto con el procesamiento (todo o nada): no se detiene. La UI muestra el botón deshabilitado con ese motivo. Un video completo que se renderiza de nuevo sí se detiene.',
+    },
+  ],
+  backend: {
+    status: 'exists',
+    source: 'back/apps/videos/views_clips.py · ProjectRenderStopView',
+    note: 'Los clips en cola (`draft` con `render_queued`) pasan a `failed`, el estado que ningún worker toma: su mensaje, si sigue en la cola, no renderiza nada. Los que ya están `rendering` no se tocan. No hay un cobro ni una devolución nuevos: el render tiene una sola reserva, que se liquida una vez por los segundos entregados cuando no queda nada renderizando. Si no quedaba nada, se liquida en este pedido (`refunded`); si quedan clips terminando, al terminar el último (`refund_pending` es un estimado: la parte de los segundos detenidos). Un clip que ya tenía archivo (un «renderizar de nuevo») vuelve a ese archivo; uno que nunca se renderizó queda `failed` y se renderiza después con «Reintentar» o «Renderizar todo de nuevo», pagando ese render. La actividad dice «Render detenido: N clips sin renderizar. Te devolvimos X tokens.» con quien lo detuvo (en un video completo, «Render detenido: quedó el video anterior. …»); la campana no avisa de un render detenido entero.',
+  },
+  screens: ['D1', 'D3', 'D5'],
 });
 
 export const getProjectActivity = defineEndpoint({
@@ -955,6 +1002,7 @@ export const projectsEndpoints = [
   approvePaperEdit,
   redispatchProject,
   rerenderProject,
+  stopProjectRender,
   getProjectActivity,
   downloadAllClips,
 ] as const;

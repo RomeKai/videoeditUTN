@@ -8,12 +8,15 @@ from django.utils.translation import gettext_lazy as _
 # --- 1. BRAND KIT ---
 def _kit_file_path(folder, instance, filename):
     """
-    Each kit keeps its files in a folder of its own, so a file keeps the name
-    it was uploaded with: two kits with a «logo.png» never make the storage
-    add a suffix. Files stored before this (``assets/logos/logo.png``) stay
-    where they are.
+    Each kit keeps its files in a folder of its own, and each upload in a
+    folder of its own inside it, so a file keeps the name it was uploaded with
+    (what the person sees) and a storage name is never used twice: a render
+    tells a new «logo.png» from the one it replaced by its name
+    (VideoProject.kit_render_style). Files stored before this
+    (``assets/logos/logo.png``, ``assets/logos/<kit>/logo.png``) stay where
+    they are.
     """
-    return f"{folder}/{instance.pk}/{filename}"
+    return f"{folder}/{instance.pk}/{uuid.uuid4().hex[:12]}/{filename}"
 
 
 def kit_font_path(instance, filename):
@@ -62,6 +65,12 @@ class BrandKit(models.Model):
     watermark_logo = models.ImageField(upload_to=kit_logo_path, null=True, blank=True)
     intro_video = models.FileField(upload_to=kit_video_path, null=True, blank=True)
     outro_video = models.FileField(upload_to=kit_video_path, null=True, blank=True)
+    # Set by a render that could not draw the stored file (a font PIL cannot read, a logo too
+    # large to decode: services/brand_kit_render.py), cleared when the file is uploaded again
+    # or removed. An asset that cannot be drawn is not part of the style (kit_render_style):
+    # no clip is outdated for lacking it, and the screens say «subilo de nuevo».
+    font_unusable = models.BooleanField(default=False, db_default=False, editable=False)
+    logo_unusable = models.BooleanField(default=False, db_default=False, editable=False)
     
     is_default = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -209,7 +218,7 @@ class VideoProject(models.Model):
         BOTTOM = 'bottom', 'Abajo'
 
     add_subtitles = models.BooleanField(default=True, help_text="¿Deseas agregar subtítulos automáticos?")
-    subtitle_color = models.CharField(max_length=7, default="#FFFF00", help_text="Color hexadecimal")
+    subtitle_color = models.CharField(max_length=7, default="#FFFF00", help_text="Color hexadecimal")  # DEFAULT_SUBTITLE_COLOR
     subtitle_with_emojis = models.BooleanField(default=False, help_text="¿Agregar emojis automáticos?")
     subtitle_words_per_segment = models.IntegerField(default=3, help_text="Máximo de palabras")
     subtitle_size = models.CharField(max_length=10, choices=SubtitleSize.choices, default=SubtitleSize.MEDIUM)
@@ -254,6 +263,14 @@ class VideoProject(models.Model):
         'gameplay_position', 'camera_selection_position', 'manual_camera_x', 'manual_camera_y', 'manual_camera_zoom',
     )
     COLOR_FIELDS = ('trending_color', 'subtitle_color')
+    # What a render applies of the project's brand kit (services/brand_kit_render.py), as part
+    # of the style: the name of its font and logo files and its two subtitle colors. All empty
+    # without a kit. The kit's name, accent color, secondary font, intro and outro are not here:
+    # no render reads them, so changing them changes no video.
+    KIT_STYLE_FIELDS = ('kit_font', 'kit_primary_color', 'kit_secondary_color', 'kit_logo')
+    # The subtitle color of a new project: with it the person chose none, and a kit's
+    # primary color is the text color instead.
+    DEFAULT_SUBTITLE_COLOR = '#FFFF00'
 
     @classmethod
     def render_style_value(cls, name, value):
@@ -270,26 +287,75 @@ class VideoProject(models.Model):
             return LEGACY_ASPECT_RATIOS.get(value, value)
         return value
 
-    def render_style(self):
-        """The style a render of this project reads now (RENDER_STYLE_FIELDS), as it is compared."""
-        return {name: self.render_style_value(name, getattr(self, name)) for name in self.RENDER_STYLE_FIELDS}
+    @classmethod
+    def kit_render_style(cls, kit):
+        """What a render applies of ``kit`` (KIT_STYLE_FIELDS); every value empty for None."""
+        if kit is None:
+            return dict.fromkeys(cls.KIT_STYLE_FIELDS, '')
+        # Only what can be drawn: a font or a logo marked unusable counts as none.
+        return {
+            'kit_font': kit.primary_font.name if kit.primary_font and not kit.font_unusable else '',
+            'kit_primary_color': normalize_color(kit.primary_color) or '',
+            'kit_secondary_color': normalize_color(kit.secondary_color) or '',
+            'kit_logo': kit.watermark_logo.name if kit.watermark_logo and not kit.logo_unusable else '',
+        }
+
+    def render_style(self, changes=None):
+        """
+        The style a render of this project reads now (RENDER_STYLE_FIELDS and
+        KIT_STYLE_FIELDS), as it is compared. With ``changes`` (field -> new
+        value, ``brand_kit`` among them), the style it would read once saved.
+        """
+        changes = changes or {}
+        style = {
+            name: self.render_style_value(name, changes[name] if name in changes else getattr(self, name))
+            for name in self.RENDER_STYLE_FIELDS
+        }
+        style.update(self.kit_render_style(changes['brand_kit'] if 'brand_kit' in changes else self.current_brand_kit()))
+        return style
+
+    def current_brand_kit(self):
+        """The project's kit, or None: without one, or deleted since this row was read (SET_NULL)."""
+        try:
+            return self.brand_kit
+        except BrandKit.DoesNotExist:
+            return None
+
+    def legacy_render_style(self):
+        """
+        The style of a file rendered before VideoClip.rendered_style, as far as
+        anyone knows: the one the project has now, without a kit. No render
+        drew a kit before each one recorded its style.
+        """
+        return {**self.render_style(), **self.kit_render_style(None)}
 
     # Fields a render only reads with one setting of another: the options of one
     # layout, and how the subtitles look when there are any.
     _LAYOUT_ONLY_FIELDS = {'pip_corner': 'pip', 'trending_color': 'trending', 'trending_text': 'trending'}
-    _SUBTITLE_ONLY_FIELDS = ('subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment')
+    _SUBTITLE_ONLY_FIELDS = (
+        'subtitle_color', 'subtitle_size', 'subtitle_position', 'subtitle_words_per_segment',
+        'kit_font', 'kit_primary_color', 'kit_secondary_color',
+    )
 
     @classmethod
     def effective_render_style(cls, style):
         """
         ``style`` (a render_style()) without what a render with it never reads:
         the options of a layout it does not use, and the look of subtitles it
-        does not add. Two styles equal here give the same video.
+        does not add (the kit's font and colors among it; its logo is always
+        read). The text color is the one drawn: the kit's primary color when
+        the project keeps DEFAULT_SUBTITLE_COLOR, the project's otherwise. Two
+        styles equal here give the same video.
         """
         skipped = {name for name, layout in cls._LAYOUT_ONLY_FIELDS.items() if style.get('render_layout') != layout}
         if style.get('add_subtitles') is False:
             skipped.update(cls._SUBTITLE_ONLY_FIELDS)
-        return {name: value for name, value in style.items() if name not in skipped}
+        effective = {name: value for name, value in style.items() if name not in skipped}
+        if 'kit_primary_color' in effective:
+            kit_color = effective.pop('kit_primary_color')
+            if kit_color and effective.get('subtitle_color') == cls.DEFAULT_SUBTITLE_COLOR:
+                effective['subtitle_color'] = kit_color
+        return effective
 
     def keep_rendered_style(self, changes):
         """
@@ -297,18 +363,20 @@ class VideoProject(models.Model):
         delivered them (the project's PATCH, the style of a rerender that may
         fail): the clips whose file has no style of its own (rendered before
         VideoClip.rendered_style) get the style the project has now, the one
-        they were rendered with as far as anyone knows. Call it with the
-        project's row locked, before saving.
+        they were rendered with as far as anyone knows, without a kit
+        (legacy_render_style). Call it with the project's row locked, before
+        saving.
         """
         current = self.render_style()
-        if any(
-            name in changes and self.render_style_value(name, changes[name]) != current[name]
-            for name in self.RENDER_STYLE_FIELDS
+        wanted = self.render_style(changes)
+        # A field of the style, or a kit that draws something else (never the kit for its own sake).
+        if any(wanted[name] != current[name] for name in self.RENDER_STYLE_FIELDS) or (
+            self.effective_render_style(wanted) != self.effective_render_style(current)
         ):
             (
                 VideoClip.objects.filter(project_id=self.pk, rendered_style__isnull=True)
                 .exclude(s3_object_key__isnull=True).exclude(s3_object_key='')
-                .update(rendered_style=current)
+                .update(rendered_style=self.legacy_render_style())
             )
 
     def layout_options(self):

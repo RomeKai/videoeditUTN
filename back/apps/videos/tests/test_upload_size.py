@@ -9,11 +9,13 @@ El tope de peso de una subida (hueco 22): MAX_UPLOAD_BYTES, 2 GB por defecto.
 - GET /pricing/ le da el tope al navegador, que revisa el archivo antes de subirlo.
 """
 import json
+import os
 import tempfile
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import HttpResponse
@@ -163,10 +165,14 @@ class UploadSizeTests(TestCase):
 
         from PIL import Image
 
+        from apps.core.upload_limits import format_bytes
+
         png = io.BytesIO()
         Image.new("RGB", (1, 1)).save(png, format="PNG")
+        with open(os.path.join(settings.FONTS_DIR, "Roboto-Black.ttf"), "rb") as source:
+            font = source.read()  # a font the render can read: any other bytes are refused for that
         contents = {
-            "primary_font": b"0" * 10, "secondary_font": b"0" * 10, "watermark_logo": png.getvalue(),
+            "primary_font": font, "secondary_font": font, "watermark_logo": png.getvalue(),
             "intro_video": b"0" * 30, "outro_video": b"0" * 30,
         }
         names = {"primary_font": "f.ttf", "secondary_font": "g.otf", "watermark_logo": "l.png", "intro_video": "i.mp4", "outro_video": "o.mp4"}
@@ -178,7 +184,7 @@ class UploadSizeTests(TestCase):
                     "name": f"Marca {field}", field: SimpleUploadedFile(names[field], content),
                 }, format="multipart")
             self.assertEqual(refused.status_code, 400, field)
-            self.assertEqual(refused.json(), {field: [f"{texts[field]} pesa más de {cap - 1} B."]})
+            self.assertEqual(refused.json(), {field: [f"{texts[field]} pesa más de {format_bytes(cap - 1)}."]})
 
             with patch.dict(BRAND_KIT_FILE_MAX_BYTES, {field: cap}):
                 created = self.client.post(reverse("brandkit-list"), {
