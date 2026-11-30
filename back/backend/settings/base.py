@@ -362,6 +362,16 @@ AI_SELECTION_V2_ENABLED = env.bool('AI_SELECTION_V2_ENABLED', default=False)
 # Selection v2 only: how far a clip's start or end may move to a sentence boundary (start of a
 # sentence, or an end with punctuation or a pause).
 AI_CLIP_SENTENCE_SNAP_SECONDS = env.float('AI_CLIP_SENTENCE_SNAP_SECONDS', default=3.0)
+# Hook of the rubric, only with AI_SELECTION_V2_ENABLED. On, the rubric call (the same one: no call
+# is added) also asks for the sentence each clip should open on, as a quote of the transcript, and
+# the clip's start moves there when that hook scores more, inside the clip's duration range. False
+# (the default): selection v2, its prompts, its calls and its rubric are exactly the ones of before.
+# Try it without turning it on: `manage.py compare_selection <id> --hook`.
+AI_SELECTION_HOOK_ENABLED = env.bool('AI_SELECTION_HOOK_ENABLED', default=False)
+# Where the quoted opening is looked for: up to this many seconds before the clip's start (what
+# sets the scene off) and up to this many seconds into the clip.
+AI_SELECTION_HOOK_BEFORE_SECONDS = env.float('AI_SELECTION_HOOK_BEFORE_SECONDS', default=15.0)
+AI_SELECTION_HOOK_INSIDE_SECONDS = env.float('AI_SELECTION_HOOK_INSIDE_SECONDS', default=15.0)
 AI_DEFAULT_TRANSCRIPTION_MODEL = env('AI_DEFAULT_TRANSCRIPTION_MODEL', default='whisper-large-v3-turbo')
 # Timeout of each Groq transcription request, i.e. one audio chunk (up to 24 MB
 # of FLAC or a 600 s window). httpx applies it to each phase (connect, upload,
