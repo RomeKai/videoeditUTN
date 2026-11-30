@@ -440,6 +440,7 @@ Correr la tarea dos veces sobre el mismo proyecto es seguro. Las piezas:
 | `duration`, `resolution` | Fuente | Probe del video. Una sola escritura |
 | `full_text` | Transcripción | Texto completo. Una sola escritura |
 | `transcription_usage` | Transcripción | `ProviderUsage` de la llamada |
+| `transcript_language` | Transcripción | Código del idioma detectado (`es`, `en`…) o `null`. Lo usa el prompt de selección |
 | `moderation` | Moderación | `outcome`, `latency_s`, `checked_at` (sin texto) |
 | `selection_usage`, `selection_reasoning_effort` | Selección | Uso de la llamada y nivel de razonamiento enviado (`default` si no se envió) |
 | `capacity_wait` | Espera de capacidad | `stage`, `since`, `planned_s`, `attempts`. Se borra al obtener capacidad o al vencer |
