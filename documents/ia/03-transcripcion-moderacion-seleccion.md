@@ -19,6 +19,7 @@ Las tres etapas de IA del [pipeline de ingesta](02-pipeline-de-ingesta.md) corre
 | `build_timestamped_transcript` | [services/ai/transcript_formatter.py](../../back/apps/videos/services/ai/transcript_formatter.py) | Transcript en líneas `[START-END] texto` |
 | `sanitize_clips`, `ClipRules`, `word_timeline` | [services/ai/clip_validation.py](../../back/apps/videos/services/ai/clip_validation.py) | Validación de cada clip, bordes por palabra y duración objetivo |
 | `TwoPassSelectionProvider`, `parse_rubric`, `choose_clips` | [services/ai/selection_v2.py](../../back/apps/videos/services/ai/selection_v2.py) | [Selección v2](#selección-v2-optativa-apagada-por-defecto), solo con `AI_SELECTION_V2_ENABLED` |
+| `locate_quote`, `apply_hooks`, `reopen_clip` | [services/ai/selection_v2.py](../../back/apps/videos/services/ai/selection_v2.py) y [services/ai/clip_validation.py](../../back/apps/videos/services/ai/clip_validation.py) | [Gancho de la rúbrica](#gancho-de-la-rúbrica-optativo-apagado-por-defecto), solo con `AI_SELECTION_HOOK_ENABLED` |
 | `rules_for`, `CLIP_LENGTH_RANGES` | [services/ai/clip_length.py](../../back/apps/videos/services/ai/clip_length.py) | La duración de los clips que eligió la persona, como `ClipRules` del proyecto |
 | `normalize_selection_criteria` | [services/ai/selection_criteria.py](../../back/apps/videos/services/ai/selection_criteria.py) | Limpia el criterio de selección del usuario |
 | `record_usages`, `usages_for_success`, `usages_for_failure` | [services/ai/usage_recorder.py](../../back/apps/videos/services/ai/usage_recorder.py) | Filas de `AIUsageRecord` |
@@ -322,8 +323,44 @@ sequenceDiagram
 2. **Pasada 2.** Una llamada con el texto de cada candidato (`clip_text`, aislado en `<user_input>`) y el schema `_RubricAnswer`. Cinco criterios, cada uno de 0 a 3 con un motivo de una línea en español: `hook` (gancho en los primeros 3 s), `context` (se entiende sin el resto), `payoff` (cierre), `emotion` (emoción o novedad) y `shareability` (se compartiría). También un `topic` de 1 a 3 palabras y, si hay criterio de selección, `matches_preference`.
 3. **`parse_rubric`** lee cada candidato por separado: un puntaje fuera de rango se ajusta, un candidato mal formado se deja afuera, los motivos quedan en una línea de hasta 160 caracteres. Si no se pudo leer ninguno es `AIContractValidationError` y prueba el fallback.
 4. **`choose_clips`** se queda con los mejores `target_count` por total (0 a 15), nunca dos que se solapen. El total de la rúbrica y el puntaje de la pasada 1 son dos escalas y no se comparan, así que el orden va por grupos: primero los que la rúbrica puntuó con `RUBRIC_FLOOR_TOTAL` (5 de 15) o más, después los que no puntuó (una respuesta parcial; entre ellos manda el puntaje de la pasada 1) y al final los que puntuó por debajo de ese piso: un clip leído y encontrado flojo no pasa adelante de uno que nadie leyó. Un candidato sobre lo mismo que uno ya elegido (mismo `topic` o 60 % de las palabras en común) pierde 2 puntos; uno que coincide con el criterio del usuario gana 2. Los elegidos vuelven en el orden del video.
-5. **Qué guarda.** `VideoClip.selection_rubric` = `{version, total, max, criteria: {<criterio>: {score, reason}}, topic}`. **`virality_score` sigue siendo el de la pasada 1** en todos los clips, puntuados o no: así ese número está siempre en una sola escala (la del modelo, 0 a 100) y el total de la rúbrica se lee en la rúbrica. `ai_rationale_log.raw_ai_output` lleva la misma `rubric`. Las rúbricas viajan en `AIExecutionResult.clip_rubrics`, un campo que solo escribe `selection_v2`; la etapa lo lee solo con el setting prendido y nunca lee `data.metadata`, que es parte del schema de respuesta del modelo y puede traer cualquier cosa. El serializer de clips la devuelve como `selection_rubric` (`null` en todo clip elegido sin selección v2).
+5. **Qué guarda.** `VideoClip.selection_rubric` = `{version, total, max, criteria: {<criterio>: {score, reason}}, topic}` (más `hook_moved_from` y `hook_before` si el [gancho](#gancho-de-la-rúbrica-optativo-apagado-por-defecto) movió el inicio). **`virality_score` sigue siendo el de la pasada 1** en todos los clips, puntuados o no: así ese número está siempre en una sola escala (la del modelo, 0 a 100) y el total de la rúbrica se lee en la rúbrica. `ai_rationale_log.raw_ai_output` lleva la misma `rubric`. Las rúbricas viajan en `AIExecutionResult.clip_rubrics`, un campo que solo escribe `selection_v2`; la etapa lo lee solo con el setting prendido y nunca lee `data.metadata`, que es parte del schema de respuesta del modelo y puede traer cualquier cosa. El serializer de clips la devuelve como `selection_rubric` (`null` en todo clip elegido sin selección v2).
 6. **Si la rúbrica falla** en los dos modelos, los clips conservan el puntaje de la pasada 1 y quedan sin rúbrica: una selección ya pagada no se pierde. Un transcript sin tiempos no pasa por la rúbrica.
+
+### Gancho de la rúbrica (optativo, apagado por defecto)
+
+La v2 mejoró el contexto y el cierre de los clips, pero no el arranque: en una corrida real, la mitad de los clips sacó 1 en `hook` («Comienza en medio de una frase», «Empieza con una referencia personal poco atrapante»). Con `AI_SELECTION_HOOK_ENABLED=True` la selección usa la misma rúbrica para mover el inicio del clip a la frase que mejor engancha.
+
+**Con el setting en `False` (el default) nada de esto corre:** la v2 manda los mismos prompts y el mismo schema, hace las mismas llamadas y guarda los mismos clips y la misma rúbrica. Lo prueba `HookOffTests` contra `tests/services/golden/selection_v2_hook_off.json`, capturado con el código anterior. El setting solo se lee con la v2 prendida: sin `AI_SELECTION_V2_ENABLED` no hace nada.
+
+No suma llamadas, proveedores, dependencias ni migraciones. Necesita tiempos por palabra: con un transcript por segmentos la llamada de la rúbrica es la de siempre y ningún inicio se mueve.
+
+1. **Qué se le pide al modelo.** La llamada de la rúbrica (la pasada 2, la misma) pide además, por candidato, un `opening`: `quote` (las primeras 5 a 12 palabras de la frase con la que debería abrir el clip, **copiadas textual** de la transcripción), `score` (el gancho de 0 a 3 si el clip arrancara ahí) y `reason` (una línea en español). Es una cita y no un tiempo, para que el modelo no pueda inventar un timestamp. Para que pueda citar la provocación que dispara la escena, el prompt muestra arriba de cada candidato una línea `BEFORE <id>:` con lo que se dice justo antes (no es parte del clip y no se puntúa). El schema es `_HookRubricAnswer`.
+2. **Dónde se busca la cita** (`locate_quote`). Entre las palabras con tiempo, en una ventana alrededor del inicio del candidato: hasta `AI_SELECTION_HOOK_BEFORE_SECONDS` (15 s) antes y hasta `AI_SELECTION_HOOK_INSIDE_SECONDS` (15 s) adentro del clip, sin pasar su fin.
+   - No cuentan mayúsculas, acentos ni puntuación.
+   - La cita se encuentra en una palabra igual a su primera palabra cuando, desde ahí, aparece en orden al menos el 80 % de sus palabras (`HOOK_MATCH_MIN`: 4 de 5, 10 de 12). La transcripción puede tener hasta 2 palabras que la cita se salteó.
+   - Dos palabras son la misma si son iguales o casi iguales (un plural, un error de tipeo: parecido de 0,8 o más), tienen 4 letras o más y no llevan números. Un número distinto es otra palabra.
+   - Una cita de menos de 3 palabras no se busca. De una de más de 16 se leen las primeras 16.
+   - Si no aparece (`not_found`) o aparece igual de bien en dos lugares (`ambiguous`), el inicio queda como estaba.
+3. **Cuándo se mueve el inicio** (`apply_hooks` y `clip_validation.reopen_clip`). Solo si se cumple todo esto:
+   - El gancho nuevo puntúa **más** que el actual. Con el mismo puntaje no se mueve.
+   - El inicio cae en el inicio de la oración de la cita: en esa palabra o en el inicio de oración inmediatamente anterior, a no más de `AI_CLIP_SENTENCE_SNAP_SECONDS` (3 s). Nunca salta a la oración siguiente, porque la cita quedaría afuera del clip. Se sacan las muletillas del principio con la misma regla de los cortes. Todo borde es el borde de una palabra.
+   - La duración queda en el rango del proyecto (`rules_for(clip_length)`). **El fin nunca se mueve hacia atrás:** si el clip queda más largo que el máximo, no se mueve. Si queda más corto que el mínimo, el fin va al próximo borde natural que alcance el mínimo sin pasar el máximo; si no hay, no se mueve.
+   - No toca a **ningún otro candidato** (elegido o no) y queda dentro del video. Así lo que se elija después no se puede solapar. Los candidatos con mejor total se mueven primero.
+4. **Rúbrica coherente con el clip.** En un clip movido, `criteria.hook` pasa a ser el puntaje y el motivo del arranque nuevo y `total` se vuelve a sumar. Se agregan `hook_moved_from` (el segundo donde empezaba) y `hook_before` (el `{score, reason}` que tenía). Un clip que no se movió no lleva ninguno de los dos. La cita no se guarda ni se loguea. `virality_score` sigue siendo el de la pasada 1.
+5. **Gancho bajo, al final.** Después de mover, `choose_clips` deja para el final a los candidatos con `hook` de 1 o menos (`HOOK_LOW_SCORE`), junto con los que están bajo `RUBRIC_FLOOR_TOTAL`. Se usan solo si hacen falta para llegar a la cantidad pedida: la cantidad de clips nunca baja por esto.
+6. **Logs.** Solo conteos: `selection_v2.hook_applied candidates openings moved unchanged no_opening not_better not_found ambiguous rejected_boundary rejected_duration rejected_overlap`. Los mismos conteos van en `selection_stats["hook"]`. Si mover falla por un error inesperado, se loguea `selection_v2.hook_failed` con la clase del error y los clips quedan como estaban: una selección ya pagada no se pierde.
+7. **La web.** En Revisión, dentro de «Puntaje por criterio», un clip movido suma la línea «Inicio movido al gancho (antes 01:52)».
+
+**Costo.** Es una estimación. La llamada de la rúbrica lee unos 60 tokens más por candidato (la línea `BEFORE`) y escribe unos 40 más (el `opening`). Con 16 candidatos son cerca de 0,003 USD más por video con `gemini/gemini-3.8-flash`. La reserva de capacidad es la misma de la v2; `settle` ajusta con los tokens reales.
+
+**Límites conocidos.**
+
+- Los demás criterios (`context`, `payoff`...) son los que el modelo le dio al clip como era. Si el inicio se movió o el fin se extendió, no se vuelven a puntuar.
+- El puntaje nuevo es el que el modelo le dio a la cita. Si la cita estaba en medio de una oración, el clip abre hasta 3 s antes, en el inicio de esa oración.
+- Un inicio de oración es lo mismo que en los cortes: la palabra que sigue a una puntuación de cierre o a una pausa de `AI_CLIP_PAUSE_SECONDS`. Si las palabras del transcript vienen sin puntuación, solo cuentan las pausas, y una cita sin una pausa cerca no mueve el inicio (`rejected_boundary`).
+- La ventana limita cuánto se puede mover: una frase a más de 15 s del inicio no se usa, aunque sea mejor.
+- Un candidato no puede crecer sobre un vecino aunque ese vecino después no se elija.
+- Si el modelo parafrasea en vez de copiar, la cita no se encuentra y el inicio no se mueve. Falta medir cuántas veces pasa con el modelo real.
 
 ### Cantidad garantizada, sin bucles
 
@@ -357,6 +394,7 @@ En total son 2 llamadas en el caso normal y 5 como máximo: la pasada 1 es una o
 - **No escribe nada en el proyecto y no cobra nada:** ni clips, ni `metadata`, ni etapa, ni billetera.
 - Las llamadas son reales. Pasan por los buckets de capacidad si están prendidos y cada una deja una fila `AIUsageRecord` con etapa `selection_eval`, que el export por proyecto no suma al costo del proyecto ([07](07-capacidad-costos-y-operacion.md#operación-comparar-la-selección-v2)).
 - Opciones: `--clip-length auto|short|medium|long` (por defecto, la del proyecto), `--max-clips N`, `--stored-as-old` (usa los clips guardados como «antes» y no llama a la selección de antes), `--stacked` (una tabla debajo de la otra) y `--words N`.
+- `--hook` corre la v2 con el [gancho de la rúbrica](#gancho-de-la-rúbrica-optativo-apagado-por-defecto) prendido aunque `AI_SELECTION_HOOK_ENABLED` esté apagado (sin la opción, decide el setting). Imprime los conteos de la corrida y, por clip, si el inicio se movió, de dónde a dónde, y el gancho de antes y de ahora con sus motivos.
 - Un fallo de un lado se informa con la clase del error y el otro lado sigue.
 
 ## Errores, reintentos y casos borde
@@ -435,6 +473,8 @@ Una fila de 0 tokens tiene costo 0, salvo con `AITimeoutError`, `AIConnectionErr
 | `AI_CLIP_PAUSE_SECONDS` | 0.5 | Silencio que cuenta como borde natural |
 | `AI_SELECTION_V2_ENABLED` | `False` | [Selección v2](#selección-v2-optativa-apagada-por-defecto): dos pasadas con rúbrica, cortes refinados, `clip_length` y cantidad garantizada. Apagado, todo queda como antes |
 | `AI_CLIP_SENTENCE_SNAP_SECONDS` | 3.0 | Solo con selección v2: cuánto puede moverse un borde para caer en un borde de oración |
+| `AI_SELECTION_HOOK_ENABLED` | `False` | [Gancho de la rúbrica](#gancho-de-la-rúbrica-optativo-apagado-por-defecto), solo con selección v2: mueve el inicio del clip a la frase que mejor engancha. Apagado, la v2 queda como antes |
+| `AI_SELECTION_HOOK_BEFORE_SECONDS`, `AI_SELECTION_HOOK_INSIDE_SECONDS` | 15.0, 15.0 | Solo con el gancho: hasta cuántos segundos antes del inicio del clip y hasta cuántos adentro se busca la frase |
 
 ## Referencias
 
