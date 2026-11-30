@@ -8,7 +8,7 @@ import { ApiError } from '@/api/errors';
 import { usePricing, useRerenderProject, useWallet } from '@/api/hooks';
 import { ConfirmCostDialog, useBillingDialogs } from '@/dialogs';
 import { BrandKitRenderNote } from '@/features/brand-kits/KitUnusable';
-import { LAYOUT_HINTS, PIP_CORNERS, SUBTITLE_COLORS, TRENDING_COLORS, TRENDING_TEXT_MAX, WORDS_PER_LINE } from '@/features/proyectos/new-project-config';
+import { LAYOUT_HINTS, PIP_CORNERS, availableLayouts, SUBTITLE_COLORS, TRENDING_COLORS, TRENDING_TEXT_MAX, WORDS_PER_LINE } from '@/features/proyectos/new-project-config';
 import { RERENDER_APPLIES_SAVED } from '@/lib/brand-kit';
 import { billedSeconds } from '@/features/revision/lib/time';
 import { errorMessage, planLimitKind } from '@/lib/error-messages';
@@ -23,13 +23,21 @@ import styles from './ResultScreen.module.css';
 const STYLES: EditingStyle[] = ['dynamic', 'minimalist', 'vlog', 'hormozi'];
 const SIZES: SubtitleSize[] = ['small', 'medium', 'large'];
 const POSITIONS: SubtitlePosition[] = ['top', 'center', 'bottom'];
-const LAYOUTS: Layout[] = ['fill', 'fit', 'blurred', 'split', 'pip', 'versus', 'active', 'reaction', 'cinematic', 'podcast', 'trending'];
 /** The formats of «Nuevo proyecto», with the same names. */
 const RATIOS: Array<{ value: AspectRatio; name: string }> = [
   { value: '9:16', name: 'Vertical' },
   { value: '1:1', name: 'Cuadrado' },
   { value: '16:9', name: 'Horizontal' },
 ];
+
+/**
+ * The layouts the dialog offers: the ones of «Nuevo proyecto» (with «Zoom guiado (IA)» only when the backend
+ * has it on), and always the one the project has, so it shows as it is.
+ */
+export function rerenderLayouts(current: Layout, guidedZoomEnabled: boolean): Layout[] {
+  const offered = availableLayouts(guidedZoomEnabled);
+  return offered.includes(current) ? offered : [...offered, current];
+}
 
 /** What a render reads and `POST /projects/{id}/rerender/` accepts (RERENDER_FIELDS of views_clips.py). */
 export interface RerenderStyle {
@@ -332,7 +340,7 @@ export function RerenderDialog({ open, onClose, project, durationSeconds }: Rere
             <Select
               value={style.render_layout}
               onChange={(event) => set({ render_layout: event.target.value as Layout })}
-              options={LAYOUTS.map((value) => ({ value, label: LABELS.render_layout[value] }))}
+              options={rerenderLayouts(project.render_layout, pricing?.guided_zoom_enabled === true).map((value) => ({ value, label: LABELS.render_layout[value] }))}
             />
           </Field>
         </div>

@@ -26,9 +26,12 @@ KEYFRAME_SECONDS = 1.0
 MAX_KEYFRAMES = 120
 # Wall time for reading one clip. Past it the last reading is kept.
 OCR_BUDGET_SECONDS = 120.0
-# Two keyframes this alike (mean difference of gray levels on a small copy) are the same slide.
+# Two keyframes this alike are the same slide: the mean difference of gray levels of a small
+# copy, in the tile where they differ most. By tile, because a line of text added to a slide
+# changes one corner a lot and the whole frame very little.
 SAME_FRAME_DIFFERENCE = 1.5
-_COMPARE_SIZE = (160, 90)
+_COMPARE_SIZE = (160, 96)
+_COMPARE_TILES = 8
 _BACKGROUND_SHRINK = 8
 _BACKGROUND_DARKEN = 0.6
 
@@ -43,6 +46,14 @@ def keyframe_times(duration: float) -> List[float]:
 def _thumb(frame: np.ndarray) -> np.ndarray:
     gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) if frame.ndim == 3 else frame
     return cv2.resize(gray, _COMPARE_SIZE, interpolation=cv2.INTER_AREA).astype(np.int16)
+
+
+def frame_difference(a: np.ndarray, b: np.ndarray) -> float:
+    """How unlike two thumbnails are: the largest mean difference among their tiles."""
+    difference = np.abs(a - b).astype(np.float32)
+    height, width = difference.shape
+    tiles = difference.reshape(_COMPARE_TILES, height // _COMPARE_TILES, _COMPARE_TILES, width // _COMPARE_TILES)
+    return float(tiles.mean(axis=(1, 3)).max())
 
 
 def read_keyframes(clip, read=None) -> List[Keyframe]:
@@ -60,7 +71,7 @@ def read_keyframes(clip, read=None) -> List[Keyframe]:
             break
         frame = clip.get_frame(at)
         thumb = _thumb(frame)
-        if previous_thumb is not None and float(np.abs(thumb - previous_thumb).mean()) < SAME_FRAME_DIFFERENCE:
+        if previous_thumb is not None and frame_difference(thumb, previous_thumb) < SAME_FRAME_DIFFERENCE:
             lines = previous_lines
         else:
             lines = tuple(build_lines(read(frame)))

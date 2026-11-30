@@ -25,6 +25,8 @@ import numpy as np
 from django.conf import settings
 from django.core.cache import cache
 
+from . import reraise_time_limit
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_LANGS = "spa+eng"
@@ -36,7 +38,8 @@ MIN_CONFIDENCE = 60.0
 MAX_READ_WIDTH = 1920
 MIN_READ_WIDTH = 1280
 TIMEOUT_SECONDS = 15
-CACHE_SECONDS = 7 * 24 * 3600
+# A day covers the rerenders of a working session; the words on screen are not kept longer.
+CACHE_SECONDS = 24 * 3600
 CACHE_VERSION = 1
 _TSV_WORD_LEVEL = "5"
 
@@ -144,6 +147,7 @@ def read_frame(frame: np.ndarray) -> List[OcrWord]:
     try:
         cached = cache.get(key)
     except Exception as exc:  # a cache that is down never stops a render
+        reraise_time_limit(exc)
         logger.warning("guided_zoom.ocr_cache_failed error=%s", type(exc).__name__)
         cached = None
     if cached is not None:
@@ -155,5 +159,6 @@ def read_frame(frame: np.ndarray) -> List[OcrWord]:
     try:
         cache.set(key, [(w.text, w.x, w.y, w.w, w.h, w.conf) for w in words], CACHE_SECONDS)
     except Exception as exc:
+        reraise_time_limit(exc)
         logger.warning("guided_zoom.ocr_cache_failed error=%s", type(exc).__name__)
     return words

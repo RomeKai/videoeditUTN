@@ -81,7 +81,45 @@ class GuidedZoomSwitchTests(CapturedTaskFailures, ClipActionsHarness, APITestCas
         self.assertGreater(costs["blurred"], Decimal("0"))
         self.assertEqual(costs["guided_zoom"], costs["blurred"])
 
-    def test_the_creation_alias_follows_the_switch(self):
+    def create(self, **fields):
+        import tempfile
+        from unittest.mock import patch
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from apps.videos.services.media_validation import MediaInfo
+
+        probed = MediaInfo(duration_s=10.0, width=1920, height=1080, mime="video/mp4")
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media), \
+                patch("apps.videos.services.media_validation.validate_upload", return_value=probed), \
+                patch("apps.videos.views.process_initial_ingestion.delay") as ingestion:
+            response = self.client.post(reverse("project-list"), {
+                "title": "Charla", **fields,
+                "source_file": SimpleUploadedFile("v.mp4", b"0" * 10, content_type="video/mp4"),
+            }, format="multipart")
+        return response, ingestion
+
+    def test_off_the_creation_refuses_it_and_nothing_is_created_or_reserved(self):
+        for field in ("render_layout", "layout"):
+            with self.subTest(field=field):
+                before, projects = self.balances(), VideoProject.objects.count()
+
+                response, ingestion = self.create(**{field: "guided_zoom"})
+
+                self.assertEqual(response.status_code, 400, response.content[:300])
+                self.assertEqual(response.data[field], [GUIDED_ZOOM_DISABLED])
+                ingestion.assert_not_called()
+                self.assertEqual(VideoProject.objects.count(), projects)
+                self.assertEqual(self.balances(), before)
+
+    @ON
+    def test_on_the_creation_saves_it(self):
+        response, _ingestion = self.create(render_layout="guided_zoom")
+
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        self.assertEqual(VideoProject.objects.get(pk=response.data["id"]).render_layout, "guided_zoom")
+
+    def test_the_alias_validator_follows_the_switch(self):
         with self.assertRaises(serializers.ValidationError) as refused:
             VideoProjectSerializer._validate_layout_alias({"layout": "guided_zoom"})
         self.assertEqual(refused.exception.detail, {"layout": GUIDED_ZOOM_DISABLED})
@@ -89,7 +127,7 @@ class GuidedZoomSwitchTests(CapturedTaskFailures, ClipActionsHarness, APITestCas
         with ON:
             self.assertEqual(VideoProjectSerializer._validate_layout_alias({"layout": "guided_zoom"}), "guided_zoom")
 
-    def test_the_serializer_refuses_it_on_creation_too(self):
+    def test_the_field_validator_follows_the_switch(self):
         serializer = VideoProjectSerializer()
         with self.assertRaises(serializers.ValidationError):
             serializer.validate_render_layout("guided_zoom")

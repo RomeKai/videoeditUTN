@@ -22,3 +22,11 @@ LAYOUT = "guided_zoom"
 
 def is_enabled() -> bool:
     return bool(getattr(settings, "AI_GUIDED_ZOOM_ENABLED", False))
+
+
+def reraise_time_limit(exc: BaseException) -> None:
+    """A render that ran out of time must stop: its time limit is never swallowed as a failure of the zoom."""
+    from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
+
+    if isinstance(exc, (SoftTimeLimitExceeded, TimeLimitExceeded)):
+        raise exc

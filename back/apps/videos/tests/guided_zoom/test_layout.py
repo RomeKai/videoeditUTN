@@ -13,7 +13,7 @@ from apps.videos.services import guided_zoom
 from apps.videos.services.guided_zoom import render as layout_module
 from apps.videos.services.guided_zoom import ocr
 from apps.videos.services.guided_zoom.camera import Window
-from apps.videos.services.guided_zoom.render import keyframe_times, read_keyframes, render_window
+from apps.videos.services.guided_zoom.render import frame_difference, keyframe_times, read_keyframes, render_window
 from apps.videos.services.layouts import LAYOUT_REGISTRY, get_layout_strategy
 from apps.videos.services.layouts.guided_zoom import GuidedZoomLayout
 
@@ -183,6 +183,9 @@ class _Project:
     def layout_options(self):
         return {}
 
+    def current_brand_kit(self):
+        return None
+
 
 def test_the_render_gives_the_layout_the_words_of_the_clip_with_its_own_times():
     from apps.videos.services.render_engine import RenderEngine
@@ -211,3 +214,69 @@ def test_another_layout_is_not_given_words():
         RenderEngine.compose_clip(project, MagicMock(start_time=10.0, end_time=22.0), "source.mp4", 360, 640)
 
     given.assert_not_called()
+
+
+@ON
+@pytest.mark.parametrize("broken", ["read_keyframes", "pick_targets"])
+def test_an_unexpected_error_while_planning_renders_the_default_frame(broken, caplog):
+    """Review of #231: anything but an OSError from Tesseract failed the whole clip."""
+    clip = slide_clip(duration=4.0, width=640, height=360)
+    strategy = get_layout_strategy("guided_zoom", 360, 640)
+    strategy.set_spoken_words(SCRIPT)
+
+    with patch.object(ocr, "available", return_value=True), patch.object(ocr, "read_frame", side_effect=fake_reading), \
+            patch.object(layout_module, broken, side_effect=ValueError("texto de la pantalla")), \
+            caplog.at_level("WARNING"):
+        result = strategy.apply(clip)
+
+    assert tuple(result.size) == (360, 640)
+    assert result.get_frame(2.0).shape == (640, 360, 3)
+    assert strategy.camera_path(VideoClip(lambda t: slide(640, 360), duration=1.0)).is_static
+    assert "guided_zoom.plan_failed error=ValueError" in caplog.text
+    assert "texto de la pantalla" not in caplog.text
+
+
+@ON
+def test_the_time_limit_of_the_render_is_never_swallowed():
+    from celery.exceptions import SoftTimeLimitExceeded
+    from django.core.cache import cache
+
+    clip = slide_clip(duration=4.0, width=640, height=360)
+    strategy = get_layout_strategy("guided_zoom", 360, 640)
+    strategy.set_spoken_words(SCRIPT)
+    with patch.object(ocr, "available", return_value=True), \
+            patch.object(layout_module, "read_keyframes", side_effect=SoftTimeLimitExceeded()):
+        with pytest.raises(SoftTimeLimitExceeded):
+            strategy.apply(clip)
+
+    frame = np.full((90, 160, 3), 200, dtype=np.uint8)
+    for method in ("get", "set"):
+        cache.clear()
+        with patch.object(ocr.cache, method, side_effect=SoftTimeLimitExceeded()), \
+                patch.object(ocr, "_run_tesseract", return_value=""):
+            with pytest.raises(SoftTimeLimitExceeded):
+                ocr.read_frame(frame)
+
+
+def test_a_line_added_to_the_same_slide_is_read_again():
+    """Review of #231: one more bullet changes the whole frame too little; it changes its own corner a lot."""
+    from PIL import Image, ImageDraw, ImageFont
+    from django.conf import settings
+
+    before = slide()
+    image = Image.fromarray(before)
+    font = ImageFont.truetype(f"{settings.FONTS_DIR}/Montserrat-Bold.ttf", 40)
+    ImageDraw.Draw(image).text((120, 900), "Monitoreo y alertas", font=font, fill=(20, 24, 40))
+    after = np.asarray(image)
+    clip = VideoClip(lambda t: before if t < 2 else after, duration=4.0).with_fps(12)
+    read = MagicMock(return_value=[])
+
+    read_keyframes(clip, read=read)
+
+    assert read.call_count == 2
+    thumbs = [layout_module._thumb(frame) for frame in (before, after)]
+    assert float(np.abs(thumbs[0] - thumbs[1]).mean()) < layout_module.SAME_FRAME_DIFFERENCE  # the old measure missed it
+    assert frame_difference(*thumbs) > layout_module.SAME_FRAME_DIFFERENCE
+    # Compression noise of the same slide is still the same slide.
+    noisy = np.clip(before.astype(np.int16) + np.random.default_rng(7).integers(-3, 4, before.shape), 0, 255).astype(np.uint8)
+    assert frame_difference(layout_module._thumb(before), layout_module._thumb(noisy)) < layout_module.SAME_FRAME_DIFFERENCE
