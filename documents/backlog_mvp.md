@@ -477,7 +477,7 @@ El worker Celery actual procesa todo secuencialmente en un solo task. Un video d
 
 ```
      upload\_to\_r2 | generate\_proxy | transcribe | ai\_select
-     ```
+```
 
    * `transcribe` y `generate\_proxy` pueden correr en paralelo con `celery.group()`.
 3. **Whisper model preloading:**

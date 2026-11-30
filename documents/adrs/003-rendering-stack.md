@@ -137,6 +137,18 @@ Ajustes a las decisiones de seguimiento:
 
 ---
 
+## Actualización (2026-11-29): composición rápida y encode configurable
+
+Se mantiene `accepted`. El cuello de botella que describe el addendum (Python componiendo cada cuadro) se atacó sin cambiar de stack, en lugar de pasar a subtítulos ASS:
+
+- **Composición rápida.** `for_encoding` y `accelerate` ([`fast_composite.py`](../../back/apps/videos/services/fast_composite.py)) componen los subtítulos, la marca de agua y los paneles solo donde cambian el cuadro, con los mismos píxeles que MoviePy. `RenderEngine.render_clip` lo llama antes de escribir; `RENDER_FAST_COMPOSITE=False` lo apaga. Si algo falla, el clip se arma con MoviePy como antes.
+- **Encode configurable.** `RENDER_FFMPEG_PRESET` y `RENDER_FFMPEG_CRF` cambian el preset y el CRF de x264. Sin settings siguen `medium` y 23; la demo en la nube usa `veryfast` y 20.
+- **Medido** (2 CPU, clip de 30 s en 1080p con subtítulos y marca de agua): de 96 s de CPU a 47 s con el mismo archivo, y a 31 s con `veryfast` y CRF 20. Las mediciones completas están en [06, «Cuánto tarda un render»](../ia/06-render-caras-y-hablante.md#cuánto-tarda-un-render).
+- **Subtítulos ASS con libass:** siguen sin implementar. `render_video_segments` (el paper edit de antes) no pasa por la composición rápida.
+- **Reciclado de procesos:** `CELERY_WORKER_MAX_TASKS_PER_CHILD` (default 50) y `CELERY_WORKER_MAX_MEMORY_PER_CHILD` cubren la mitigación de memoria que el ADR daba por parcial.
+
+---
+
 ## Referencias
 
 - [Código: RenderEngine](../../back/apps/videos/services/render_engine.py)
